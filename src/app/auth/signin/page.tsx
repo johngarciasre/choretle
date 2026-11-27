@@ -224,10 +224,15 @@ export default function AuthPage() {
                 {mode === "signin" ? "Sign up" : "Sign in"}
               </button>
             </p>
-            <div className="border-t border-ink/10 pt-3 text-xs text-ink-muted">
-              Using a shared household tablet?{" "}
-              <Link href="/profiles" className="font-bold text-accent-ink underline">
-                Open Profile Picker
+            <div className="border-t border-ink/10 pt-3 text-xs text-ink-muted flex flex-col gap-1.5">
+              <span>
+                Using a shared household tablet?{" "}
+                <Link href="/profiles" className="font-bold text-accent-ink underline">
+                  Open Profile Picker
+                </Link>
+              </span>
+              <Link href="/enroll/device" className="font-bold text-ink-muted underline hover:text-ink">
+                Enroll a shared tablet
               </Link>
             </div>
           </div>

@@ -7,6 +7,7 @@ import { Clock, CheckCircle2, PlayCircle } from "lucide-react";
 import { statusStyle } from "@/lib/statusColor";
 import { takeoverBoardMarker } from "@/lib/reviewCopy";
 import { shouldShowPointsBadge } from "@/lib/points/display";
+import { canTransition } from "@/lib/jobStatus";
 
 interface KanbanJob {
   id: string;
@@ -39,6 +40,11 @@ const COLUMNS: Array<{ key: "todo" | "doing" | "done"; label: string; icon: Reac
   { key: "done", label: statusStyle("done").label, icon: <CheckCircle2 size={14} aria-hidden="true" /> },
 ];
 
+/** Submitted chores stay on the board next to "doing" until a parent decides. */
+export function columnFor(status: string): "todo" | "doing" | "done" {
+  return status === "under_review" ? "doing" : (status as "todo" | "doing" | "done");
+}
+
 export default function KanbanBoard({
   jobs,
   onStatusChange,
@@ -58,8 +64,7 @@ export default function KanbanBoard({
 
   const grouped: Record<string, KanbanJob[]> = { todo: [], doing: [], done: [] };
   for (const job of jobs) {
-    // Submitted chores stay next to "doing" until a parent decides.
-    const status = job.status === "under_review" ? "doing" : job.status;
+    const status = columnFor(job.status);
     if (grouped[status]) grouped[status].push(job);
   }
 
@@ -71,6 +76,20 @@ export default function KanbanBoard({
     async (jobId: string, newStatus: string) => {
       setDraggedJobId(null);
       setDragOverColumn(null);
+      const job = jobs.find((entry) => entry.id === jobId);
+      if (!job) return;
+      // Check the shared rules first: dropping on the same column is a no-op
+      // (so it cannot withdraw a pending review), and a finished chore is final.
+      if (columnFor(job.status) === newStatus) return;
+      if (!canTransition(job.status, newStatus)) {
+        showToast(
+          job.status === "done"
+            ? "A finished chore stays finished. Points are already counted."
+            : `Cannot move “${job.name}” to ${newStatus} from where it is.`,
+          "error",
+        );
+        return;
+      }
       try {
         const res = await fetch(`/api/jobs/${jobId}`, {
           method: "PUT",
@@ -88,7 +107,7 @@ export default function KanbanBoard({
         onStatusChange?.(jobId, newStatus);
       }
     },
-    [onStatusChange, showToast],
+    [jobs, onStatusChange, showToast],
   );
 
   const totalPoints = jobs.reduce((sum, j) => sum + j.points, 0);
@@ -176,6 +195,8 @@ interface KanbanCardProps {
 
 function KanbanCard({ job, columnKey, showPoints, readOnly, onDragStart, onMove }: KanbanCardProps) {
   const isReview = job.status === "under_review";
+  // "done" is final: points are already awarded, so a finished card cannot leave.
+  const draggable = !readOnly && columnKey !== "done";
   const nextAction = readOnly
     ? null
     : columnKey === "todo"
@@ -195,12 +216,12 @@ function KanbanCard({ job, columnKey, showPoints, readOnly, onDragStart, onMove 
 
   return (
     <div
-      draggable={!readOnly}
+      draggable={draggable}
       onDragStart={() => {
-        if (!readOnly) onDragStart();
+        if (draggable) onDragStart();
       }}
       className={`rounded-2xl p-4 border-2 transition-shadow ${
-        readOnly ? "" : "cursor-grab active:cursor-grabbing "
+        draggable ? "cursor-grab active:cursor-grabbing " : ""
       }${
         isReview
           ? "bg-amber-50 border-amber-300"

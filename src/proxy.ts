@@ -41,6 +41,9 @@ const EXACT_PUBLIC_API_ROUTES = [
   // Authenticates with a shared secret header, not a session: it exists for a
   // CronJob and for forcing a tick by hand. The handler refuses without it.
   "/api/internal/tick",
+  // Public by exact path so a waiting tablet can request a pairing code without
+  // exposing `/api/auth/enroll/pair/approve`, which stays parent-authenticated.
+  "/api/auth/enroll/pair",
   // The handler re-verifies the superadmin session itself and 403s otherwise.
   "/api/admin/requests",
   // Prometheus exposition: public-by-design (counters/histograms/gauges only),
