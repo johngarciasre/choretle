@@ -47,6 +47,7 @@ next-env.d.ts
 # agent workspace artifacts
 .qwen/
 .plans/
+.opencode/
 opencode.json
 .choretle*.sqlite
 QWEN.md
