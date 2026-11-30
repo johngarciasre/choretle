@@ -12,9 +12,9 @@
  * top-up and uses the same conflict key.
  */
 import { getDb, withTx } from "@/db";
-import { getListBySlateAndExactDate, getSlateById, getRotationsBySlate, resolveSlateTaskSet } from "@/lib/db/service";
+import { getListBySlateAndExactDate, getHouseholdTimezone, getSlateById, getRotationsBySlate, resolveSlateTaskSet } from "@/lib/db/service";
 import { shouldGenerateList } from "./points";
-import { shouldGenerateOnDate } from "./schedule";
+import { shouldGenerateOnDate, startOfLocalDay, todayIn } from "./schedule";
 import { getRotationForDate } from "./rotation";
 
 // ─── Types ──────────────────────────────────────────────────────────
@@ -151,10 +151,13 @@ export async function generateForSlateDay(
   householdId: string,
   localDate: string,
 ): Promise<SlateDayResult> {
-  const targetDate = new Date(`${localDate}T00:00:00.000Z`);
+  // The day key is stored as that day's UTC midnight, so the UTC-based unique
+  // index on lists folds to exactly the key the caller passed in. Which key is
+  // "today" is the household's timezone's business, not this one's.
+  const targetDate = startOfLocalDay(localDate, "UTC");
 
   // D21: never top up a list that already exists.
-  const existingList = await getListBySlateAndExactDate(slateId, targetDate);
+  const existingList = await getListBySlateAndExactDate(slateId, localDate);
   if (existingList) {
     const count = await countJobs(existingList.id);
     return { created: [], existing: count, unassigned: 0 };
@@ -254,14 +257,13 @@ function toGeneratedJob(job: any, dueDate: Date): GeneratedJob {
 
 // ─── Household sweep ────────────────────────────────────────────────
 
-/** `YYYY-MM-DD` from an instant. P2 replaces this with `todayIn(timezone)`. */
-function dayKey(date: Date): string {
-  return date.toISOString().slice(0, 10);
-}
-
 /**
- * Converge every active slate that is due on the given day, and return the jobs
- * that were created — assigned or not.
+ * Converge every active slate that is due on the given local day, and return
+ * the jobs that were created — assigned or not.
+ *
+ * @param localDate the household's day, `YYYY-MM-DD`. Omitted means the
+ *   household's current local day, which is the only day generation targets
+ *   (D8) — the UTC instant is never the day.
  *
  * Returning unassigned jobs is the gap #2 fix: the old no-rotation branch
  * inserted jobs and then returned an empty array, so every count built on top
@@ -269,12 +271,11 @@ function dayKey(date: Date): string {
  */
 export async function autoGenerateJobs(
   householdId: string,
-  targetDate?: Date,
+  localDate?: string,
 ): Promise<GeneratedJob[]> {
   const { getSlatesByHousehold } = await import("@/lib/db/service");
 
-  const date = targetDate || new Date();
-  const localDate = dayKey(date);
+  const day = localDate || todayIn(await getHouseholdTimezone(householdId));
   const rawSlates = await getSlatesByHousehold(householdId);
 
   if (!rawSlates || rawSlates.length === 0) return [];
@@ -289,12 +290,12 @@ export async function autoGenerateJobs(
     schedule: s.schedule,
   }));
 
-  const activeSlates = slates.filter((s: any) => shouldGenerateList(s, date));
+  const activeSlates = slates.filter((s: any) => shouldGenerateList(s, day));
   const allJobs: GeneratedJob[] = [];
 
   for (const slate of activeSlates) {
     try {
-      const result = await generateForSlateDay(slate.id, householdId, localDate);
+      const result = await generateForSlateDay(slate.id, householdId, day);
       allJobs.push(...result.created);
     } catch (err) {
       console.error(`[autoGen] Error generating for slate ${slate.id}:`, String(err));

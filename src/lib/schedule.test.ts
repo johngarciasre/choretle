@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   defaultSchedule,
   scheduleLabel,
@@ -6,6 +6,9 @@ import {
   expandSchedule,
   shouldGenerateOnDate,
   getEffectiveDays,
+  todayIn,
+  localDateOf,
+  startOfLocalDay,
 } from "./schedule";
 
 describe("defaultSchedule", () => {
@@ -212,5 +215,89 @@ describe("getEffectiveDays", () => {
 
   it("returns 7 for null schedule", () => {
     expect(getEffectiveDays(null)).toBe(7);
+  });
+});
+
+// ─── The day boundary (§3) ───────────────────────────────────────────
+
+describe("todayIn / localDateOf", () => {
+  const NY = "America/New_York";
+
+  it("reads the day off the household's wall clock, not the server's", () => {
+    // 2026-11-30T02:00Z is still the 29th in New York (21:00 EST).
+    expect(localDateOf(new Date("2026-11-30T02:00:00.000Z"), NY)).toBe("2026-11-29");
+    expect(localDateOf(new Date("2026-11-30T05:00:00.000Z"), NY)).toBe("2026-11-30");
+    // ...and the same instant is already the 30th in Tokyo.
+    expect(localDateOf(new Date("2026-11-30T02:00:00.000Z"), "Asia/Tokyo")).toBe("2026-11-30");
+  });
+
+  it("defaults to now", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-30T02:00:00.000Z"));
+      expect(todayIn(NY)).toBe("2026-11-29");
+      expect(todayIn(NY, new Date("2026-11-30T05:00:00.000Z"))).toBe("2026-11-30");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("crosses spring forward (2 March-time days are 23 hours apart)", () => {
+    // DST starts 2026-03-08 at 02:00 EST.
+    expect(todayIn(NY, new Date("2026-03-08T04:59:00.000Z"))).toBe("2026-03-07");
+    expect(todayIn(NY, new Date("2026-03-08T05:00:00.000Z"))).toBe("2026-03-08");
+    // 06:59Z would be 01:59 EST; 07:00Z is 03:00 EDT — same local day either way.
+    expect(todayIn(NY, new Date("2026-03-08T06:59:00.000Z"))).toBe("2026-03-08");
+    expect(todayIn(NY, new Date("2026-03-08T07:00:00.000Z"))).toBe("2026-03-08");
+    expect(todayIn(NY, new Date("2026-03-09T03:59:00.000Z"))).toBe("2026-03-08");
+    expect(todayIn(NY, new Date("2026-03-09T04:00:00.000Z"))).toBe("2026-03-09");
+  });
+
+  it("crosses fall back (2 November-time days are 25 hours apart)", () => {
+    // DST ends 2026-11-01 at 02:00 EDT, which is 01:00 EST.
+    expect(todayIn(NY, new Date("2026-11-01T03:59:00.000Z"))).toBe("2026-10-31");
+    expect(todayIn(NY, new Date("2026-11-01T04:00:00.000Z"))).toBe("2026-11-01");
+    // 05:59Z is 01:59 EDT, 06:00Z is 01:00 EST — the repeated hour stays one day.
+    expect(todayIn(NY, new Date("2026-11-01T05:59:00.000Z"))).toBe("2026-11-01");
+    expect(todayIn(NY, new Date("2026-11-01T06:00:00.000Z"))).toBe("2026-11-01");
+    expect(todayIn(NY, new Date("2026-11-02T04:59:00.000Z"))).toBe("2026-11-01");
+    expect(todayIn(NY, new Date("2026-11-02T05:00:00.000Z"))).toBe("2026-11-02");
+  });
+
+  it("falls back to UTC for an unknown timezone instead of throwing", () => {
+    expect(todayIn("Not/AZone", new Date("2026-11-30T02:00:00.000Z"))).toBe("2026-11-30");
+  });
+});
+
+describe("startOfLocalDay", () => {
+  const NY = "America/New_York";
+  const hours = (from: Date, to: Date) => (to.getTime() - from.getTime()) / (60 * 60 * 1000);
+
+  it("returns the instant the local day begins", () => {
+    expect(startOfLocalDay("2026-11-30", NY).toISOString()).toBe("2026-11-30T05:00:00.000Z");
+    expect(startOfLocalDay("2026-11-30", "UTC").toISOString()).toBe("2026-11-30T00:00:00.000Z");
+    expect(startOfLocalDay("2026-11-30", "Asia/Tokyo").toISOString()).toBe("2026-11-29T15:00:00.000Z");
+  });
+
+  it("spring-forward day is 23 hours, not 24", () => {
+    const day = startOfLocalDay("2026-03-08", NY);
+    expect(day.toISOString()).toBe("2026-03-08T05:00:00.000Z");
+    expect(hours(day, startOfLocalDay("2026-03-09", NY))).toBe(23);
+  });
+
+  it("fall-back day is 25 hours, not 24", () => {
+    const day = startOfLocalDay("2026-11-01", NY);
+    expect(day.toISOString()).toBe("2026-11-01T04:00:00.000Z");
+    expect(hours(day, startOfLocalDay("2026-11-02", NY))).toBe(25);
+  });
+
+  it("round-trips with localDateOf", () => {
+    for (const key of ["2026-03-08", "2026-11-01", "2026-02-28", "2026-12-31"]) {
+      expect(localDateOf(startOfLocalDay(key, NY), NY)).toBe(key);
+    }
+  });
+
+  it("rejects a malformed day key", () => {
+    expect(() => startOfLocalDay("2026-11-30T00:00:00Z", NY)).toThrow(/invalid local date/);
   });
 });

@@ -55,28 +55,47 @@ export function getFrequencyDays(frequency: string, interval: number): number {
   return base * interval;
 }
 
+const DAY_MS = 1000 * 60 * 60 * 24;
+
+/** Whole days between two `YYYY-MM-DD` keys. Calendar arithmetic, never +24h. */
+function dayNumber(localDate: string): number {
+  return Math.floor(Date.parse(`${localDate}T00:00:00.000Z`) / DAY_MS);
+}
+
 /**
- * Check if a slate should generate a list for the given date.
- * A slate generates when (date - createdAt).days % frequencyDays === 0
+ * A schedule is evaluated by weekday and month day, so it only needs a Date
+ * whose calendar fields are the key's calendar fields. Local midnight does that
+ * whatever timezone the process runs in.
  */
-export function shouldGenerateList(slate: Slate, targetDate: Date): boolean {
+function localDateAsDate(localDate: string): Date {
+  return new Date(`${localDate}T00:00:00`);
+}
+
+/**
+ * Check if a slate should generate a list for a given local day.
+ *
+ * @param localDate the household's day, `YYYY-MM-DD` (see `todayIn`)
+ *
+ * A slate generates when (day - createdAt).days % frequencyDays === 0.
+ */
+export function shouldGenerateList(slate: Slate, localDate: string): boolean {
   if (!slate.isActive) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(localDate || "")) return false;
 
   if (!slate.createdAt) return true; // No creation date — assume eligible
   const raw = typeof slate.createdAt === "string" ? slate.createdAt : String(slate.createdAt);
-  // SQLite CURRENT_TIMESTAMP returns UTC in format "YYYY-MM-DD HH:MM:SS".
-  // JS Date constructor treats space-separated strings as local time, which is wrong.
-  // Normalize to ISO by replacing space with T and appending Z for UTC.
+  // Postgres timestamps arrive space-separated without a zone; JS would read
+  // that as local time, so normalize to ISO with an explicit Z.
   const iso = raw.indexOf("T") === -1 && raw.indexOf("Z") === -1
     ? raw.replace(" ", "T") + "Z"
     : raw;
   const created = new Date(iso);
   if (isNaN(created.getTime())) return false;
 
-  // Compare calendar days (UTC), not instants. A slate created at 18:00 must
-  // still generate for "today" when the caller passes midnight as the target.
-  const dayStart = (d: Date) => Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-  const diffDays = Math.floor((dayStart(targetDate) - dayStart(created)) / (1000 * 60 * 60 * 24));
+  // `created_at` is stamped in UTC, so its day key is read in UTC. Only the
+  // target day is a household-local key, which is what the tick passes in.
+  const createdDay = created.toISOString().slice(0, 10);
+  const diffDays = dayNumber(localDate) - dayNumber(createdDay);
 
   if (diffDays < 0) return false;
 
@@ -84,7 +103,7 @@ export function shouldGenerateList(slate: Slate, targetDate: Date): boolean {
   if (slate.schedule) {
     try {
       const schedule = JSON.parse(slate.schedule);
-      return shouldGenerateOnDate(schedule, targetDate);
+      return shouldGenerateOnDate(schedule, localDateAsDate(localDate));
     } catch {
       // Fall through to legacy logic
     }
@@ -96,8 +115,8 @@ export function shouldGenerateList(slate: Slate, targetDate: Date): boolean {
 }
 
 /**
- * Filter slates that need to generate lists for a given date.
+ * Filter slates that need to generate lists for a given local day.
  */
-export function findActiveSlatesForDate(slates: Slate[], targetDate: Date): Slate[] {
-  return slates.filter((slate) => shouldGenerateList(slate, targetDate));
+export function findActiveSlatesForDate(slates: Slate[], localDate: string): Slate[] {
+  return slates.filter((slate) => shouldGenerateList(slate, localDate));
 }

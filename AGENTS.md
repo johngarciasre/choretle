@@ -18,9 +18,10 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 ## Work State
 
 ### Completed ✅
-- **Test Suite**: 325 passing tests across 31 files. Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule, rotation, scoring, transitions, streaks).
+- **Test Suite**: 338 passing tests across 31 files. Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule, rotation, scoring, transitions, streaks, the day boundary).
 - **Chore Generation P0 — schema** (`db/migrations/003_generation.sql`): `jobs.generation_slot` plus the partial unique index on `(list_id, slate_task_id, generation_slot)` (immutable generator stamp, never `assigned_to`); `slates.assignment_mode` (`rotate`/`all`/`pool`); `slate_tasks` ids are order-independent `stask-<slate>-<task>` behind a unique `(slate_id, task_id)`, with existing jobs remapped; `rotations.interval_days` renamed to `holds_for` and every row set to 1 (read as occurrences, not days); `scheduler_runs`/`run_units` tables for the future tick; `lists` status constraint (`active`/`closed`/`archived`); backlog index; `households.restricted_board_scope`.
 - **Chore Generation P1 — converge** (`src/lib/slateAutoGen.ts`): `generateForSlateDay()` plans the day's set, then creates the list and its jobs in one transaction with `on conflict do nothing`. It never tops up an existing list (ticks create; reconcile tops up), it returns everything it created including unassigned pool jobs (gap #2 fixed), and distribution honours `assignment_mode`. The tasks PUT now diffs instead of deleting and re-inserting, so a reorder keeps ids, `points_override` and every job that points at them. `src/lib/jobCompletion.ts` is the single implementation of "done" (status, `completed_at`, history, points paid once), used by the job route and ready for the tick.
+- **Chore Generation P2 — day boundary** (`src/lib/schedule.ts`): `todayIn(timezone, now?)`, `localDateOf(instant, timezone)` and `startOfLocalDay(localDate, timezone)` are the only source of "which day is it"; they use `Intl` wall-clock parts, so DST days are 23/25 hours and no `+24h` arithmetic exists near the boundary. `shouldGenerateList(slate, localDate: string)` takes a `YYYY-MM-DD` key, `getHouseholdTimezone()` reads `households.timezone`, and `autoGenerateJobs(householdId, localDate?)` threads the household's local day into `generateForSlateDay()` (the UTC `dayKey()` is gone). No `::date` casts remain in the scheduling paths: a list's day is stored as that day's UTC midnight, exactly what `idx_lists_slate_start` folds, so list lookups compare a key computed in TypeScript.
 - **Slate-to-List Auto-Generation**: `slateAutoGen.ts`, `rotation.ts`, `points.ts` with interval-based list generation.
 - **Task Workflow Enforcement**: `jobStatus.ts` and `subtask.ts` enforce state transitions (`todo → doing → done`), history tracking, and point awarding.
 - **Rotation UI**: Drag-and-drop assignment board (`RotationBoard.tsx`, `AssignmentCard.tsx`) with HTML5 drag API, responsive layout, and removal support (X button + drop zone).
@@ -46,14 +47,14 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 - **Dev Mode FamilyId Propagation**: All client-side pages now fetch familyId from `/api/auth/me` and pass it as a query parameter to API routes. Previously, several pages (`tasks/[taskId]`, `jobs/[jobId]`, `profile/[id]`, `reports`, `rotations`, `slates`) called APIs without familyId, which would fail in dev mode since middleware headers aren't set.
 
 ### Active 🚧
-- **Chore generation, phases P2–P8**: the design is `/home/fezzik/.opencode/plan/generation-trigger.md`. P0 and P1 are merged to `main` (`73c9a64`); **P2 (day boundary: `todayIn` / local-date keys) is next and has not been started**. Branch per session group (`feat/day-boundary` for P2). Do not skip ahead to P3+ features.
+- **Chore generation, phases P3–P8**: the design is `/home/fezzik/.opencode/plan/generation-trigger.md`. P0, P1 and P2 are done (P2 on `feat/day-boundary`); **P3 (slate-level recurrence and assignment modes) is next and has not been started**. Branch per session group (`feat/recurrence-modes` for P3). Do not skip ahead to P4+ features.
 
 ### Blocked ❌
 - "(none)"
 
 ## Next Steps (Active)
-1. **Implement P2 of `/home/fezzik/.opencode/plan/generation-trigger.md`**: thread the household timezone through generation (`todayIn`, local-date keys, no `::date` casts in scheduling queries). Then P3…P8 in order, one commit per phase.
-2. **Keep `main` and `production` apart**: `main` carries the P0+P1 work; `production` has not been pushed and needs explicit permission before it is.
+1. **Implement P3 of `/home/fezzik/.opencode/plan/generation-trigger.md`**: slate-level recurrence (`slates.schedule` honored, filter-before-create), occurrence-anchored rotation, `assignment_mode` write paths + UI, the duplicate warning and the gray fixed/rotating indicator. Also re-anchor the weekly interval check in `shouldGenerateOnDate` (still measuring weeks from Jan 1). Then P4…P8 in order, one commit per phase.
+2. **Keep `main` and `production` apart**: `main` carries the P0–P2 work; `production` has not been pushed and needs explicit permission before it is.
 
 ## Next Steps (Future)
 1. **Supabase Deployment**: Set up a Supabase project for auth and configure the credentials (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`). The data layer stays SQLite until a shared database replaces it.

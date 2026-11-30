@@ -19,6 +19,116 @@ export interface ScheduleDate {
   dayLabel: string;
 }
 
+// ─── The day boundary ────────────────────────────────────────────────
+//
+// A day key is a string, `YYYY-MM-DD`, in some timezone's wall clock. Never a
+// `Date` cast to a date: that silently uses whatever timezone the session
+// happens to be in, which is how `start_date::date` and the UTC-based unique
+// index on lists could disagree and turn into a 500 for any household that is
+// not on UTC.
+//
+// No `+ 24h` arithmetic anywhere near the boundary either — two days a year are
+// 23 and 25 hours long.
+
+const FALLBACK_TIMEZONE = "UTC";
+
+const PART_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+function partFormatter(timezone: string): Intl.DateTimeFormat {
+  const cached = PART_FORMATTERS.get(timezone);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  PART_FORMATTERS.set(timezone, formatter);
+  return formatter;
+}
+
+/** Intl throws on an unknown timezone; a bad household setting must not 500. */
+function normalizeTimezone(timezone: string | null | undefined): string {
+  const candidate = (timezone || "").trim() || FALLBACK_TIMEZONE;
+  try {
+    partFormatter(candidate);
+    return candidate;
+  } catch {
+    return FALLBACK_TIMEZONE;
+  }
+}
+
+interface WallClock {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+}
+
+/** What the wall clock in `timezone` reads at `instant`. */
+function wallClockOf(instant: Date, timezone: string): WallClock {
+  const parts = partFormatter(normalizeTimezone(timezone)).formatToParts(instant);
+  const read = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? NaN);
+  return {
+    year: read("year"),
+    month: read("month"),
+    day: read("day"),
+    hour: read("hour"),
+    minute: read("minute"),
+    second: read("second"),
+  };
+}
+
+function pad(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function parseLocalDate(localDate: string): [number, number, number] {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(localDate || "");
+  if (!match) throw new Error(`invalid local date key: ${JSON.stringify(localDate)}`);
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+/** The calendar day an instant falls on, in `timezone`, as `YYYY-MM-DD`. */
+export function localDateOf(instant: Date, timezone: string): string {
+  const clock = wallClockOf(instant, timezone);
+  return `${String(clock.year).padStart(4, "0")}-${pad(clock.month)}-${pad(clock.day)}`;
+}
+
+/** The household's current day. The only source of "today" in the app. */
+export function todayIn(timezone: string, now: Date = new Date()): string {
+  return localDateOf(now, timezone);
+}
+
+/**
+ * The instant at which `localDate` begins in `timezone`.
+ *
+ * Solves for the wall clock instead of adding hours, so the spring-forward and
+ * fall-back days come out at the right length. A zone whose DST transition
+ * lands exactly on midnight has no 00:00 that day; the closest valid instant is
+ * returned.
+ */
+export function startOfLocalDay(localDate: string, timezone: string): Date {
+  const [year, month, day] = parseLocalDate(localDate);
+  const target = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+
+  let guess = target;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const clock = wallClockOf(new Date(guess), timezone);
+    const asUtc = Date.UTC(clock.year, clock.month - 1, clock.day, clock.hour, clock.minute, clock.second);
+    const delta = target - asUtc;
+    if (delta === 0) break;
+    guess += delta;
+  }
+  return new Date(guess);
+}
+
 // ─── Defaults & Helpers ──────────────────────────────────────────────
 
 export function defaultSchedule(type: Schedule["type"] = "weekly"): Schedule {

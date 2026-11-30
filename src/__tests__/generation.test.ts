@@ -6,8 +6,9 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, addHouseholdMember } from "./integration/fixtures";
-import { generateForSlateDay } from "@/lib/slateAutoGen";
+import { autoGenerateJobs, generateForSlateDay } from "@/lib/slateAutoGen";
 import { completeJob } from "@/lib/jobCompletion";
+import { localDateOf, todayIn } from "@/lib/schedule";
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -378,5 +379,34 @@ describe("completeJob is the only place a job pays out (P1)", () => {
     const former = await getDb()!.prepare(`SELECT points_total FROM memberships WHERE user_id = ?`).get(userId) as any;
     expect(owner.points_total).toBe(3);
     expect(former.points_total).toBe(0);
+  });
+});
+
+describe("generation runs on the household's local day (P2)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("uses the household timezone for 'today' and stamps the day key the index folds", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWithTasks(harness, { taskNames: ["Dishes"] });
+
+    // UTC+14: its local day is what generation must target, not the server's.
+    await getDb()!.prepare(`UPDATE households SET timezone = ? WHERE id = ?`).run("Pacific/Kiritimati", householdId);
+    const localDate = todayIn("Pacific/Kiritimati");
+
+    const jobs = await autoGenerateJobs(householdId);
+    expect(jobs).toHaveLength(1);
+
+    const list = await getDb()!
+      .prepare(`SELECT start_date FROM lists WHERE slate_id = ?`)
+      .get(slateId) as any;
+    // Stored as the day's UTC midnight, so idx_lists_slate_start folds to the
+    // same key the generator planned for.
+    expect(localDateOf(new Date(list.start_date), "UTC")).toBe(localDate);
+
+    // Same day, second run: the list is the ledger, nothing is created.
+    expect(await autoGenerateJobs(householdId)).toHaveLength(0);
   });
 });

@@ -1,4 +1,5 @@
 import { initDb, getDb } from "@/db";
+import { localDateOf, startOfLocalDay } from "@/lib/schedule";
 
 let db: any = null;
 
@@ -54,6 +55,15 @@ export async function getHouseholdBySlug(slug: string) {
   if (!rawDb) return null;
   const res = await rawDb.prepare(`SELECT * FROM households WHERE slug = ?`).get(slug) as any;
   return res || null;
+}
+
+/**
+ * The zone a household's days are measured in. Every scheduling decision reads
+ * the day through this, never through the server's own timezone.
+ */
+export async function getHouseholdTimezone(householdId: string): Promise<string> {
+  const household = await getHouseholdById(householdId);
+  return household?.timezone || "UTC";
 }
 
 export async function createHousehold(data: any) {
@@ -266,16 +276,21 @@ export async function createList(data: any) {
   if (!rawDb) return null;
   const now = nowISO();
   const id = `list-${crypto.randomUUID()}`;
+  // A list's day is stored as that day's UTC midnight, the value
+  // idx_lists_slate_start folds with `at time zone 'UTC'`. Computing it here
+  // keeps the conflict re-select on the same value the index uses.
+  const localDate = localDateOf(data.startDate ? new Date(data.startDate) : new Date(), "UTC");
+  const startDate = startOfLocalDay(localDate, "UTC").toISOString();
   try {
     await rawDb.prepare(
       `INSERT INTO lists (id, slate_id, household_id, name, start_date, end_date, period, status, created_at) VALUES (?, ?, ?, ?, ?, NULL, 'day', 'active', ?)`
-    ).run(id, data.slateId, data.householdId, data.name, data.startDate?.toISOString() || new Date().toISOString(), now);
+    ).run(id, data.slateId, data.householdId, data.name, startDate, now);
   } catch (err) {
     // A concurrent generation may have created the same slate/day list first;
     // the unique index rejects the duplicate, so return the existing row.
     const existing = await rawDb.prepare(
-      `SELECT * FROM lists WHERE slate_id = ? AND start_date::date = ?::date LIMIT 1`
-    ).get(data.slateId, data.startDate?.toISOString() || new Date().toISOString()) as any;
+      `SELECT * FROM lists WHERE slate_id = ? AND start_date = ? LIMIT 1`
+    ).get(data.slateId, startDate) as any;
     if (existing) return existing;
     throw err;
   }
@@ -387,24 +402,24 @@ export async function updateJobStatus(jobId: string, newStatus: string, userId: 
 }
 
 // ─── List Tasks ──────────────────────────────────────────────────
-export async function getListBySlateAndDate(slateId: string, date: Date) {
+export async function getListBySlateAndDate(slateId: string, localDate: string) {
   const rawDb = await ensureDb();
   if (!rawDb) return null;
-  const startStr = date.toISOString().split("T")[0];
+  const dayStart = startOfLocalDay(localDate, "UTC").toISOString();
   const res = await rawDb.prepare(
-    `SELECT * FROM lists WHERE slate_id = ? AND start_date::date <= ?::date ORDER BY start_date DESC LIMIT 1`
-  ).get(slateId, startStr) as any;
+    `SELECT * FROM lists WHERE slate_id = ? AND start_date <= ? ORDER BY start_date DESC LIMIT 1`
+  ).get(slateId, dayStart) as any;
   return res || null;
 }
 
-/** Check if a list exists for the exact calendar day of the target date. */
-export async function getListBySlateAndExactDate(slateId: string, date: Date) {
+/** Check if a list exists for the exact local day of the target date key. */
+export async function getListBySlateAndExactDate(slateId: string, localDate: string) {
   const rawDb = await ensureDb();
   if (!rawDb) return null;
-  const startStr = date.toISOString().split("T")[0];
+  const dayStart = startOfLocalDay(localDate, "UTC").toISOString();
   const res = await rawDb.prepare(
-    `SELECT * FROM lists WHERE slate_id = ? AND start_date::date = ?::date LIMIT 1`
-  ).get(slateId, startStr) as any;
+    `SELECT * FROM lists WHERE slate_id = ? AND start_date = ? LIMIT 1`
+  ).get(slateId, dayStart) as any;
   return res || null;
 }
 

@@ -78,110 +78,105 @@ describe("getFrequencyDays", () => {
   });
 });
 
+// Day keys, not instants: every case below is a household-local `YYYY-MM-DD`.
+const TODAY = "2026-11-30";
+
+function daysBefore(days: number): string {
+  const anchor = Date.parse(`${TODAY}T00:00:00.000Z`);
+  return new Date(anchor - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function slateCreatedOn(days: number, extra: Record<string, unknown> = {}) {
+  return {
+    isActive: true,
+    createdAt: `${daysBefore(days)}T14:30:00.000Z`,
+    frequency: "weekly",
+    interval: 1,
+    ...extra,
+  };
+}
+
 describe("shouldGenerateList", () => {
   it("returns false when slate is inactive", () => {
-    const slate = { isActive: false, createdAt: new Date(), frequency: "weekly", interval: 1 };
-    expect(shouldGenerateList(slate, new Date())).toBe(false);
+    expect(shouldGenerateList({ isActive: false, createdAt: new Date(), frequency: "weekly", interval: 1 }, TODAY)).toBe(false);
   });
 
   it("returns true when days since creation is divisible by frequencyDays (daily)", () => {
-    const created = new Date();
-    created.setDate(created.getDate() - 3); // 3 days ago
-    const slate = { isActive: true, createdAt: created, frequency: "daily", interval: 1 };
-    expect(shouldGenerateList(slate, new Date())).toBe(true);
+    const slate = slateCreatedOn(3, { frequency: "daily" });
+    expect(shouldGenerateList(slate, TODAY)).toBe(true);
   });
 
-  it("returns true when days since creation is divisible by frequencyDays (weekly)", () => {
-    const created = new Date();
-    created.setDate(created.getDate() - 7); // 7 days ago (1 week)
-    const slate = { isActive: true, createdAt: created, frequency: "weekly", interval: 1 };
-    expect(shouldGenerateList(slate, new Date())).toBe(true);
+  it("generates a weekly slate on day 7 — not day 6, not day 8", () => {
+    const slate = slateCreatedOn(7, { frequency: "weekly", interval: 1 });
+    expect(shouldGenerateList(slate, TODAY)).toBe(true); // day 7
+    expect(shouldGenerateList(slate, daysBefore(1))).toBe(false); // day 6
+    expect(shouldGenerateList(slate, daysBefore(-1))).toBe(false); // day 8
   });
 
   it("returns false when days since creation is NOT divisible by frequencyDays", () => {
-    const created = new Date();
-    created.setDate(created.getDate() - 5); // 5 days ago (not a multiple of 7)
-    const slate = { isActive: true, createdAt: created, frequency: "weekly", interval: 1 };
-    expect(shouldGenerateList(slate, new Date())).toBe(false);
+    const slate = slateCreatedOn(5, { frequency: "weekly" });
+    expect(shouldGenerateList(slate, TODAY)).toBe(false);
   });
 
-  it("returns false when targetDate is before createdAt", () => {
-    const created = new Date();
-    created.setDate(created.getDate() + 1); // 1 day in the future
-    const slate = { isActive: true, createdAt: created, frequency: "weekly", interval: 1 };
-    expect(shouldGenerateList(slate, new Date())).toBe(false);
+  it("returns false when the target day is before createdAt", () => {
+    const slate = slateCreatedOn(-1, { frequency: "weekly" });
+    expect(shouldGenerateList(slate, TODAY)).toBe(false);
   });
 
   it("handles biweekly frequency (14 days)", () => {
-    const created = new Date();
-    created.setDate(created.getDate() - 14); // 14 days ago (2 weeks)
-    const slate = { isActive: true, createdAt: created, frequency: "biweekly", interval: 1 };
-    expect(shouldGenerateList(slate, new Date())).toBe(true);
-
-    // Not divisible by 14 should return false
-    const partial = new Date();
-    partial.setDate(partial.getDate() - 7);
-    const slate2 = { isActive: true, createdAt: partial, frequency: "biweekly", interval: 1 };
-    expect(shouldGenerateList(slate2, new Date())).toBe(false);
+    expect(shouldGenerateList(slateCreatedOn(14, { frequency: "biweekly" }), TODAY)).toBe(true);
+    expect(shouldGenerateList(slateCreatedOn(7, { frequency: "biweekly" }), TODAY)).toBe(false);
   });
 
   it("handles interval multiplier (weekly * 2 = every 14 days)", () => {
-    const created = new Date();
-    created.setDate(created.getDate() - 14); // 14 days ago
-    const slate = { isActive: true, createdAt: created, frequency: "weekly", interval: 2 };
-    expect(shouldGenerateList(slate, new Date())).toBe(true);
+    expect(shouldGenerateList(slateCreatedOn(14, { frequency: "weekly", interval: 2 }), TODAY)).toBe(true);
   });
 
   it("handles missing frequency by defaulting to weekly", () => {
-    const created = new Date();
-    created.setDate(created.getDate() - 7);
-    const slate = { isActive: true, createdAt: created, interval: 1 };
-    expect(shouldGenerateList(slate, new Date())).toBe(true);
+    expect(shouldGenerateList(slateCreatedOn(7, { frequency: undefined }), TODAY)).toBe(true);
+  });
+
+  it("evaluates the slate's own schedule against the local day key", () => {
+    // 2026-11-30 is a Monday; a Tue/Fri schedule must not fire on it.
+    const slate = slateCreatedOn(0, {
+      schedule: JSON.stringify({ type: "weekly", daysOfWeek: [2, 5], interval: 1 }),
+    });
+    expect(shouldGenerateList(slate, "2026-11-30")).toBe(false);
+    expect(shouldGenerateList(slate, "2026-12-01")).toBe(true); // Tuesday
+    expect(shouldGenerateList(slate, "2026-12-04")).toBe(true); // Friday
+  });
+
+  it("rejects a malformed day key instead of guessing", () => {
+    expect(shouldGenerateList(slateCreatedOn(0, { frequency: "daily" }), "2026-11-30T00:00:00Z")).toBe(false);
+    expect(shouldGenerateList(slateCreatedOn(0, { frequency: "daily" }), "")).toBe(false);
   });
 });
 
 describe("findActiveSlatesForDate", () => {
   it("filters out inactive slates", () => {
-    const now = new Date();
-    // Use a date far in the past so diffDays is non-zero but not divisible by 7
-    const oldDate = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000); // 5 days ago
-
     const slates = [
-      { id: "s1", isActive: false, createdAt: oldDate, frequency: "weekly", interval: 1 },
-      { id: "s2", isActive: false, createdAt: oldDate, frequency: "weekly", interval: 1 },
+      { id: "s1", ...slateCreatedOn(5), isActive: false },
+      { id: "s2", ...slateCreatedOn(5), isActive: false },
     ];
-    const result = findActiveSlatesForDate(slates, now);
-    expect(result.length).toBe(0); // both inactive, should not match
+    expect(findActiveSlatesForDate(slates, TODAY).length).toBe(0);
   });
 
   it("returns only slates that need generation", () => {
-    const now = new Date();
-    // Use a date exactly 7 days ago (1 full week) for s1 to generate
-    const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    // Use a date that is NOT divisible by 7 for s2 (so it should NOT generate)
-    const fiveDaysAgo = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000);
-
     const slates = [
-      { id: "s1", isActive: true, createdAt: weekAgo, frequency: "weekly", interval: 1 },
-      { id: "s2", isActive: true, createdAt: fiveDaysAgo, frequency: "weekly", interval: 1 },
+      { id: "s1", ...slateCreatedOn(7) },
+      { id: "s2", ...slateCreatedOn(5) },
     ];
-
-    const result = findActiveSlatesForDate(slates, now);
+    const result = findActiveSlatesForDate(slates, TODAY);
     expect(result.length).toBe(1);
     expect(result[0].id).toBe("s1");
   });
 
   it("returns empty array when all slates are inactive", () => {
-    const slates = [
-      { isActive: false },
-      { isActive: false },
-    ];
-    const result = findActiveSlatesForDate(slates, new Date());
-    expect(result.length).toBe(0);
+    const slates = [{ isActive: false }, { isActive: false }];
+    expect(findActiveSlatesForDate(slates, TODAY).length).toBe(0);
   });
 
   it("handles empty slate array", () => {
-    const result = findActiveSlatesForDate([], new Date());
-    expect(result.length).toBe(0);
+    expect(findActiveSlatesForDate([], TODAY).length).toBe(0);
   });
 });
