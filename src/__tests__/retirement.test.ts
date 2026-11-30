@@ -1,0 +1,478 @@
+/**
+ * P4 of the generation plan: retirement, `lost`, auto-approval, and what each
+ * existing surface does with expired work.
+ *
+ * Day keys are strings throughout (`YYYY-MM-DD`), so "generate Tuesday" and
+ * "generate Friday" mean exactly that whatever the machine's clock says.
+ * 2026-12-01 is a Tuesday.
+ */
+import { describe, it, expect, beforeEach } from "vitest";
+import { TestHarness } from "./integration/harness";
+import { resetDb, getDb } from "@/db";
+import { signInAndGetHousehold } from "./integration/fixtures";
+import { generateForSlateDay } from "@/lib/slateAutoGen";
+import { markLostJobs } from "@/lib/retirement";
+
+const TUE = "2026-12-01";
+const WED = "2026-12-02";
+const THU = "2026-12-03";
+const FRI = "2026-12-04";
+const SAT = "2026-12-05";
+
+async function slateWith(
+  harness: TestHarness,
+  body: Record<string, unknown>,
+  taskNames: string[],
+  points = 2,
+) {
+  const slate = await harness.invokeHandler("/api/slates", "POST", {
+    name: "Slate",
+    frequency: "daily",
+    interval: 1,
+    ...body,
+  });
+  expect(slate.status).toBe(201);
+
+  const taskIds: string[] = [];
+  for (const name of taskNames) {
+    const task = await harness.invokeHandler("/api/tasks", "POST", { name, points });
+    expect(task.status).toBe(200);
+    taskIds.push(task.body.id);
+  }
+  const put = await harness.invokeHandler(
+    "/api/slates/[slateId]/tasks",
+    "PUT",
+    { explicitTaskIds: taskIds },
+    { slateId: slate.body.id },
+  );
+  expect(put.status).toBe(200);
+  return { slateId: slate.body.id as string, taskIds };
+}
+
+async function addCast(harness: TestHarness, slateId: string, userIds: string[]) {
+  for (const userId of userIds) {
+    const res = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    expect([200, 201]).toContain(res.status);
+  }
+}
+
+async function jobByName(listId: string, name: string): Promise<any> {
+  return await getDb()
+    .prepare(`SELECT * FROM jobs WHERE list_id = ? AND name = ?`)
+    .get(listId, name);
+}
+
+async function jobRow(jobId: string): Promise<any> {
+  return await getDb().prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId);
+}
+
+async function historyFor(jobId: string): Promise<any[]> {
+  return (await getDb()
+    .prepare(`SELECT action, details, user_id FROM job_history WHERE job_id = ? ORDER BY created_at`)
+    .all(jobId)) as any[];
+}
+
+async function pointsOf(userId: string): Promise<number> {
+  const row = (await getDb()
+    .prepare(`SELECT points_total FROM memberships WHERE user_id = ?`)
+    .get(userId)) as any;
+  return row?.points_total ?? 0;
+}
+
+/** One-off chores are timed in UTC here so the day boundary is not a variable. */
+async function useUtcHousehold(householdId: string) {
+  await getDb().prepare(`UPDATE households SET timezone = 'UTC' WHERE id = ?`).run(householdId);
+}
+
+describe("retirement: repeating work (D4)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("loses the previous list's open jobs when the next list is generated, and never touches done ones", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Trash", "Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    expect(dayOne.created).toHaveLength(2);
+    const listOne = dayOne.created[0].listId;
+
+    const trash = await jobByName(listOne, "Trash");
+    const dishes = await jobByName(listOne, "Dishes");
+
+    const done = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId: trash.id });
+    expect(done.status).toBe(200);
+
+    // Day two's list exists before retirement runs — that ordering is the rule:
+    // a slate's earlier lists are retired by its next generation.
+    await generateForSlateDay(slateId, householdId, WED);
+    const result = await markLostJobs(householdId, WED);
+
+    expect(result).toEqual({ lost: 1, autoApproved: 0 });
+
+    const lostRow = await jobRow(dishes.id);
+    expect(lostRow.status).toBe("lost");
+    expect(lostRow.completed_at).toBeNull();
+
+    const untouched = await jobRow(trash.id);
+    expect(untouched.status).toBe("done");
+    expect(untouched.completed_at).toBeTruthy();
+    expect((await historyFor(trash.id)).filter((row) => row.action === "lost")).toHaveLength(0);
+
+    // Lost work awards nothing: only the completed chore paid out.
+    expect(await pointsOf(userId)).toBe(2);
+  });
+
+  it("writes a job_history row with the reason, so 'where did my chore go' is answerable", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    await generateForSlateDay(slateId, householdId, WED);
+    await markLostJobs(householdId, WED);
+
+    const history = await historyFor(dayOne.created[0].id);
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ action: "lost", details: "superseded", user_id: null });
+  });
+
+  it("is idempotent: a second run for the same day changes nothing", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    await generateForSlateDay(slateId, householdId, WED);
+
+    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 1, autoApproved: 0 });
+    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 0, autoApproved: 0 });
+    expect(await historyFor(dayOne.created[0].id)).toHaveLength(1);
+  });
+
+  it("does nothing while the next occurrence has not happened: a Tue/Fri chore is lost on Friday", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(
+      harness,
+      { schedule: { type: "weekly", daysOfWeek: [2, 5], interval: 1 } },
+      ["Trash"],
+    );
+    await addCast(harness, slateId, [userId]);
+
+    const tuesday = await generateForSlateDay(slateId, householdId, TUE);
+    expect(tuesday.created).toHaveLength(1);
+    const jobId = tuesday.created[0].id;
+
+    // Wednesday and Thursday are not occurrences: no successor list, so the
+    // Tuesday chore is still live. The window is the gap to the next
+    // occurrence, never a fixed week.
+    expect((await generateForSlateDay(slateId, householdId, WED)).created).toHaveLength(0);
+    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 0, autoApproved: 0 });
+    expect(await markLostJobs(householdId, THU)).toEqual({ lost: 0, autoApproved: 0 });
+    expect((await jobRow(jobId)).status).toBe("todo");
+
+    const friday = await generateForSlateDay(slateId, householdId, FRI);
+    expect(friday.created).toHaveLength(1);
+    expect(await markLostJobs(householdId, FRI)).toEqual({ lost: 1, autoApproved: 0 });
+    expect((await jobRow(jobId)).status).toBe("lost");
+  });
+});
+
+describe("retirement: lists close when their replacement is created (D14)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("closes the predecessor list in the same transaction that creates the successor", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    await generateForSlateDay(slateId, householdId, TUE);
+    const lists = async () =>
+      (await getDb()
+        .prepare(`SELECT status, start_date FROM lists WHERE slate_id = ? ORDER BY start_date`)
+        .all(slateId)) as any[];
+
+    expect((await lists()).map((l) => l.status)).toEqual(["active"]);
+
+    await generateForSlateDay(slateId, householdId, WED);
+    expect((await lists()).map((l) => l.status)).toEqual(["closed", "active"]);
+
+    await generateForSlateDay(slateId, householdId, THU);
+    expect((await lists()).map((l) => l.status)).toEqual(["closed", "closed", "active"]);
+  });
+});
+
+describe("retirement: one-off work (D5)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("expires a one-off chore three days past its due date, measured from the start of the household's day", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "Take out the trash",
+      dueDate: `${TUE}T00:00:00.000Z`,
+    });
+    expect(created.status).toBe(200);
+    const jobId = created.body.id;
+
+    // Due Tuesday: Wednesday is a day later and Thursday two. Not stale yet.
+    expect((await markLostJobs(householdId, WED)).lost).toBe(0);
+    expect((await markLostJobs(householdId, THU)).lost).toBe(0);
+    expect((await jobRow(jobId)).status).toBe("todo");
+
+    // Tuesday + 3 days is the start of Friday, which is not yet strictly past
+    // the start of Friday; the chore expires on the following day.
+    expect((await markLostJobs(householdId, FRI)).lost).toBe(0);
+
+    expect((await markLostJobs(householdId, SAT)).lost).toBe(1);
+    expect((await jobRow(jobId)).status).toBe("lost");
+    expect((await historyFor(jobId))[0]).toMatchObject({ action: "lost", details: "stale" });
+  });
+
+  it("uses created_at when the one-off chore has no due date", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+
+    const created = await harness.invokeHandler("/api/jobs", "POST", { name: "Wipe the sill" });
+    expect(created.status).toBe(200);
+    const jobId = created.body.id;
+    // created_at is stamped now (2026-11-30 at the earliest); a local day far
+    // in the future is well past the grace window.
+    await getDb().prepare(`UPDATE jobs SET created_at = ? WHERE id = ?`).run(`${TUE}T09:00:00.000Z`, jobId);
+
+    expect((await markLostJobs(householdId, THU)).lost).toBe(0);
+    expect((await markLostJobs(householdId, SAT)).lost).toBe(1);
+  });
+});
+
+describe("retirement: a slate that is gone (D4)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("retires the open work of a deactivated slate and closes its lists", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    const day = await generateForSlateDay(slateId, householdId, TUE);
+    await getDb().prepare(`UPDATE slates SET is_active = 0 WHERE id = ?`).run(slateId);
+
+    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 1, autoApproved: 0 });
+
+    const job = await jobRow(day.created[0].id);
+    expect(job.status).toBe("lost");
+    expect((await historyFor(job.id))[0]).toMatchObject({ action: "lost", details: "slate_inactive" });
+
+    const list = (await getDb().prepare(`SELECT status FROM lists WHERE id = ?`).get(day.created[0].listId)) as any;
+    expect(list.status).toBe("closed");
+  });
+
+  it("retires the open work of a deleted slate, whose rows are simply gone", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    const day = await generateForSlateDay(slateId, householdId, TUE);
+    const removed = await harness.invokeHandler("/api/slates/[slateId]", "DELETE", undefined, { slateId });
+    expect(removed.status).toBe(200);
+
+    expect((await markLostJobs(householdId, WED)).lost).toBe(1);
+    expect((await historyFor(day.created[0].id))[0]).toMatchObject({ details: "slate_inactive" });
+  });
+});
+
+describe("retirement: under_review is auto-approved, never lost (D11)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("auto-approves at the next occurrence, keeps the points, and pays exactly once across two runs", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Wash car"], 5);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    const jobId = dayOne.created[0].id;
+
+    for (const status of ["doing", "under_review"]) {
+      const moved = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status }, { jobId });
+      expect(moved.status).toBe(200);
+    }
+
+    await generateForSlateDay(slateId, householdId, WED);
+
+    const first = await markLostJobs(householdId, WED);
+    expect(first).toEqual({ lost: 0, autoApproved: 1 });
+
+    const job = await jobRow(jobId);
+    expect(job.status).toBe("done");
+    expect(job.completed_at).toBeTruthy();
+    expect(await pointsOf(userId)).toBe(5);
+
+    // The same run again: completeJob's guard means nothing is paid twice.
+    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 0, autoApproved: 0 });
+    expect(await pointsOf(userId)).toBe(5);
+
+    const approvals = (await historyFor(jobId)).filter((row) => row.action === "auto_approved");
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0].details).toContain("superseded");
+  });
+
+  it("auto-approves a submitted one-off chore when its window closes", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "Fix the gate",
+      points: 3,
+      assignedTo: userId,
+      dueDate: `${TUE}T00:00:00.000Z`,
+    });
+    expect(created.status).toBe(200);
+    const jobId = created.body.id;
+    await getDb().prepare(`UPDATE jobs SET status = 'under_review' WHERE id = ?`).run(jobId);
+
+    expect((await markLostJobs(householdId, SAT)).autoApproved).toBe(1);
+    const job = await jobRow(jobId);
+    expect(job.status).toBe("done");
+    expect(await pointsOf(userId)).toBe(3);
+    expect((await historyFor(jobId)).at(-1)).toMatchObject({ action: "auto_approved" });
+  });
+});
+
+describe("lost work is unreachable through the job API", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("refuses a status change and a claim on a lost job", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes"]);
+    // Pool mode: the job is unassigned, so a refused claim can only be the
+    // status guard. Without it, `assigned_to IS NULL` alone would let the job
+    // be grabbed back out of `lost`.
+    await getDb().prepare(`UPDATE slates SET assignment_mode = 'pool' WHERE id = ?`).run(slateId);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    await generateForSlateDay(slateId, householdId, WED);
+    await markLostJobs(householdId, WED);
+    const jobId = dayOne.created[0].id;
+    const lostRow = await jobRow(jobId);
+    expect(lostRow.status).toBe("lost");
+    expect(lostRow.assigned_to).toBeNull();
+
+    const statusChange = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    expect(statusChange.status).toBe(400);
+
+    const claim = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { claim: true }, { jobId });
+    expect(claim.status).toBe(409);
+
+    const closing = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+    expect(closing.status).toBe(400);
+
+    // Nothing moved and nothing paid out.
+    expect((await jobRow(jobId)).status).toBe("lost");
+    expect(await pointsOf(userId)).toBe(0);
+  });
+});
+
+describe("lost awareness on the existing surfaces", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("keeps lost work off the kanban board", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    await generateForSlateDay(slateId, householdId, TUE);
+    await generateForSlateDay(slateId, householdId, WED);
+    await markLostJobs(householdId, WED);
+
+    const kanban = await harness.invokeHandler("/api/jobs/kanban", "GET");
+    expect(kanban.status).toBe(200);
+    expect(kanban.body.jobs.map((j: any) => j.status)).toEqual(["todo"]);
+  });
+
+  it("keeps lost work out of the dashboard's list percentage", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes", "Trash"]);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    const dayTwo = await generateForSlateDay(slateId, householdId, WED);
+
+    // Today's list: one done, one lost (reconcile is what retires work from a
+    // live list in P6; here the row is set directly so the denominator is the
+    // only thing under test).
+    const dishes = await jobByName(dayTwo.created[0].listId, "Dishes");
+    const trash = await jobByName(dayTwo.created[0].listId, "Trash");
+    expect(dayOne.created).toHaveLength(2);
+    await getDb().prepare(`UPDATE jobs SET status = 'done' WHERE id = ?`).run(dishes.id);
+    await getDb().prepare(`UPDATE jobs SET status = 'lost' WHERE id = ?`).run(trash.id);
+
+    const dashboard = await harness.invokeHandler("/api/dashboard", "GET");
+    expect(dashboard.status).toBe(200);
+    const list = dashboard.body.parent.activeLists[0];
+    expect(list.done_count).toBe(1);
+    expect(list.lost_count).toBe(1);
+    // 1 of 1 live job, not 1 of 2: lost work must not hold the percentage down.
+    expect(list.total_jobs).toBe(1);
+    expect(Math.round((list.done_count / list.total_jobs) * 100)).toBe(100);
+  });
+
+  it("reports lost work in its own column instead of counting it as incomplete", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId, taskIds } = await slateWith(harness, {}, ["Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    const dayTwo = await generateForSlateDay(slateId, householdId, WED);
+    const closed = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId: dayTwo.created[0].id });
+    expect(closed.status).toBe(200);
+    await markLostJobs(householdId, WED);
+
+    const perTask = await harness.invokeHandler("/api/reports?type=task", "GET");
+    const taskStat = perTask.body.stats.find((s: any) => s.taskId === taskIds[0]);
+    expect(taskStat).toMatchObject({ total: 2, done: 1, lost: 1 });
+
+    const perMember = await harness.invokeHandler("/api/reports?type=member", "GET");
+    const memberStat = perMember.body.stats.find((s: any) => s.userId === userId);
+    expect(memberStat).toMatchObject({ totalJobs: 2, doneJobs: 1, lostJobs: 1 });
+
+    const range = await harness.invokeHandler(
+      `/api/reports?type=task_completion&startDate=${TUE}&endDate=${WED}`,
+      "GET",
+    );
+    expect(range.status).toBe(200);
+    const rangeStat = range.body.stats.find((s: any) => s.taskId === taskIds[0]);
+    expect(rangeStat).toMatchObject({ totalJobs: 2, completedJobs: 1, lostJobs: 1 });
+    // One live job, and it was done: 100%, not 50%.
+    expect(rangeStat.completionRate).toBe(100);
+
+    expect((await jobRow(dayOne.created[0].id)).status).toBe("lost");
+  });
+});

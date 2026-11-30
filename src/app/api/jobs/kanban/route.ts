@@ -26,7 +26,9 @@ async function GET(request: NextRequest) {
       return NextResponse.json([]);
     }
 
-    // All jobs for this kid across all statuses
+    // All jobs for this kid, except lost work: `lost` is closed, not work in
+    // progress, so it does not belong on a board whose columns are To do /
+    // Doing / Done. (Backlog is the P7 split; this only keeps expired rows out.)
     const kanbanJobs = await rawDb.prepare(`
       SELECT j.id, j.name, j.description, j.points, j.status, j.due_date, j.verify_required,
         s.name as slate_name
@@ -34,9 +36,10 @@ async function GET(request: NextRequest) {
       LEFT JOIN slate_tasks st ON j.slate_task_id = st.id
       LEFT JOIN slates s ON st.slate_id = s.id
       WHERE j.assigned_to = ?
+        AND j.status <> 'lost'
         AND j.list_id IN (SELECT id FROM lists WHERE household_id = ?)
       ORDER BY
-        CASE j.status WHEN 'todo' THEN 0 WHEN 'doing' THEN 1 WHEN 'under_review' THEN 2 WHEN 'done' THEN 3 END,
+        CASE j.status WHEN 'todo' THEN 0 WHEN 'doing' THEN 1 WHEN 'under_review' THEN 2 WHEN 'done' THEN 3 ELSE 4 END,
         j.due_date ASC, j.created_at ASC
     `).all(userId, householdId) as any[];
 

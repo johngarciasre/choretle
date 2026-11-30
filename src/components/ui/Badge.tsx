@@ -2,18 +2,34 @@
 
 import { Star } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { STATUS_STYLES, type JobStatus } from "@/lib/statusColor";
 
-type Status = "todo" | "doing" | "done" | "points" | "neutral" | "warning" | "success" | "info" | "error";
+/**
+ * The five job statuses come from the one D12 map in `@/lib/statusColor`; the
+ * rest are tones for things that are not a job status (points, badges, tags).
+ * `todo` used to be gray-on-ink and `done` teal here, which disagreed with D12
+ * and would have quietly become the second source of truth about status colour.
+ */
+type Tone =
+  | JobStatus
+  | "points"
+  | "neutral"
+  | "warning"
+  | "success"
+  | "info"
+  | "error";
 
 interface BadgeProps extends React.HTMLAttributes<HTMLDivElement> {
-  status?: Status;
+  status?: Tone;
   children: React.ReactNode;
 }
 
-const badgeStyles: Record<Status, string> = {
-  todo: "bg-ink/10 text-ink",
-  doing: "bg-sunny text-ink",
-  done: "bg-teal text-white",
+const badgeStyles: Record<Tone, string> = {
+  todo: STATUS_STYLES.todo.badge,
+  doing: STATUS_STYLES.doing.badge,
+  under_review: STATUS_STYLES.under_review.badge,
+  done: STATUS_STYLES.done.badge,
+  lost: STATUS_STYLES.lost.badge,
   points: "bg-sunny text-ink",
   neutral: "bg-grape/15 text-grape",
   warning: "bg-red/15 text-red",

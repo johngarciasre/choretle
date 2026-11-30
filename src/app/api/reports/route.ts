@@ -108,13 +108,24 @@ async function GET(request: NextRequest) {
         const tasks = await rawDb.prepare(`SELECT * FROM tasks WHERE household_id = ? AND is_active = 1`).all(householdId) as any[];
         const taskStats: any[] = [];
         for (const task of (tasks || [])) {
+          // `lost` is its own column, never folded into "not done": expired work
+          // was never incomplete, and hiding it inside a completion rate makes a
+          // task look worse than it is.
           const stats = await rawDb.prepare(
-            `SELECT COUNT(*) as total, SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END) as done
+            `SELECT COUNT(*) as total,
+                    SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END) as done,
+                    SUM(CASE WHEN j.status = 'lost' THEN 1 ELSE 0 END) as lost
              FROM jobs j
              WHERE j.slate_task_id IN (SELECT id FROM slate_tasks WHERE task_id = ?)
                AND j.list_id IN (SELECT id FROM lists WHERE household_id = ?)`
           ).get(task.id, householdId) as any;
-          taskStats.push({ taskId: task.id, name: task.name, total: stats?.total || 0, done: stats?.done || 0 });
+          taskStats.push({
+            taskId: task.id,
+            name: task.name,
+            total: stats?.total || 0,
+            done: stats?.done || 0,
+            lost: stats?.lost || 0,
+          });
         }
         return NextResponse.json({ type: "task", stats: taskStats });
       }
@@ -141,7 +152,9 @@ async function GET(request: NextRequest) {
         const stats: any[] = [];
         for (const task of (tasks || [])) {
           const s = await rawDb.prepare(
-            `SELECT COUNT(*) as total, SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END) as done
+            `SELECT COUNT(*) as total,
+                    SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END) as done,
+                    SUM(CASE WHEN j.status = 'lost' THEN 1 ELSE 0 END) as lost
              FROM jobs j
              JOIN lists l ON j.list_id = l.id
              WHERE l.household_id = ?
@@ -150,12 +163,17 @@ async function GET(request: NextRequest) {
           ).get(householdId, task.id, rangeStart.toISOString(), rangeEnd.toISOString()) as any;
           const total = s?.total || 0;
           const done = s?.done || 0;
+          const lost = s?.lost || 0;
+          // The rate is over work that was still live. A chore that expired is
+          // reported in its own column, not counted against the household.
+          const live = Math.max(total - lost, 0);
           stats.push({
             taskId: task.id,
             taskName: task.name,
             totalJobs: total,
             completedJobs: done,
-            completionRate: total > 0 ? Math.round((done / total) * 100) : 0,
+            lostJobs: lost,
+            completionRate: live > 0 ? Math.round((done / live) * 100) : 0,
           });
         }
 
@@ -188,11 +206,13 @@ async function GET(request: NextRequest) {
         const memberStats: any[] = [];
         for (const member of (members || [])) {
           const stats = await rawDb.prepare(
-            `SELECT COUNT(*) as total, SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) as done
+            `SELECT COUNT(*) as total,
+                    SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) as done,
+                    SUM(CASE WHEN status = 'lost' THEN 1 ELSE 0 END) as lost
              FROM jobs WHERE assigned_to = ? AND list_id IN (SELECT id FROM lists WHERE household_id = ?)`
           ).get(member.id, householdId) as any;
           memberStats.push({ userId: member.id, name: member.name, totalPoints: member.points_total || 0,
-            totalJobs: stats?.total || 0, doneJobs: stats?.done || 0 });
+            totalJobs: stats?.total || 0, doneJobs: stats?.done || 0, lostJobs: stats?.lost || 0 });
         }
         return NextResponse.json({ type: "member", stats: memberStats });
       }

@@ -48,14 +48,15 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 - **Dev Mode FamilyId Propagation**: All client-side pages now fetch familyId from `/api/auth/me` and pass it as a query parameter to API routes. Previously, several pages (`tasks/[taskId]`, `jobs/[jobId]`, `profile/[id]`, `reports`, `rotations`, `slates`) called APIs without familyId, which would fail in dev mode since middleware headers aren't set.
 
 ### Active 🚧
-- **Chore generation, phases P4–P8**: the design is `/home/fezzik/.opencode/plan/generation-trigger.md`. P0–P3 are done (P2 on `feat/day-boundary`, P3 on `feat/recurrence-modes`); **P4 (retirement, `lost`, auto-approval) is next and has not been started**. Branch per session group (`feat/retirement-lost` for P4). Do not skip ahead to P5+ features.
+- **Chore generation, phases P5–P8**: the design is `/home/fezzik/.opencode/plan/generation-trigger.md`. P0–P4 are done (P2 on `feat/day-boundary`, P3 on `feat/recurrence-modes`, P4 on `feat/retirement-lost`); **P5 (the tick) is next and has not been started**. Branch per session group (`feat/generation-tick` for P5). Do not skip ahead to P6+ features.
+- **P4 landed** (`feat/retirement-lost`): `src/lib/retirement.ts` → `markLostJobs(householdId, localDate)` (superseded / `slate_inactive` / one-off `stale`; `under_review` auto-approves through `completeJob()`); `lost: []` in `jobStatus.ts`; lists close inside `generateForSlateDay`'s transaction (D14); kanban excludes lost, the dashboard excludes it from the percentage, reports carry it as its own column; D12 colour map in `src/lib/statusColor.ts` with `Badge` remapped. Suite 396 tests / 34 files, build clean.
 
 ### Blocked ❌
 - "(none)"
 
 ## Next Steps (Active)
-1. **Implement P4 of `/home/fezzik/.opencode/plan/generation-trigger.md`**: `lost` status + retirement rules, auto-approval of `under_review` through the single `completeJob()`, the `lost` query inventory, and the D12 status colour map with the `Badge` remap. Then P5…P8 in order, one commit per phase.
-2. **Keep `main` and `production` apart**: `main` carries the P0–P3 work (`production` has not been pushed and needs explicit permission first); the P2/P3 branches are not merged yet.
+1. **Implement P5 of `/home/fezzik/.opencode/plan/generation-trigger.md`**: `src/lib/tick.ts` (`runTick(now)`), plan/claim/lease with `run_units`, the `scheduler_runs` record, `instrumentation.ts` behind `SCHEDULER_ENABLED`, `POST /api/internal/tick`, and the dashboard "Generate now" button. The per-unit work is: `autoGenerateJobs` → per-slate catch-up → `markLostJobs` (already written and callable) → close superseded lists. Then P6…P8 in order, one commit per phase.
+2. **Keep `main` and `production` apart**: `main` carries the P0–P1 work (`production` has not been pushed and needs explicit permission first); the P2/P3/P4 branches are not merged yet.
 
 ## Next Steps (Future)
 1. **Supabase Deployment**: Set up a Supabase project for auth and configure the credentials (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`). The data layer stays SQLite until a shared database replaces it.

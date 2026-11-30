@@ -27,13 +27,16 @@ async function GET(request: NextRequest) {
 
     // ─── Parent data ──────────────────────────────────────────────────────
 
-    // Active lists with job status counts
+    // Active lists with job status counts. `lost` is left out of the
+    // denominator and counted on its own: expired work must not read as
+    // "incomplete" forever, which is what made yesterday's list sit at 40%.
     const activeLists = await rawDb.prepare(`
       SELECT l.id, l.name, l.start_date, l.end_date, l.status,
         (SELECT COUNT(*) FROM jobs j WHERE j.list_id = l.id AND j.status = 'todo') as todo_count,
         (SELECT COUNT(*) FROM jobs j WHERE j.list_id = l.id AND j.status = 'doing') as doing_count,
         (SELECT COUNT(*) FROM jobs j WHERE j.list_id = l.id AND j.status = 'done') as done_count,
-        (SELECT COUNT(*) FROM jobs j WHERE j.list_id = l.id) as total_jobs
+        (SELECT COUNT(*) FROM jobs j WHERE j.list_id = l.id AND j.status = 'lost') as lost_count,
+        (SELECT COUNT(*) FROM jobs j WHERE j.list_id = l.id AND j.status <> 'lost') as total_jobs
       FROM lists l
       WHERE l.household_id = ? AND l.status = 'active'
       ORDER BY l.start_date DESC

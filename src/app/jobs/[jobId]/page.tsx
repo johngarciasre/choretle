@@ -7,6 +7,7 @@ import { Button } from "@/components/ui";
 import PhotoCarousel from "@/components/PhotoCarousel";
 import PhotoUploadModal from "@/components/PhotoUploadModal";
 import { error } from "@/lib/logger";
+import { statusStyle } from "@/lib/statusColor";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
 interface Job {
@@ -14,7 +15,7 @@ interface Job {
   name: string;
   description: string;
   points: number;
-  status: "todo" | "doing" | "done" | "under_review";
+  status: "todo" | "doing" | "done" | "under_review" | "lost";
   verifyRequired?: boolean;
   reviewedAt?: string;
   assignedTo?: string;
@@ -171,12 +172,8 @@ export default function JobPage() {
         <section className="space-y-4">
           <div className="flex items-center gap-3">
             <h2 className="font-display text-3xl font-bold text-ink flex-1">{job.name}</h2>
-            <Badge status={
-              job.status === "done" ? "success" :
-              job.status === "under_review" ? "warning" :
-              job.status === "doing" ? "info" : "neutral"
-            }>
-              {job.status}
+            <Badge status={job.status}>
+              {statusStyle(job.status).label}
             </Badge>
           </div>
           

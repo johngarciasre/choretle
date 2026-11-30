@@ -218,6 +218,16 @@ export async function generateForSlateDay(
     // jobs; creating a second set here is exactly the duplicate we must avoid.
     if (!listRow) return [] as GeneratedJob[];
 
+    // D14: the replacement is created here, so its predecessors stop being
+    // "active" in the same transaction. "Active" then means "current" and
+    // nothing else — which is what stops the dashboard and the kiosk reading a
+    // month-old list as today's work. Retirement (§7) closes nothing itself:
+    // creating a list is the only moment a list can be replaced.
+    await db.prepare(
+      `UPDATE lists SET status = 'closed'
+        WHERE slate_id = ? AND id <> ? AND status = 'active' AND start_date < ?`,
+    ).run(slateId, listRow.id, targetDate.toISOString());
+
     const out: GeneratedJob[] = [];
     for (const plan of planned) {
       const inserted = await db.prepare(

@@ -25,4 +25,15 @@ describe("job status transitions", () => {
     expect(canTransition("banana", "done")).toBe(false);
     expect(getValidNextStatuses("banana")).toEqual([]);
   });
+
+  it("treats lost as terminal and system-only, so no person moves a job into or out of it", () => {
+    expect(VALID_TRANSITIONS.lost).toEqual([]);
+    for (const status of ["todo", "doing", "under_review", "done"]) {
+      expect(canTransition(status, "lost"), `${status} -> lost`).toBe(false);
+    }
+    for (const status of ["todo", "doing", "under_review", "done"]) {
+      expect(canTransition("lost", status), `lost -> ${status}`).toBe(false);
+    }
+    expect(getValidNextStatuses("lost")).toEqual([]);
+  });
 });

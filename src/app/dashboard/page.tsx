@@ -10,6 +10,7 @@ import {
   Clock, CheckCircle2, AlertCircle, Star, Flame, Target,
 } from "lucide-react";
 import { error } from "@/lib/logger";
+import { STATUS_STYLES } from "@/lib/statusColor";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -22,6 +23,7 @@ interface ActiveList {
   todo_count: number;
   doing_count: number;
   done_count: number;
+  lost_count: number;
   total_jobs: number;
 }
 
@@ -298,11 +300,14 @@ function ParentDashboard({ data }: { data: ParentData }) {
                     />
                   </div>
 
-                  {/* Job counts */}
+                  {/* Job counts — colours come from the one status map (D12) */}
                   <div className="flex gap-4 text-sm font-bold">
-                    <span className="text-coral">● {list.todo_count} todo</span>
-                    <span className="text-sunny">● {list.doing_count} doing</span>
-                    <span className="text-teal">● {list.done_count} done</span>
+                    <span className={STATUS_STYLES.todo.text}>● {list.todo_count} to do</span>
+                    <span className={STATUS_STYLES.doing.text}>● {list.doing_count} doing</span>
+                    <span className={STATUS_STYLES.done.text}>● {list.done_count} done</span>
+                    {list.lost_count > 0 && (
+                      <span className={STATUS_STYLES.lost.text}>● {list.lost_count} lost</span>
+                    )}
                   </div>
 
                   {/* Actions */}
