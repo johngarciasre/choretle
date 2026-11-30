@@ -178,7 +178,7 @@ export default function TaskPage() {
           description: formData.description,
           points: formData.points,
           verifyRequired: formData.verifyRequired,
-          tags: formData.tagIds,
+          tagIds: formData.tagIds,
           schedule: formData.schedule,
         }),
       });
