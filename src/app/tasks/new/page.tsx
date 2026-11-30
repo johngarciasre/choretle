@@ -72,7 +72,7 @@ export default function NewTaskPage() {
           name: formData.name,
           description: formData.description,
           points: formData.points,
-          tags: formData.tagIds,
+          tagIds: formData.tagIds,
           schedule: formData.schedule,
         }),
       });

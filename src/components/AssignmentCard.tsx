@@ -6,7 +6,7 @@ export interface RotationAssignment {
   slateId: string;
   userId: string;
   order: number;
-  intervalDays: number;
+  holdsFor: number;
   isActive: boolean;
 }
 
@@ -31,7 +31,7 @@ interface AssignmentCardProps {
   assignment: UserRotation;
   onDragStart: (e: React.DragEvent, userId: string) => void;
   onDragEnd?: () => void;
-  onEditInterval: (intervalDays: number) => void;
+  onEditInterval: (holdsFor: number) => void;
   onRemove?: () => void;
 }
 
@@ -71,16 +71,16 @@ export default function AssignmentCard({ assignment, onDragStart, onDragEnd, onE
       </div>
 
       <div className="flex items-center gap-2 flex-shrink-0">
-        <label htmlFor={intervalId} className="text-xs text-ink/60">Every</label>
+        <label htmlFor={intervalId} className="text-xs text-ink/60">Holds</label>
         <input
           type="number"
           id={intervalId}
           min={1}
-          value={assignment.intervalDays ?? ""}
+          value={assignment.holdsFor ?? ""}
           onChange={(e) => onEditInterval(Number(e.target.value))}
           className="w-12 text-center text-sm rounded-md border-2 border-ink/10 bg-white focus:ring-grape focus:border-grape font-bold"
         />
-        <span className="text-xs text-ink/60">days</span>
+        <span className="text-xs text-ink/60">turns</span>
       </div>
 
       <span className="font-bold px-2 py-0.5 rounded-full bg-grape/15 text-grape text-xs border border-grape/20">

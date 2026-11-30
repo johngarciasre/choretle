@@ -146,7 +146,7 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
         userId,
         slateId: targetSlateId,
         order: remaining.length + 1,
-        intervalDays: 7,
+        holdsFor: 1,
         isActive: true,
         userName: userData?.userName ?? "",
         userAvatarUrl: userData?.userAvatarUrl ?? "",
@@ -176,8 +176,8 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
     onSlatesChange(newSlates);
   }, [slates, onSlatesChange]);
 
-  const handleEditInterval = useCallback((slateId: string, userId: string, intervalDays: number) => {
-    const next = Number.isFinite(intervalDays) && intervalDays >= 1 ? Math.floor(intervalDays) : 1;
+  const handleEditInterval = useCallback((slateId: string, userId: string, holdsFor: number) => {
+    const next = Number.isFinite(holdsFor) && holdsFor >= 1 ? Math.floor(holdsFor) : 1;
     onSlatesChange(
       slates.map((slate) =>
         slate.id !== slateId
@@ -185,7 +185,7 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
           : {
               ...slate,
               assignments: slate.assignments.map((a) =>
-                a.userId === userId ? { ...a, intervalDays: next } : a,
+                a.userId === userId ? { ...a, holdsFor: next } : a,
               ),
             },
       ),
@@ -202,7 +202,7 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
         slateId: slate.id,
         userId: assignment.userId,
         order: assignment.order,
-        intervalDays: assignment.intervalDays,
+        holdsFor: assignment.holdsFor,
         isActive: assignment.isActive,
       })),
     );
@@ -333,8 +333,8 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
                         assignment={assignment}
                         onDragStart={handleDragStart}
                         onDragEnd={() => setDraggedUserId(null)}
-                        onEditInterval={(intervalDays: number) => {
-                          handleEditInterval(slate.id, assignment.userId, intervalDays);
+                        onEditInterval={(holdsFor: number) => {
+                          handleEditInterval(slate.id, assignment.userId, holdsFor);
                         }}
                         onRemove={() => handleRemoveAssignment(assignment.id, assignment.userId, slate.id)}
                       />

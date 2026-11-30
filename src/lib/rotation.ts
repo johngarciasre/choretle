@@ -5,7 +5,8 @@ interface Rotation {
   slateId: string;
   userId?: string;
   order: number;
-  intervalDays?: number;
+  /** Consecutive occurrences one person keeps (renamed from intervalDays). */
+  holdsFor?: number;
   isActive: boolean;
   createdAt?: string | Date;
 }
@@ -50,8 +51,10 @@ export function getRotationForDate(
   const diffMs = date.getTime() - start.getTime();
   const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
 
-  // Use intervalDays to determine which rotation entry applies
-  const effectiveInterval = sorted[0].intervalDays || 7;
+  // Use holdsFor to determine which rotation entry applies. It counts the
+  // consecutive occurrences one person keeps; until occurrence-anchoring lands
+  // (P3) the calendar arithmetic stays as it was, with the new default of 1.
+  const effectiveInterval = sorted[0].holdsFor || 1;
   const entriesPerCycle = sorted.length;
 
   // Count how many full rotation cycles have passed since start
@@ -149,7 +152,7 @@ export function canSwapRotations(
 
   if (!swap1 || !swap2) return false;
   if (swap1.userId === swap2.userId) return false; // Can't swap with yourself
-  if (swap1.intervalDays !== swap2.intervalDays) return true; // Different intervals allowed
+  if (swap1.holdsFor !== swap2.holdsFor) return true; // Different holds allowed
   return true;
 }
 

@@ -42,7 +42,7 @@ async function GET(request: NextRequest) {
         ...r,
         slateId: r.slate_id,
         userId: r.user_id,
-        intervalDays: r.interval_days,
+        holdsFor: r.holds_for,
         isActive: Boolean(r.is_active),
         userName: user?.name || "Unknown",
         userAvatarUrl: user?.avatar_url || user?.avatarUrl,
@@ -90,7 +90,7 @@ async function POST(request: NextRequest) {
     if (!householdId) return NextResponse.json({ error: "Household ID required" }, { status: 400 });
 
     const body = await request.json();
-    const { id, slateId, userId, order, intervalDays, isActive } = body;
+    const { id, slateId, userId, order, holdsFor, isActive } = body;
     if (!slateId || !userId) return NextResponse.json({ error: "slateId and userId are required" }, { status: 400 });
 
     const rawDb = getDb();
@@ -107,9 +107,9 @@ async function POST(request: NextRequest) {
     if (id) {
       // Update existing rotation
       const changed = await rawDb.prepare(
-        `UPDATE rotations SET slate_id = ?, user_id = ?, "order" = ?, interval_days = ?, is_active = ?
+        `UPDATE rotations SET slate_id = ?, user_id = ?, "order" = ?, holds_for = ?, is_active = ?
          WHERE id = ? AND slate_id IN (SELECT id FROM slates WHERE household_id = ?)`
-      ).run(slateId, userId, order || 0, intervalDays || 7, (isActive !== false) ? 1 : 0, id, householdId);
+      ).run(slateId, userId, order || 0, holdsFor || 1, (isActive !== false) ? 1 : 0, id, householdId);
       if (changed.changes === 0) return NextResponse.json({ error: "Rotation not found" }, { status: 404 });
       const result = await rawDb.prepare(`SELECT * FROM rotations WHERE id = ?`).get(id) as any;
       return NextResponse.json(result, { status: 200 });
@@ -117,8 +117,8 @@ async function POST(request: NextRequest) {
       // Create new rotation
       const rotId = `rot-${crypto.randomUUID()}`;
       await rawDb.prepare(
-        `INSERT INTO rotations (id, slate_id, user_id, "order", interval_days, is_active) VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(rotId, slateId, userId, order || 0, intervalDays || 7, (isActive !== false) ? 1 : 0);
+        `INSERT INTO rotations (id, slate_id, user_id, "order", holds_for, is_active) VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(rotId, slateId, userId, order || 0, holdsFor || 1, (isActive !== false) ? 1 : 0);
       const result = await rawDb.prepare(`SELECT * FROM rotations WHERE id = ?`).get(rotId) as any;
       return NextResponse.json(result, { status: 201 });
     }

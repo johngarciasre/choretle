@@ -109,7 +109,7 @@ function calculateUpcomingAssignments(rotations: any[], startDate: Date, daysAhe
       assignments.push({ date: dateStr, userId: rotation.user_id ?? rotation.userId, isCurrent: false,
         rotationId: rotation.id, order: rotation.order });
       const next = new Date(currentDate);
-      next.setDate(next.getDate() + (rotation.interval_days || 7));
+      next.setDate(next.getDate() + (rotation.holds_for || 1));
       currentDate = next;
       dateStr = currentDate.toISOString().split("T")[0];
     }

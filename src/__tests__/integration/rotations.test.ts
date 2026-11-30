@@ -71,23 +71,23 @@ describe("Rotations API Integration", () => {
     const created = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
 
     const res = await harness.invokeHandler("/api/rotations?householdId=x", "PUT", {
-      id: created.body.id, slateId, userId: childId, intervalDays: 14,
+      id: created.body.id, slateId, userId: childId, holdsFor: 14,
     });
     expect(res.status).toBe(200);
     expect(res.body.user_id).toBe(childId);
-    expect(res.body.interval_days).toBe(14);
+    expect(res.body.holds_for).toBe(14);
   });
 
   it("GET /api/rotations returns assignments in the camelCase shape the board posts back", async () => {
     const harness = new TestHarness();
     const { userId } = await signInAndGetHousehold(harness);
     const slateId = await createSlate(harness);
-    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId, intervalDays: 14 });
+    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId, holdsFor: 14 });
 
     const res = await harness.invokeHandler("/api/rotations?householdId=x", "GET");
     expect(res.status).toBe(200);
     const assignment = res.body.slates.find((s: any) => s.id === slateId).assignments[0];
-    expect(assignment).toMatchObject({ slateId, userId, intervalDays: 14, isActive: true });
+    expect(assignment).toMatchObject({ slateId, userId, holdsFor: 14, isActive: true });
 
     // Saving the board means posting those assignments straight back.
     const save = await harness.invokeHandler("/api/rotations", "POST", {
@@ -95,7 +95,7 @@ describe("Rotations API Integration", () => {
       slateId: assignment.slateId,
       userId: assignment.userId,
       order: 1,
-      intervalDays: 3,
+      holdsFor: 3,
       isActive: assignment.isActive,
     });
     expect(save.status).toBe(200);
@@ -103,7 +103,7 @@ describe("Rotations API Integration", () => {
     const after = await harness.invokeHandler("/api/rotations?householdId=x", "GET");
     const reloaded = after.body.slates.find((s: any) => s.id === slateId).assignments;
     expect(reloaded).toHaveLength(1);
-    expect(reloaded[0]).toMatchObject({ intervalDays: 3, order: 1 });
+    expect(reloaded[0]).toMatchObject({ holdsFor: 3, order: 1 });
   });
 
   it("DELETE /api/rotations/[rotationId] removes the rotation once", async () => {
