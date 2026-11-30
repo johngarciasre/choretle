@@ -232,11 +232,10 @@ describe("retirement: one-off work (D5)", () => {
     expect((await markLostJobs(householdId, THU)).lost).toBe(0);
     expect((await jobRow(jobId)).status).toBe("todo");
 
-    // Tuesday + 3 days is the start of Friday, which is not yet strictly past
-    // the start of Friday; the chore expires on the following day.
-    expect((await markLostJobs(householdId, FRI)).lost).toBe(0);
-
-    expect((await markLostJobs(householdId, SAT)).lost).toBe(1);
+    // D5: three days after a Tuesday due date is Friday, so the chore is gone
+    // on Friday — not Saturday. §13 states the same boundary ("lost on day 4,
+    // not day 3"), which is why the comparison is inclusive.
+    expect((await markLostJobs(householdId, FRI)).lost).toBe(1);
     expect((await jobRow(jobId)).status).toBe("lost");
     expect((await historyFor(jobId))[0]).toMatchObject({ action: "lost", details: "stale" });
   });

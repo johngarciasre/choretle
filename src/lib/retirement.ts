@@ -43,7 +43,15 @@ export interface RetirementResult {
 /** The statuses retirement may act on. `done` is history, `lost` is already final. */
 const OPEN_STATUSES = "'todo','doing','under_review'";
 
-/** D5: a one-off chore expires this long after its due date (or creation). */
+/**
+ * D5: a one-off chore expires **3 days after** its due date (or creation).
+ *
+ * The comparison is `<=` the start of the household's local today, not `<`:
+ * "three days after a Tuesday due date" is Friday, and §7's prose sketch and
+ * §13's "lost on day 4, not day 3" both mean it is gone on Friday, not
+ * Saturday. A chore dated midnight is therefore retired on the morning of day
+ * four.
+ */
 const ONE_OFF_GRACE = "3 days";
 
 /** Human-readable history detail for an auto-approval, naming its cause. */
@@ -114,7 +122,7 @@ export async function markLostJobs(
           WHERE l.household_id = ?
             AND l.period = 'one-off'
             AND j.status IN (${OPEN_STATUSES})
-            AND coalesce(j.due_date, j.created_at) + interval '${ONE_OFF_GRACE}' < ?`,
+            AND coalesce(j.due_date, j.created_at) + interval '${ONE_OFF_GRACE}' <= ?`,
       )
       .all(householdId, dayStart)) as any[];
 
