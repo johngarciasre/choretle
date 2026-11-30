@@ -491,7 +491,8 @@ export async function resolveSlateTaskSet(slateId: string) {
     // jobs.slate_task_id can always be joined back to a slate task.
     const slateTaskId = `stask-${slateId}-${task.taskId}`;
     await rawDb.prepare(
-      `INSERT INTO slate_tasks (id, slate_id, task_id, points_override, "order") VALUES (?, ?, ?, NULL, 0)`
+      `INSERT INTO slate_tasks (id, slate_id, task_id, points_override, "order") VALUES (?, ?, ?, NULL, 0)
+       ON CONFLICT (slate_id, task_id) DO NOTHING`
     ).run(slateTaskId, slateId, task.taskId);
     result.set(task.taskId, {
       slateTaskId,

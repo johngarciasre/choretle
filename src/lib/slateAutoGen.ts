@@ -1,13 +1,23 @@
+/**
+ * Generation converge.
+ *
+ * Generation only ever inserts what is missing: it never updates or deletes a
+ * row a person has touched. Running it twice for the same day is free, which is
+ * what lets the tick fire every fifteen minutes and what makes a mid-day edit
+ * safe.
+ *
+ * The list row is the ledger. A tick creates lists and never tops up an existing
+ * one — otherwise a deleted chore reappears within fifteen minutes and "delete"
+ * stops meaning anything. Reconcile on slate edit (§8) is the one intended
+ * top-up and uses the same conflict key.
+ */
+import { getDb, withTx } from "@/db";
+import { getListBySlateAndExactDate, getSlateById, getRotationsBySlate, resolveSlateTaskSet } from "@/lib/db/service";
 import { shouldGenerateList } from "./points";
-import { calculateRotationAssignment } from "./rotation";
+import { shouldGenerateOnDate } from "./schedule";
+import { getRotationForDate } from "./rotation";
 
 // ─── Types ──────────────────────────────────────────────────────────
-
-export interface SlateGenerationContext {
-  slateId: string;
-  householdId: string;
-  date: Date;
-}
 
 export interface GeneratedJob {
   id: string;
@@ -20,167 +30,212 @@ export interface GeneratedJob {
   dueDate: Date;
 }
 
-// ─── Slate-to-List Generation Service ────────────────────────────────
+export interface SlateDayResult {
+  /** Jobs this call actually inserted. */
+  created: GeneratedJob[];
+  /** Jobs already on the slate's list for that day (0 when the list did not exist). */
+  existing: number;
+  /** Of `created`, how many are unassigned grab-pool jobs. */
+  unassigned: number;
+}
 
-/**
- * Get or create a list for a slate on the target date.
- */
-export async function getOrCreateList(slateId: string, householdId: string, date: Date): Promise<any> {
-  const { getListBySlateAndDate, createList } = await import("@/lib/db/service");
+/** One job the generator intends to exist. */
+interface PlannedJob {
+  slateTaskId: string;
+  taskId: string;
+  name: string;
+  points: number;
+  /** Immutable generator stamp: a user id, or 'pool' for an unassigned job. */
+  slot: string;
+  assignedTo: string | null;
+}
 
-  const existing = await getListBySlateAndDate(slateId, date);
-  if (existing) return existing;
+const EMPTY: SlateDayResult = { created: [], existing: 0, unassigned: 0 };
 
-  const endDate = new Date(date);
-  endDate.setDate(endDate.getDate() + 1);
+// ─── Planning ───────────────────────────────────────────────────────
 
-  const list = await createList({
-    slateId,
-    householdId,
-    name: `List - ${date.toISOString().slice(0, 10)}`,
-    startDate: date,
-    endDate,
-    period: "day",
-    status: "active",
-  });
+/** Normalize snake_case rows from Postgres into the shape ./rotation expects. */
+function normalizeRotations(rows: any[], slateId: string) {
+  return (rows || []).map((r: any) => ({
+    id: r.id,
+    slateId: r.slate_id ?? r.slateId ?? slateId,
+    userId: r.user_id ?? r.userId,
+    order: r.order ?? r["order"] ?? 0,
+    holdsFor: r.holds_for ?? r.holdsFor ?? 1,
+    isActive: r.is_active === undefined ? r.isActive !== false : Boolean(r.is_active),
+    createdAt: r.created_at ?? r.createdAt,
+  }));
+}
 
-  return list;
+/** The cast, in rotation order, as distinct user ids. Two rows for one person are legal. */
+function castOf(rotations: ReturnType<typeof normalizeRotations>): string[] {
+  const seen = new Set<string>();
+  const cast: string[] = [];
+  for (const rotation of [...rotations].sort((a, b) => a.order - b.order)) {
+    if (!rotation.isActive || !rotation.userId) continue;
+    if (seen.has(rotation.userId)) continue;
+    seen.add(rotation.userId);
+    cast.push(rotation.userId);
+  }
+  return cast;
 }
 
 /**
- * Generate jobs from a slate for the given date.
- * Uses rotation assignment logic when configured, otherwise assigns to all users.
+ * Distribute the slate's tasks over the people who take part (D19):
+ *
+ *   rotate — one owner per occurrence, taken from the rotation cast
+ *   all    — every cast member gets their own identical copy
+ *   pool   — one unassigned job, first to claim it wins
+ *
+ * `rotate` with no rotation rows behaves as `pool`, which is exactly what the
+ * app did before the modes existed, so no slate changed behavior.
  */
-export async function generateJobsFromSlate(
+export function planSlateJobs(
+  slate: any,
+  slateTasks: any[],
+  rotations: ReturnType<typeof normalizeRotations>,
+  targetDate: Date,
+): PlannedJob[] {
+  const mode = slate?.assignment_mode === "all" || slate?.assignment_mode === "pool"
+    ? slate.assignment_mode
+    : "rotate";
+  const cast = castOf(rotations);
+  const owner = mode === "rotate" && cast.length > 0
+    ? getRotationForDate(rotations, slate.id, targetDate)
+    : null;
+
+  const planned: PlannedJob[] = [];
+  for (const st of slateTasks) {
+    const base = {
+      slateTaskId: st.slateTaskId,
+      taskId: st.taskId,
+      name: st.taskName || `Task ${String(st.taskId ?? "").slice(-6)}`,
+      points: st.pointsOverride || 0,
+    };
+
+    if (mode === "all" && cast.length > 0) {
+      for (const userId of cast) planned.push({ ...base, slot: userId, assignedTo: userId });
+      continue;
+    }
+    if (owner) {
+      planned.push({ ...base, slot: owner, assignedTo: owner });
+      continue;
+    }
+    planned.push({ ...base, slot: "pool", assignedTo: null });
+  }
+  return planned;
+}
+
+/** Per-task schedules filter a slate's task set for one day. */
+function tasksForDay(slateTasks: any[], targetDate: Date): any[] {
+  return slateTasks.filter((st: any) => {
+    if (!st.taskSchedule) return true; // No task schedule — the slate decides
+    try {
+      return shouldGenerateOnDate(JSON.parse(st.taskSchedule), targetDate);
+    } catch {
+      return true; // Invalid schedule — fall through to the slate
+    }
+  });
+}
+
+// ─── Converge ───────────────────────────────────────────────────────
+
+/**
+ * Create (if needed) the slate's list for one local day and insert every job
+ * that is missing from it. Returns what was actually created.
+ *
+ * @param localDate local day key, `YYYY-MM-DD`
+ */
+export async function generateForSlateDay(
   slateId: string,
   householdId: string,
-  targetDate: Date,
-): Promise<GeneratedJob[]> {
-  // Skip if list already exists for this slate/date (exact calendar day match)
-  const { getListBySlateAndExactDate, ...rest } = await import("@/lib/db/service");
-  const {
-    getRotationsBySlate,
-    createList,
-    createListTask,
-    createJob,
-    resolveSlateTaskSet,
-  } = rest;
+  localDate: string,
+): Promise<SlateDayResult> {
+  const targetDate = new Date(`${localDate}T00:00:00.000Z`);
 
-  // Skip if list already exists for this slate/date (exact calendar day match)
+  // D21: never top up a list that already exists.
   const existingList = await getListBySlateAndExactDate(slateId, targetDate);
-  if (existingList) return [];
+  if (existingList) {
+    const count = await countJobs(existingList.id);
+    return { created: [], existing: count, unassigned: 0 };
+  }
 
-  // Create the list
-  const endDate = new Date(targetDate);
-  endDate.setDate(endDate.getDate() + 1);
-
-  const list = await createList({
-    slateId,
-    householdId,
-    name: `List - ${targetDate.toISOString().slice(0, 10)}`,
-    startDate: targetDate,
-    endDate,
-    period: "day",
-    status: "active",
-  });
-
-  if (!list?.id) return [];
-
-  // Get slate tasks WITH TAG AUTO-INCLUSION (explicit + tag-matched)
+  const slate = await getSlateById(slateId);
   const slateTasks = await resolveSlateTaskSet(slateId);
-  if (!slateTasks || slateTasks.length === 0) return [];
+  if (!slateTasks || slateTasks.length === 0) return EMPTY;
 
-  // Filter tasks by their individual schedules (task schedule overrides slate schedule)
-  const { shouldGenerateOnDate } = await import("./schedule");
-  const filteredTasks = slateTasks.filter((st: any) => {
-    if (!st.taskSchedule) return true; // No task schedule — use slate's filter
-    try {
-      const taskSchedule = JSON.parse(st.taskSchedule);
-      return shouldGenerateOnDate(taskSchedule, targetDate);
-    } catch {
-      return true; // Invalid schedule — fall through to slate
+  // Plan the whole set before creating anything: a slate whose every task is
+  // filtered out for this day leaves no empty list behind.
+  const dueTasks = tasksForDay(slateTasks, targetDate);
+  if (dueTasks.length === 0) return EMPTY;
+
+  const rotations = normalizeRotations(await getRotationsBySlate(slateId), slateId);
+  const planned = planSlateJobs(slate, dueTasks, rotations, targetDate);
+  if (planned.length === 0) return EMPTY;
+
+  const created = await withTx(async (db) => {
+    const listId = `list-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+
+    const insertedList = await db.prepare(
+      `INSERT INTO lists (id, slate_id, household_id, name, start_date, end_date, period, status, created_at)
+       VALUES (?, ?, ?, ?, ?, NULL, 'day', 'active', ?)
+       ON CONFLICT DO NOTHING
+       RETURNING *`,
+    ).all(listId, slateId, householdId, `List - ${localDate}`, targetDate.toISOString(), now);
+
+    const listRow = insertedList[0];
+    // Another writer created this slate's list for the day first. It owns the
+    // jobs; creating a second set here is exactly the duplicate we must avoid.
+    if (!listRow) return [] as GeneratedJob[];
+
+    const out: GeneratedJob[] = [];
+    for (const plan of planned) {
+      const inserted = await db.prepare(
+        `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points, status, due_date, generation_slot, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
+         ON CONFLICT (list_id, slate_task_id, generation_slot) WHERE slate_task_id IS NOT NULL DO NOTHING
+         RETURNING *`,
+      ).all(
+        `job-${crypto.randomUUID()}`,
+        listRow.id,
+        plan.slateTaskId,
+        plan.assignedTo,
+        plan.name,
+        plan.points,
+        targetDate.toISOString(),
+        plan.slot,
+        now,
+        now,
+      );
+      const job = inserted[0];
+      if (!job) continue;
+
+      out.push(toGeneratedJob(job, targetDate));
+
+      // One list_tasks row per slate task, however many people it fanned out to.
+      await db.prepare(
+        `INSERT INTO list_tasks (id, list_id, slate_task_id, points_override)
+         SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+           SELECT 1 FROM list_tasks WHERE list_id = ? AND slate_task_id = ?
+         )`,
+      ).run(`ltask-${crypto.randomUUID()}`, listRow.id, plan.slateTaskId, plan.points, listRow.id, plan.slateTaskId);
     }
+    return out;
   });
 
-  if (filteredTasks.length === 0) return [];
+  return {
+    created,
+    existing: 0,
+    unassigned: created.filter((job) => !job.assignedTo).length,
+  };
+}
 
-  const rotations = await getRotationsBySlate(slateId);
-
-  // Normalize rotation rows: DB returns snake_case (user_id, slate_id),
-  // but calculateRotationAssignment expects camelCase (userId, slateId).
-  const normalizedRotations = (rotations || []).map((r: any) => ({
-    id: r.id || r.id,
-    slateId: r.slate_id || r.slateId,
-    userId: r.user_id || r.userId,
-    order: r.order ?? r["order"] ?? 0,
-    holdsFor: r.holds_for ?? r.holdsFor ?? r.intervalDays ?? 1,
-    isActive: r.is_active ?? r.isActive !== false,
-    createdAt: r.created_at || r.createdAt,
-  }));
-
-  // Determine assignments using filtered tasks.
-  // calculateRotationAssignment works on ids only; use the slate_tasks row id
-  // because that is what jobs.slate_task_id stores.
-  let assignments: Map<string, string[]> = new Map();
-
-  if (normalizedRotations && normalizedRotations.length > 0) {
-    assignments = calculateRotationAssignment(filteredTasks.map((st: any) => ({
-      id: st.slateTaskId,
-      slateId,
-    })), normalizedRotations, targetDate);
-  } else {
-    // No rotations configured — assign all tasks without specific user
-    for (const slateTask of filteredTasks) {
-      const job = await createJob({
-        listId: list.id,
-        slateTaskId: slateTask.slateTaskId,
-        name: slateTask.taskName || `Task ${slateTask.taskId.slice(-6)}`,
-        points: slateTask.pointsOverride || 0,
-        status: "todo",
-        dueDate: targetDate,
-      });
-
-      if (job?.id) {
-        await createListTask({
-          listId: list.id,
-          slateTaskId: slateTask.slateTaskId,
-          pointsOverride: slateTask.pointsOverride,
-        });
-      }
-    }
-    return []; // Return empty since jobs aren't assigned to users in this case
-  }
-
-  // Create jobs for each rotation assignment using filtered tasks
-  const result: GeneratedJob[] = [];
-
-  for (const [userId, slateTaskIds] of assignments.entries()) {
-    for (const slateTaskId of slateTaskIds) {
-      const slateTask = filteredTasks.find((st: any) => st.slateTaskId === slateTaskId);
-      if (!slateTask) continue;
-
-      const job = await createJob({
-        listId: list.id,
-        slateTaskId: slateTask.slateTaskId,
-        assignedTo: userId,
-        name: slateTask.taskName || `Task ${slateTask.taskId.slice(-6)}`,
-        points: slateTask.pointsOverride || 0,
-        status: "todo",
-        dueDate: targetDate,
-      });
-
-      if (job?.id) {
-        await createListTask({
-          listId: list.id,
-          slateTaskId: slateTask.slateTaskId,
-          pointsOverride: slateTask.pointsOverride,
-        });
-        result.push(toGeneratedJob(job, targetDate));
-      }
-    }
-  }
-
-  return result;
+async function countJobs(listId: string): Promise<number> {
+  const db = getDb();
+  if (!db) return 0;
+  const row = await db.prepare(`SELECT count(*)::int AS n FROM jobs WHERE list_id = ?`).get(listId) as any;
+  return row?.n ?? 0;
 }
 
 /** DB rows are snake_case; the API contract for generation is camelCase. */
@@ -197,8 +252,20 @@ function toGeneratedJob(job: any, dueDate: Date): GeneratedJob {
   };
 }
 
+// ─── Household sweep ────────────────────────────────────────────────
+
+/** `YYYY-MM-DD` from an instant. P2 replaces this with `todayIn(timezone)`. */
+function dayKey(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
 /**
- * Auto-generate jobs for all active slates that need them on the given date.
+ * Converge every active slate that is due on the given day, and return the jobs
+ * that were created — assigned or not.
+ *
+ * Returning unassigned jobs is the gap #2 fix: the old no-rotation branch
+ * inserted jobs and then returned an empty array, so every count built on top
+ * of it lied.
  */
 export async function autoGenerateJobs(
   householdId: string,
@@ -207,33 +274,28 @@ export async function autoGenerateJobs(
   const { getSlatesByHousehold } = await import("@/lib/db/service");
 
   const date = targetDate || new Date();
+  const localDate = dayKey(date);
   const rawSlates = await getSlatesByHousehold(householdId);
 
   if (!rawSlates || rawSlates.length === 0) return [];
 
-  console.log(`[autoGen] householdId=${householdId} date=${date.toISOString()} slates=${rawSlates.length}`);
-
   // Normalize snake_case DB columns to camelCase for shouldGenerateList
   const slates = rawSlates.map((s: any) => ({
     ...s,
-    isActive: s.is_active ?? s.isActive,
+    isActive: Boolean(s.is_active ?? s.isActive),
     createdAt: s.created_at || s.createdAt,
     frequency: s.frequency,
     interval: s.interval,
+    schedule: s.schedule,
   }));
 
-  // Find active slates using pure functions from points.ts
   const activeSlates = slates.filter((s: any) => shouldGenerateList(s, date));
-  console.log(`[autoGen] activeSlates=${activeSlates.length}`);
-
   const allJobs: GeneratedJob[] = [];
 
   for (const slate of activeSlates) {
     try {
-      console.log(`[autoGen] Generating for slate ${slate.id} (${slate.name})`);
-      const jobs = await generateJobsFromSlate(slate.id, householdId, date);
-      console.log(`[autoGen] Generated ${jobs.length} jobs for slate ${slate.id}`);
-      allJobs.push(...jobs);
+      const result = await generateForSlateDay(slate.id, householdId, localDate);
+      allJobs.push(...result.created);
     } catch (err) {
       console.error(`[autoGen] Error generating for slate ${slate.id}:`, String(err));
       throw err; // Re-throw so the route handler catches it with full stack

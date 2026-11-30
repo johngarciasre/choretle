@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { type AuthResult, canApprove, canAuthor, isRestrictedSession, verifyAuth } from "@/lib/auth";
 import { canTransition } from "@/lib/jobStatus";
+import { completeJob } from "@/lib/jobCompletion";
 
 async function verifyLocalAuth(request: NextRequest): Promise<AuthResult | { error: string }> {
   const auth = await verifyAuth(request);
@@ -169,17 +170,21 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
       );
     }
 
-    // completed_at is set once, when the job first reaches done, and is never
-    // cleared afterwards because done is terminal. Points are only awarded on
-    // that first transition, so a job can never pay out twice.
-    const firstCompletion = status === "done" && !job.completed_at;
-    const needsReviewStamp = status === "done" && job.verify_required && !job.reviewed_at;
+    // Moving the chore to another person before it is closed: the assignee is
+    // written first so points go to whoever actually gets credit.
+    if (assignedTo && assignedTo !== job.assigned_to) {
+      await rawDb.prepare(`UPDATE jobs SET assigned_to = ?, updated_at = ? WHERE id = ?`).run(assignedTo, now, jobId);
+    }
+
+    if (status === "done") {
+      // One implementation of "this job is done": status, completed_at, history
+      // and points awarded exactly once. Shared with the tick.
+      const completed = await completeJob(jobId, authResult.userId);
+      return NextResponse.json({ success: true, job: serializeJob(completed.job) });
+    }
 
     const updateFields: string[] = ["status = ?", "updated_at = ?"];
     const updateValues: any[] = [status, now];
-    if (assignedTo) { updateFields.push("assigned_to = ?"); updateValues.push(assignedTo); }
-    if (firstCompletion) { updateFields.push("completed_at = ?"); updateValues.push(now); }
-    if (needsReviewStamp) { updateFields.push("reviewed_at = ?"); updateValues.push(now); }
     updateValues.push(jobId);
     await rawDb.prepare(`UPDATE jobs SET ${updateFields.join(", ")} WHERE id = ?`).run(...updateValues);
 
@@ -189,11 +194,6 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
       await rawDb.prepare(
         `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`
       ).run(`jh-${crypto.randomUUID()}`, jobId, `status_${job.status}_to_${status}`, `Status changed from ${job.status} to ${status}`, authResult.userId, now);
-
-      if (firstCompletion && updatedJob.assigned_to) {
-        await rawDb.prepare(`UPDATE memberships SET points_total = points_total + ? WHERE user_id = ? AND household_id = ?`)
-          .run(updatedJob.points || 0, updatedJob.assigned_to, authResult.householdId);
-      }
     }
 
     return NextResponse.json({

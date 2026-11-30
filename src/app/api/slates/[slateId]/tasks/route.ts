@@ -40,28 +40,42 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
       }
     }
 
-    // Delete existing slate tasks for this slate
-    await rawDb.prepare(`DELETE FROM slate_tasks WHERE slate_id = ?`).run(slateId);
-
+    // Diff the membership instead of deleting and re-inserting it. Ids are
+    // order-independent (`stask-<slate>-<task>`), so a reorder must leave every
+    // row — and the jobs that point at it — exactly where it was. A delete-all
+    // would look to reconcile like the slate became entirely different work.
     if (explicitTaskIds) {
-      // Insert new slate tasks. Ids are order-independent — `stask-<slate>-<task>`
-      // — so reordering a slate does not renumber rows that jobs already point at.
+      const desired = explicitTaskIds.filter((taskId, index, all) => all.indexOf(taskId) === index);
+      const desiredSet = new Set(desired);
+
+      const existing = await rawDb
+        .prepare(`SELECT id, task_id FROM slate_tasks WHERE slate_id = ?`)
+        .all(slateId) as any[];
+      const existingByTask = new Set(existing.map((row: any) => row.task_id));
+
+      const deleteStmt = await rawDb.prepare(`DELETE FROM slate_tasks WHERE slate_id = ? AND task_id = ?`);
       const insertStmt = await rawDb.prepare(
-        `INSERT INTO slate_tasks (id, slate_id, task_id, points_override, "order") VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO slate_tasks (id, slate_id, task_id, points_override, "order") VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (slate_id, task_id) DO NOTHING`,
+      );
+      const orderStmt = await rawDb.prepare(
+        `UPDATE slate_tasks SET "order" = ? WHERE slate_id = ? AND task_id = ?`,
       );
 
-      const seen = new Set<string>();
+      for (const row of existing) {
+        if (!desiredSet.has(row.task_id)) await deleteStmt.run(slateId, row.task_id);
+      }
+
       let order = 0;
-      for (const taskId of explicitTaskIds) {
-        if (seen.has(taskId)) continue;
-        seen.add(taskId);
-        insertStmt.run(
-          `stask-${slateId}-${taskId}`,
-          slateId,
-          taskId,
-          null,
-          order++,
-        );
+      for (const taskId of desired) {
+        if (existingByTask.has(taskId)) {
+          // Existing row: only its position moves, so `points_override` and the
+          // jobs that reference the id survive.
+          await orderStmt.run(order, slateId, taskId);
+        } else {
+          await insertStmt.run(`stask-${slateId}-${taskId}`, slateId, taskId, null, order);
+        }
+        order += 1;
       }
     }
 
