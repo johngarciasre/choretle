@@ -18,7 +18,9 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 ## Work State
 
 ### Completed ✅
-- **Test Suite**: 170 passing tests across 16 files. Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule, rotation, scoring, transitions, streaks).
+- **Test Suite**: 325 passing tests across 31 files. Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule, rotation, scoring, transitions, streaks).
+- **Chore Generation P0 — schema** (`db/migrations/003_generation.sql`): `jobs.generation_slot` plus the partial unique index on `(list_id, slate_task_id, generation_slot)` (immutable generator stamp, never `assigned_to`); `slates.assignment_mode` (`rotate`/`all`/`pool`); `slate_tasks` ids are order-independent `stask-<slate>-<task>` behind a unique `(slate_id, task_id)`, with existing jobs remapped; `rotations.interval_days` renamed to `holds_for` and every row set to 1 (read as occurrences, not days); `scheduler_runs`/`run_units` tables for the future tick; `lists` status constraint (`active`/`closed`/`archived`); backlog index; `households.restricted_board_scope`.
+- **Chore Generation P1 — converge** (`src/lib/slateAutoGen.ts`): `generateForSlateDay()` plans the day's set, then creates the list and its jobs in one transaction with `on conflict do nothing`. It never tops up an existing list (ticks create; reconcile tops up), it returns everything it created including unassigned pool jobs (gap #2 fixed), and distribution honours `assignment_mode`. The tasks PUT now diffs instead of deleting and re-inserting, so a reorder keeps ids, `points_override` and every job that points at them. `src/lib/jobCompletion.ts` is the single implementation of "done" (status, `completed_at`, history, points paid once), used by the job route and ready for the tick.
 - **Slate-to-List Auto-Generation**: `slateAutoGen.ts`, `rotation.ts`, `points.ts` with interval-based list generation.
 - **Task Workflow Enforcement**: `jobStatus.ts` and `subtask.ts` enforce state transitions (`todo → doing → done`), history tracking, and point awarding.
 - **Rotation UI**: Drag-and-drop assignment board (`RotationBoard.tsx`, `AssignmentCard.tsx`) with HTML5 drag API, responsive layout, and removal support (X button + drop zone).
@@ -44,13 +46,14 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 - **Dev Mode FamilyId Propagation**: All client-side pages now fetch familyId from `/api/auth/me` and pass it as a query parameter to API routes. Previously, several pages (`tasks/[taskId]`, `jobs/[jobId]`, `profile/[id]`, `reports`, `rotations`, `slates`) called APIs without familyId, which would fail in dev mode since middleware headers aren't set.
 
 ### Active 🚧
-- None at this time — all HANDOFF.md next steps are complete.
+- **Chore generation, phases P2–P8**: the design is `/home/fezzik/.opencode/plan/generation-trigger.md`. P0 and P1 are committed on `feat/generation-p0-p1`; **P2 (day boundary: `todayIn` / local-date keys) is next and has not been started**. Do not skip ahead to P3+ features.
 
 ### Blocked ❌
 - "(none)"
 
 ## Next Steps (Active)
-- None at this time — all previous HANDOFF.md next steps are complete.
+1. **Implement P2 of `/home/fezzik/.opencode/plan/generation-trigger.md`**: thread the household timezone through generation (`todayIn`, local-date keys, no `::date` casts in scheduling queries). Then P3…P8 in order, one commit per phase.
+2. **Merge `feat/generation-p0-p1` to `main`** once reviewed (`npx vitest run`, `npm run build` green).
 
 ## Next Steps (Future)
 1. **Supabase Deployment**: Set up a Supabase project for auth and configure the credentials (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`). The data layer stays SQLite until a shared database replaces it.
