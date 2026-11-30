@@ -37,3 +37,9 @@ This is the recommended setup flow for a brand-new family:
 | [Swap Meet](pages/swap-meet.md) | Share slates with other families |
 | [Family](pages/family.md) | Settings, members, teams, tags, and theme |
 | [Profile](pages/profile.md) | Individual member stats, streaks, and achievements |
+
+## Developer Notes
+
+| Document | Description |
+|------|-------------|
+| [Chore Pipeline Gaps](CHORE_PIPELINE_GAPS.md) | Open questions on generation triggers, teams, slate deletion and cross-household sharing |
