@@ -53,6 +53,28 @@ interface PlannedJob {
 
 const EMPTY: SlateDayResult = { created: [], existing: 0, unassigned: 0 };
 
+/**
+ * A sweep that could not finish every slate.
+ *
+ * Carries what it *did* create, so a caller that records counts (the tick) can
+ * report the work that exists instead of reporting zero for a day that partly
+ * succeeded. The HTTP route ignores the payload and returns 500, as it should.
+ */
+export class GenerationError extends Error {
+  constructor(
+    message: string,
+    readonly created: GeneratedJob[] = [],
+    readonly failures: string[] = [],
+  ) {
+    super(message);
+    this.name = "GenerationError";
+    if (failures.length === 0) {
+      // Keep the message-only form useful on its own.
+      this.failures = [message];
+    }
+  }
+}
+
 // ─── Planning ───────────────────────────────────────────────────────
 
 /** Normalize snake_case rows from Postgres into the shape ./rotation expects. */
@@ -351,15 +373,27 @@ export async function autoGenerateJobs(
 
   const activeSlates = slates.filter((s: any) => shouldGenerateList(s, day));
   const allJobs: GeneratedJob[] = [];
+  const failures: string[] = [];
 
   for (const slate of activeSlates) {
     try {
       const result = await generateForSlateDay(slate.id, householdId, day);
       allJobs.push(...result.created);
     } catch (err) {
+      // One broken slate must not cost the household every other slate's work.
+      // It is recorded, the sweep continues, and the caller is told at the end —
+      // with the jobs that *were* created, so run records stay honest.
       logError({ err: String(err), slateId: slate.id }, "[autoGen] generation failed for a slate");
-      throw err; // Re-throw so the route handler catches it with full stack
+      failures.push(`${slate.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  if (failures.length > 0) {
+    throw new GenerationError(
+      `generation failed for ${failures.length} slate(s): ${failures.join("; ")}`,
+      allJobs,
+      failures,
+    );
   }
 
   return allJobs;

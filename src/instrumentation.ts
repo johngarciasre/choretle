@@ -19,8 +19,17 @@
 
 const TICK_INTERVAL_MS = 15 * 60 * 1000;
 const STARTED = Symbol.for("choretle.scheduler.started");
+/**
+ * In-process re-entrancy flag. A tick that outlives the interval would otherwise
+ * overlap itself; on the single-container deployment this is the *only*
+ * concurrency there is, so the claim protocol alone is not enough.
+ */
+const RUNNING = Symbol.for("choretle.scheduler.running");
 
-type SchedulerGlobal = typeof globalThis & { [STARTED]?: boolean };
+type SchedulerGlobal = typeof globalThis & {
+  [STARTED]?: boolean;
+  [RUNNING]?: boolean;
+};
 
 /** Whether the scheduler may run at all. Runtime check happens in `register()`. */
 function enabled(): boolean {
@@ -33,6 +42,12 @@ function enabled(): boolean {
 
 /** One tick, never throwing. */
 async function tickOnce(reason: "startup" | "interval"): Promise<void> {
+  const scope = globalThis as SchedulerGlobal;
+  if (scope[RUNNING]) {
+    console.info(`[scheduler] ${reason} tick skipped: the previous one is still running`);
+    return;
+  }
+  scope[RUNNING] = true;
   try {
     // Dynamic so a runtime that skipped the guard never even imports the
     // database layer.
@@ -46,6 +61,8 @@ async function tickOnce(reason: "startup" | "interval"): Promise<void> {
     }
   } catch (err) {
     console.error(`[scheduler] ${reason} tick failed:`, err instanceof Error ? err.message : err);
+  } finally {
+    scope[RUNNING] = false;
   }
 }
 

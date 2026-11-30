@@ -76,7 +76,7 @@ describe("a poison household fails alone", () => {
     await resetDb();
   });
 
-  it("retries it with a backoff, then fails it, while the other household is served", async () => {
+  it("retries it with a backoff, fails it, then revives it next tick while the other household is served", async () => {
     const healthy = new TestHarness();
     await signInAndGetHousehold(healthy);
     const healthySlate = await slateWith(healthy, "Healthy", "Trash");
@@ -99,7 +99,11 @@ describe("a poison household fails alone", () => {
     expect(first.unitsDone).toBe(1);
     expect(first.unitsFailed).toBe(0);
     expect(await jobCount(healthySlate)).toBe(1);
-    expect(await jobCount(brokenSlate)).toBe(0);
+    // The poison is injected into generation only, and the phases are isolated: a
+    // failed sweep must not stop catch-up or retirement, so the broken household
+    // still recovers the occurrence it missed. All-or-nothing here would mean one
+    // malformed slate also skips auto-approval of submitted work.
+    expect(await jobCount(brokenSlate)).toBe(1);
 
     const retrying = await unitFor(brokenHousehold, day);
     expect(retrying.status).toBe("pending");
@@ -116,11 +120,16 @@ describe("a poison household fails alone", () => {
     expect(failed.attempts).toBe(MAX_ATTEMPTS);
     expect(failed.last_error).toContain("poison household");
 
-    // The healthy household is still fine, and a failed unit is not retried.
+    // The healthy household is still fine. The poisoned one is revived for the
+    // same day — `failed` ends an attempt sequence, not the day — so it gets one
+    // fresh attempt per tick instead of silently losing every chore until
+    // tomorrow, which is what a permanently-failed row used to mean.
     const later = await runTick(new Date(at.getTime() + 45 * 60 * 1000));
-    expect(later.unitsPlanned).toBe(0);
-    expect(later.unitsFailed).toBe(0);
-    expect((await unitFor(brokenHousehold, day)).attempts).toBe(MAX_ATTEMPTS);
+    expect(later.unitsPlanned).toBe(1);
+    const revived = await unitFor(brokenHousehold, day);
+    expect(revived.status).toBe("pending");
+    expect(revived.attempts).toBe(1);
+    expect(revived.last_error).toContain("poison household");
     expect(await jobCount(healthySlate)).toBe(1);
   });
 });

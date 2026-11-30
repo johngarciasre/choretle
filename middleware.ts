@@ -29,7 +29,9 @@ const PUBLIC_API_ROUTES = [
   "/api/kiosk",
   // Authenticates with a shared secret header, not a session: it exists for a
   // CronJob and for forcing a tick by hand. The handler refuses without it.
-  "/api/internal",
+  // Exact path, not a prefix: "/api/internal" would also pre-authorise
+  // "/api/internalanything" and every future route under the tree.
+  "/api/internal/tick",
 ];
 
 /**

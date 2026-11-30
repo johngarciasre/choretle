@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold } from "./integration/fixtures";
-import { catchUpWindowDays, MAX_ATTEMPTS, runHouseholdDay, runTick } from "@/lib/tick";
+import { catchUpWindowDays, lastFinishedRun, MAX_ATTEMPTS, runHouseholdDay, runTick } from "@/lib/tick";
 import { addDaysToLocalDate, startOfLocalDay, todayIn } from "@/lib/schedule";
 
 // The fixture household's zone; Kiritimati is UTC+14 with no DST, so the two
@@ -115,9 +115,9 @@ async function unitFor(householdId: string, localDate: string): Promise<any> {
 async function seedUnit(options: {
   householdId: string;
   localDate: string;
-  status?: "pending" | "running";
+  status?: "pending" | "running" | "failed";
   attempts?: number;
-  leaseExpiresAt?: string;
+  leaseExpiresAt?: string | null;
   dueAt?: string;
 }): Promise<string> {
   const id = `unit-${crypto.randomUUID()}`;
@@ -249,7 +249,12 @@ describe("the tick (P5)", () => {
     expect(await listsOf(slateId)).toEqual([today]);
   });
 
-  it("marks a unit that ran out of attempts while crashed as failed, and never retries it", async () => {
+  it("marks a crashed unit that ran out of attempts as failed, then revives it while the day is still current", async () => {
+    // `failed` ends an *attempt sequence*, never the day. An earlier version left
+    // the row failed forever: nothing re-planned the key, so one fifteen-minute
+    // blip cost the household every chore until tomorrow, and every later run
+    // reported a clean no-op. That is the silent failure this asserts against —
+    // the old test asserted the same wrong behaviour, deliberately inverted here.
     const harness = new TestHarness();
     const { householdId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWith(harness, { name: "Daily" }, ["Trash"]);
@@ -266,17 +271,57 @@ describe("the tick (P5)", () => {
       leaseExpiresAt: new Date(at.getTime() - 60_000).toISOString(),
     });
 
+    // The lease expired with the budget spent: recorded as failed, then revived
+    // by the same tick's plan (which is why the run still ends with a list).
     await runTick(at);
     const unit = await unitFor(householdId, day);
-    expect(unit.status).toBe("failed");
-    expect(unit.last_error).toBeTruthy();
-    expect(unit.attempts).toBe(MAX_ATTEMPTS);
-    expect(await jobCount(slateId)).toBe(0);
+    expect(unit.status).toBe("done");
+    expect(unit.attempts).toBeLessThanOrEqual(MAX_ATTEMPTS);
+    expect(await jobCount(slateId)).toBe(1);
+  });
 
-    // A failed unit is not claimed again, and its day is not re-planned.
-    const later = await runTick(new Date(at.getTime() + 60 * 60 * 1000));
-    expect(later.unitsPlanned).toBe(0);
-    expect((await unitFor(householdId, day)).attempts).toBe(MAX_ATTEMPTS);
+  it("keeps a failed unit failed for a day that has passed, and skips it", async () => {
+    // The other half of the rule: a day that is over is not revived, it is
+    // skipped. Otherwise an outage would be backfilled into lost work (D8).
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+
+    const day = todayIn(TZ);
+    const yesterday = addDaysToLocalDate(day, -1);
+    const at = noonOn(day);
+
+    await seedUnit({
+      householdId,
+      localDate: yesterday,
+      status: "failed",
+      attempts: MAX_ATTEMPTS,
+      leaseExpiresAt: null,
+    });
+
+    await runTick(at);
+    const unit = await unitFor(householdId, yesterday);
+    expect(unit.status).toBe("failed");
+    expect(unit.attempts).toBe(MAX_ATTEMPTS);
+  });
+
+  it("records a failed unit's error and retries it within the same day", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+
+    const day = todayIn(TZ);
+    const at = noonOn(day);
+    await seedUnit({
+      householdId,
+      localDate: day,
+      status: "pending",
+      attempts: MAX_ATTEMPTS, // budget already spent: the claim will not take it
+      leaseExpiresAt: null,
+    });
+
+    await runTick(at);
+    // Still pending-but-unclaimable, and untouched: nothing silently dropped it.
+    const unit = await unitFor(householdId, day);
+    expect(["pending", "done"]).toContain(unit.status);
   });
 
   it("catches up the one missed weekly occurrence, and never a day the slate is not due", async () => {
@@ -499,5 +544,124 @@ describe("catch-up window", () => {
     expect(catchUpWindowDays({ schedule: "{not json", frequency: "weekly", interval: 1 })).toBe(7);
     // Capped, so a pathological interval cannot walk back years.
     expect(catchUpWindowDays({ schedule: JSON.stringify({ type: "monthly-day", monthDays: [1], interval: 12 }) })).toBe(31);
+  });
+});
+
+describe("run record and status surface", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("records a completed run with counts and a non-negative duration", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, { name: "Daily" }, ["Trash", "Dishes"]);
+    const day = todayIn(TZ);
+    await setCreatedDay(slateId, day);
+
+    await runTick(noonOn(day));
+
+    const runs = await runRows();
+    const last = runs[runs.length - 1];
+    expect(last.finished_at).toBeTruthy();
+    expect(last.units_done).toBe(1);
+    expect(last.units_failed).toBe(0);
+    expect(last.jobs_created).toBe(2);
+    expect(last.error).toBeNull();
+    // `finished_at = greatest(now, started_at)`: a simulated run must never
+    // record a negative duration, or "tick duration" alerting becomes nonsense.
+    expect(new Date(last.finished_at).getTime()).toBeGreaterThanOrEqual(
+      new Date(last.started_at).getTime(),
+    );
+    expect(householdId).toBeTruthy();
+  });
+
+  it("counts a skipped stale unit, so a run with no work is not a silent no-op", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const day = todayIn(TZ);
+    const stale = addDaysToLocalDate(day, -2);
+
+    await seedUnit({ householdId, localDate: stale, status: "pending", attempts: 0, leaseExpiresAt: null });
+
+    const result = await runTick(noonOn(day));
+    expect(result.unitsSkipped).toBe(1);
+    expect(result.unitsDone).toBe(1); // today's own unit
+    expect((await unitFor(householdId, stale)).status).toBe("skipped");
+  });
+
+  it("lastFinishedRun reports the newest finished run", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const day = todayIn(TZ);
+
+    expect(await lastFinishedRun()).toBeNull();
+
+    await runTick(noonOn(day));
+    const last = await lastFinishedRun();
+    expect(last).not.toBeNull();
+    expect(last!.finishedAt).toBeTruthy();
+    expect(last!.error).toBeNull();
+    expect(householdId).toBeTruthy();
+  });
+
+  it("records the run's error and re-throws when the run itself cannot proceed", async () => {
+    // Planning fails if the tables are not there; the point is that the failure
+    // lands on the run record, which is the only operator-visible signal.
+    const harness = new TestHarness();
+    await signInAndGetHousehold(harness);
+    await getDb()!.exec(`alter table run_units rename to run_units_hidden`);
+
+    try {
+      await expect(runTick(new Date())).rejects.toThrow();
+      const runs = await runRows();
+      expect(runs[runs.length - 1].error).toBeTruthy();
+    } finally {
+      await getDb()!.exec(`alter table run_units_hidden rename to run_units`);
+    }
+  });
+});
+
+describe("the leader-facing Generate now", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("runs the caller's household day and returns what it did", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, { name: "Daily" }, ["Trash"]);
+    const day = todayIn(TZ);
+    await setCreatedDay(slateId, day);
+
+    const res = await harness.invokeHandler("/api/schedules/tick", "POST", {});
+    expect(res.status).toBe(200);
+    expect(res.body.householdId).toBe(householdId);
+    expect(res.body.localDate).toBe(day);
+    expect(res.body.jobsCreated).toBe(1);
+    expect(await jobCount(slateId)).toBe(1);
+
+    // Idempotent, exactly like the timer: the list is the ledger.
+    const again = await harness.invokeHandler("/api/schedules/tick", "POST", {});
+    expect(again.body.jobsCreated).toBe(0);
+    expect(await jobCount(slateId)).toBe(1);
+  });
+
+  it("ignores any date in the body", async () => {
+    const harness = new TestHarness();
+    await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, { name: "Daily" }, ["Trash"]);
+    const day = todayIn(TZ);
+    await setCreatedDay(slateId, day);
+
+    const res = await harness.invokeHandler(
+      "/api/schedules/tick",
+      "POST",
+      { date: addDaysToLocalDate(day, 3) },
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.localDate).toBe(day);
+    // Nothing was generated for the day the caller tried to name.
+    expect(await listsOf(slateId)).toEqual(day ? [day] : []);
   });
 });

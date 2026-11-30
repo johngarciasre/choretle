@@ -27,7 +27,7 @@
  * means.
  */
 import { getDb } from "@/db";
-import { autoGenerateJobs, generateForSlateDay } from "./slateAutoGen";
+import { autoGenerateJobs, generateForSlateDay, GenerationError } from "./slateAutoGen";
 import { markLostJobs } from "./retirement";
 import { getListBySlateAndDate, getHouseholdTimezone, getSlatesByHousehold } from "./db/service";
 import { addDaysToLocalDate, getEffectiveDays, startOfLocalDay, todayIn } from "./schedule";
@@ -63,6 +63,9 @@ export const RETRY_BACKOFF_MS = 5 * 60 * 1000;
  */
 const CATCH_UP_CAP_DAYS = 31;
 
+/** Households per planning insert. Well under the 65535 bind-parameter ceiling. */
+const PLAN_BATCH_SIZE = 500;
+
 // ─── Types ──────────────────────────────────────────────────────────
 
 export interface UnitResult {
@@ -83,10 +86,24 @@ export interface TickResult {
   unitsPlanned: number;
   unitsDone: number;
   unitsFailed: number;
+  unitsSkipped: number;
   jobsCreated: number;
   jobsLost: number;
   jobsAutoDone: number;
   units: UnitResult[];
+}
+
+/** A household-day's work, plus anything that went wrong while doing it. */
+export interface HouseholdDay {
+  householdId: string;
+  localDate: string;
+  jobsCreated: number;
+  jobsLost: number;
+  jobsAutoDone: number;
+  /** Slates that got a catch-up list, as `<slateId>@<localDate>`. */
+  caughtUp: string[];
+  /** Phase failures, already formatted. Empty means the day is complete. */
+  errors: string[];
 }
 
 interface ClaimedUnit {
@@ -113,38 +130,71 @@ export async function runHouseholdDay(
   householdId: string,
   localDate: string,
   now: Date = new Date(),
-): Promise<Omit<UnitResult, "status" | "error">> {
+): Promise<HouseholdDay> {
+  const failures: string[] = [];
+  let jobsCreated = 0;
+  let jobsLost = 0;
+  let jobsAutoDone = 0;
+  let caughtUpSlates: string[] = [];
+
+  // Each phase is isolated. One malformed slate must not cost the household its
+  // whole day — and in particular must never stop retirement, because that is
+  // what auto-approves submitted work (D11) and retires the stale pile.
+  //
   // 1. Today's lists and jobs for every slate that is due (§5 converge). This
   //    refuses a future day (D8), which is why catch-up only ever looks back.
-  const generated = await autoGenerateJobs(householdId, localDate, now);
+  try {
+    const generated = await autoGenerateJobs(householdId, localDate, now);
+    jobsCreated += generated.length;
+  } catch (err) {
+    // A partial sweep still created work; report it rather than zero.
+    if (err instanceof GenerationError) jobsCreated += err.created.length;
+    failures.push(`generate: ${messageOf(err)}`);
+  }
 
   // 2. A slate whose most recent occurrence was missed during an outage still
   //    gets its week — but only when nothing newer exists for it, or the work
   //    would be retired the moment it was created (D8).
-  const caughtUp = await catchUpMissedOccurrences(householdId, localDate);
+  try {
+    const caughtUp = await catchUpMissedOccurrences(householdId, localDate);
+    jobsCreated += caughtUp.created;
+    caughtUpSlates = caughtUp.slates;
+  } catch (err) {
+    failures.push(`catch-up: ${messageOf(err)}`);
+  }
 
   // 3. Retirement, including auto-approval of `under_review` work (D11). Runs
   //    after generation because it retires a slate's earlier lists only once a
-  //    newer one exists.
-  const retired = await markLostJobs(householdId, localDate);
+  //    newer one exists — generation has been *attempted*, which is what the
+  //    ordering needs.
+  try {
+    const retired = await markLostJobs(householdId, localDate);
+    jobsLost += retired.lost;
+    jobsAutoDone += retired.autoApproved;
+  } catch (err) {
+    failures.push(`retire: ${messageOf(err)}`);
+  }
 
   return {
     householdId,
     localDate,
-    jobsCreated: generated.length + caughtUp.created,
-    jobsLost: retired.lost,
-    jobsAutoDone: retired.autoApproved,
-    caughtUp: caughtUp.slates,
+    jobsCreated,
+    jobsLost,
+    jobsAutoDone,
+    caughtUp: caughtUpSlates,
+    errors: failures,
   };
 }
 
 /**
  * How far back a slate may still be worth catching up: one of its own intervals.
  *
- * A daily slate's window is a single day, which is what stops a missed daily
- * occurrence from being backfilled into work that is already lost (D8). A
- * weekly slate's window is seven, so an outage that swallowed Monday still
- * yields this week's list on Wednesday.
+ * A daily slate's window is a single day, so only yesterday is ever considered.
+ * What actually stops a missed occurrence from being backfilled into work that
+ * retirement loses in the same pass is the "something newer exists" check in
+ * `catchUpMissedOccurrences`, not this window (D8). A weekly slate's window is
+ * seven, so an outage that swallowed Monday still yields this week's list on
+ * Wednesday.
  */
 export function catchUpWindowDays(slate: {
   schedule?: string | null;
@@ -263,33 +313,55 @@ async function planDay(
 
   if (households.length === 0) return { householdsDue: 0, unitsPlanned: 0 };
 
-  const values: string[] = [];
-  const params: any[] = [];
+  const rows: Array<{ householdId: string; localDate: string; dueAt: string }> = [];
   for (const household of households) {
     const timezone = household.timezone || "UTC";
     const localDate = todayIn(timezone, now);
-    values.push(`(?, ?, ?, '${UNIT_SLOT}', ?, 'pending')`);
-    params.push(
-      `unit-${crypto.randomUUID()}`,
-      household.id,
+    rows.push({
+      householdId: household.id,
       localDate,
-      startOfLocalDay(localDate, timezone).toISOString(),
-    );
+      dueAt: startOfLocalDay(localDate, timezone).toISOString(),
+    });
   }
 
-  const inserted = (await db
-    .prepare(
-      `INSERT INTO run_units (id, household_id, local_date, slot, due_at, status)
-       VALUES ${values.join(", ")}
-       ON CONFLICT (household_id, local_date, slot) DO NOTHING
-       RETURNING id`,
-    )
-    .all(...params)) as { id: string }[];
+  // Chunked: four bind parameters per household and Postgres caps a statement at
+  // 65535, so one multi-row insert would fail the whole tick at ~16k households.
+  let planned = 0;
+  for (let start = 0; start < rows.length; start += PLAN_BATCH_SIZE) {
+    const batch = rows.slice(start, start + PLAN_BATCH_SIZE);
+    const values: string[] = [];
+    const params: any[] = [];
+    for (const row of batch) {
+      values.push(`(?, ?, ?, '${UNIT_SLOT}', ?, 'pending')`);
+      params.push(`unit-${crypto.randomUUID()}`, row.householdId, row.localDate, row.dueAt);
+    }
+
+    // `failed` is terminal for an *attempt*, never for the day. Without the
+    // DO UPDATE a fifteen-minute blip (three attempts, five minutes apart) would
+    // cost the household its entire day: nothing re-plans the key, and every
+    // later run reports a clean no-op. Reviving resets the attempt budget so the
+    // next tick tries again, which is what a retryable failure deserves.
+    const inserted = (await db
+      .prepare(
+        `INSERT INTO run_units (id, household_id, local_date, slot, due_at, status)
+         VALUES ${values.join(", ")}
+         ON CONFLICT (household_id, local_date, slot) DO UPDATE
+            SET status = 'pending',
+                attempts = 0,
+                claimed_at = NULL,
+                lease_expires_at = NULL
+          WHERE run_units.status = 'failed'
+            AND run_units.local_date = EXCLUDED.local_date
+         RETURNING id`,
+      )
+      .all(...params)) as { id: string }[];
+    planned += inserted.length;
+  }
 
   // `households_due` and `units_planned` coincide while there is one slot per
   // household per day. They are recorded separately because the second slot is
   // the obvious next thing to add, and then they will not.
-  return { householdsDue: inserted.length, unitsPlanned: inserted.length };
+  return { householdsDue: planned, unitsPlanned: planned };
 }
 
 // ─── Claim ──────────────────────────────────────────────────────────
@@ -314,8 +386,7 @@ async function claimNextUnit(now: Date): Promise<ClaimedUnit | null> {
           SET status = 'running',
               attempts = attempts + 1,
               claimed_at = ?,
-              lease_expires_at = ?,
-              last_error = NULL
+              lease_expires_at = ?
         WHERE id = (
           SELECT id FROM run_units
            WHERE status = 'pending'
@@ -333,6 +404,23 @@ async function claimNextUnit(now: Date): Promise<ClaimedUnit | null> {
   return row ?? null;
 }
 
+/**
+ * Push a running unit's lease out.
+ *
+ * Called between the short planning work and the long per-household work, so a
+ * slow household is not mistaken for a crashed one and run twice. Guarded on
+ * `status = 'running'`: if the lease was already reclaimed, this does nothing and
+ * the second claimant owns the unit.
+ */
+async function renewLease(unitId: string, now: Date, db = getDb()): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE run_units SET lease_expires_at = ?
+        WHERE id = ? AND status = 'running'`,
+    )
+    .run(new Date(now.getTime() + LEASE_MS).toISOString(), unitId);
+}
+
 // ─── Record ─────────────────────────────────────────────────────────
 
 interface RunCounts {
@@ -340,6 +428,7 @@ interface RunCounts {
   unitsPlanned: number;
   unitsDone: number;
   unitsFailed: number;
+  unitsSkipped: number;
   jobsCreated: number;
   jobsLost: number;
   jobsAutoDone: number;
@@ -358,7 +447,7 @@ async function recordRun(runId: string, counts: RunCounts, error: string | null)
   await getDb()
     .prepare(
       `UPDATE scheduler_runs
-          SET finished_at = ?, households_due = ?, units_planned = ?, units_done = ?,
+          SET finished_at = greatest(?, started_at), households_due = ?, units_planned = ?, units_done = ?,
               units_failed = ?, jobs_created = ?, jobs_lost = ?, jobs_auto_done = ?, error = ?
         WHERE id = ?`,
     )
@@ -412,6 +501,7 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
     unitsPlanned: 0,
     unitsDone: 0,
     unitsFailed: 0,
+    unitsSkipped: 0,
     jobsCreated: 0,
     jobsLost: 0,
     jobsAutoDone: 0,
@@ -429,35 +519,60 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
       const unit = await claimNextUnit(now);
       if (!unit) break;
 
-      // A unit left over from an outage is not worth doing: D8 says generation
-      // targets the household's current local day, and backfilling a whole past
-      // day would create work that retirement loses in the same pass. The
-      // occurrence a family actually missed is caught up per slate instead.
-      const currentDay = todayIn(await getHouseholdTimezone(unit.household_id), now);
-      if (currentDay !== unit.local_date) {
-        const reason = `skipped: the household's day is now ${currentDay}`;
-        await db
-          .prepare(
-            `UPDATE run_units SET status = 'skipped', lease_expires_at = NULL, last_error = ?
-              WHERE id = ?`,
-          )
-          .run(reason, unit.id);
-        units.push({
-          householdId: unit.household_id,
-          localDate: unit.local_date,
-          status: "skipped",
-          jobsCreated: 0,
-          jobsLost: 0,
-          jobsAutoDone: 0,
-          caughtUp: [],
-          error: reason,
-        });
-        continue;
-      }
+      // Everything about this unit — including deciding whether it is stale —
+      // runs inside one try. An await outside it used to let a single
+      // household's failure escape into the outer catch, which aborts the run
+      // and leaves the claimed unit `running` until its lease expires, so every
+      // household behind it silently got nothing.
+      let result: HouseholdDay | null = null;
+      let failure: string | null = null;
 
       try {
-        const result = await runHouseholdDay(unit.household_id, unit.local_date, now);
+        // A unit left over from an outage is not worth doing: D8 says generation
+        // targets the household's current local day, and backfilling a whole past
+        // day would create work that retirement loses in the same pass. The
+        // occurrence a family actually missed is caught up per slate instead.
+        const currentDay = todayIn(await getHouseholdTimezone(unit.household_id), now);
+        if (currentDay !== unit.local_date) {
+          const reason = `skipped: the household's day is now ${currentDay}`;
+          await db
+            .prepare(
+              `UPDATE run_units SET status = 'skipped', lease_expires_at = NULL, last_error = ?
+                WHERE id = ?`,
+            )
+            .run(reason, unit.id);
+          counts.unitsSkipped += 1;
+          units.push({
+            householdId: unit.household_id,
+            localDate: unit.local_date,
+            status: "skipped",
+            jobsCreated: 0,
+            jobsLost: 0,
+            jobsAutoDone: 0,
+            caughtUp: [],
+            error: reason,
+          });
+          continue;
+        }
 
+        // Extend the lease before the long phase: a unit that takes longer than
+        // one lease period must not look crashed and be run twice.
+        await renewLease(unit.id, now, db);
+        result = await runHouseholdDay(unit.household_id, unit.local_date, now);
+        if (result.errors.length > 0) failure = result.errors.join("; ");
+      } catch (err) {
+        failure = messageOf(err);
+      }
+
+      // Counts are accumulated whether or not the unit finished: a day that
+      // created four chores and then failed to retire must not report zero.
+      if (result) {
+        counts.jobsCreated += result.jobsCreated;
+        counts.jobsLost += result.jobsLost;
+        counts.jobsAutoDone += result.jobsAutoDone;
+      }
+
+      if (failure === null && result) {
         // Releasing the lease on completion is what stops a finished unit from
         // being reclaimed as "crashed" ten minutes later.
         await db
@@ -468,46 +583,44 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
           .run(unit.id);
 
         counts.unitsDone += 1;
-        counts.jobsCreated += result.jobsCreated;
-        counts.jobsLost += result.jobsLost;
-        counts.jobsAutoDone += result.jobsAutoDone;
         units.push({ ...result, status: "done" });
-      } catch (err) {
-        const message = messageOf(err);
-        const exhausted = Number(unit.attempts) >= MAX_ATTEMPTS;
-        await db
-          .prepare(
-            `UPDATE run_units SET status = ?, lease_expires_at = ?, last_error = ? WHERE id = ?`,
-          )
-          .run(
-            exhausted ? "failed" : "pending",
-            exhausted ? null : new Date(now.getTime() + RETRY_BACKOFF_MS).toISOString(),
-            message,
-            unit.id,
-          );
+        continue;
+      }
 
-        if (exhausted) counts.unitsFailed += 1;
-        logError(
-          {
-            err: message,
-            householdId: unit.household_id,
-            localDate: unit.local_date,
-            attempts: unit.attempts,
-            exhausted,
-          },
-          "[tick] household unit failed",
+      const message = failure ?? "unknown failure";
+      const exhausted = Number(unit.attempts) >= MAX_ATTEMPTS;
+      await db
+        .prepare(
+          `UPDATE run_units SET status = ?, lease_expires_at = ?, last_error = ? WHERE id = ?`,
+        )
+        .run(
+          exhausted ? "failed" : "pending",
+          exhausted ? null : new Date(now.getTime() + RETRY_BACKOFF_MS).toISOString(),
+          message,
+          unit.id,
         );
-        units.push({
+
+      if (exhausted) counts.unitsFailed += 1;
+      logError(
+        {
+          err: message,
           householdId: unit.household_id,
           localDate: unit.local_date,
-          status: exhausted ? "failed" : "retrying",
-          jobsCreated: 0,
-          jobsLost: 0,
-          jobsAutoDone: 0,
-          caughtUp: [],
-          error: message,
-        });
-      }
+          attempts: unit.attempts,
+          exhausted,
+        },
+        "[tick] household unit failed",
+      );
+      units.push({
+        householdId: unit.household_id,
+        localDate: unit.local_date,
+        status: exhausted ? "failed" : "retrying",
+        jobsCreated: result?.jobsCreated ?? 0,
+        jobsLost: result?.jobsLost ?? 0,
+        jobsAutoDone: result?.jobsAutoDone ?? 0,
+        caughtUp: result?.caughtUp ?? [],
+        error: message,
+      });
     }
   } catch (err) {
     await recordRun(runId, counts, messageOf(err));
