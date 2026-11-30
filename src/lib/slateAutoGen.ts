@@ -113,7 +113,7 @@ export async function generateJobsFromSlate(
     slateId: r.slate_id || r.slateId,
     userId: r.user_id || r.userId,
     order: r.order ?? r["order"] ?? 0,
-    intervalDays: r.interval_days ?? r.intervalDays ?? 7,
+    holdsFor: r.holds_for ?? r.holdsFor ?? r.intervalDays ?? 1,
     isActive: r.is_active ?? r.isActive !== false,
     createdAt: r.created_at || r.createdAt,
   }));

@@ -9,7 +9,7 @@ describe("getRotationForDate", () => {
 
   it("filters inactive rotations", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, intervalDays: 7, isActive: false },
+      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, holdsFor: 7, isActive: false },
     ];
     const result = getRotationForDate(rotations, "slate-1", new Date());
     expect(result).toBeNull();
@@ -17,7 +17,7 @@ describe("getRotationForDate", () => {
 
   it("returns the first active rotation when only one exists", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, holdsFor: 7, isActive: true },
     ];
     const result = getRotationForDate(rotations, "slate-1", new Date());
     expect(result).toBe("user-1");
@@ -25,7 +25,7 @@ describe("getRotationForDate", () => {
 
   it("returns null when slateId does not match", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-2", userId: "user-1", order: 0, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-2", userId: "user-1", order: 0, holdsFor: 7, isActive: true },
     ];
     const result = getRotationForDate(rotations, "slate-1", new Date());
     expect(result).toBeNull();
@@ -34,8 +34,8 @@ describe("getRotationForDate", () => {
   it("ignores an invalid createdAt and anchors on the earliest valid one", () => {
     const base = new Date("2024-01-01");
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true, createdAt: "not-a-date" },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true, createdAt: base.toISOString() },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true, createdAt: "not-a-date" },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true, createdAt: base.toISOString() },
     ];
 
     // Anchored on 2024-01-01: day 0 -> user-a, day 7 -> user-b.
@@ -44,10 +44,10 @@ describe("getRotationForDate", () => {
     expect(getRotationForDate(rotations, "slate-1", new Date(base.getTime() + 7 * 24 * 60 * 60 * 1000))).toBe("user-b");
   });
 
-  it("respects intervalDays for rotation cycling — user-1 on first period", () => {
+  it("respects holdsFor for rotation cycling — user-1 on first period", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-2", order: 1, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-2", order: 1, holdsFor: 7, isActive: true },
     ];
 
     const baseDate = new Date("2024-01-01");
@@ -70,8 +70,8 @@ describe("getRotationForDate", () => {
     // Rotation B (user-b, order=1) has an EARLIER createdAt than rotation A (user-a, order=0)
     const base = new Date("2024-01-01");
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true, createdAt: new Date(base.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString() },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true, createdAt: base.toISOString() },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true, createdAt: new Date(base.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString() },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true, createdAt: base.toISOString() },
     ];
 
     // Current code uses sorted[0].createdAt (day 7) as reference.
@@ -97,8 +97,8 @@ describe("getRotationForDate", () => {
   it("cycles through all active rotations based on days elapsed since earliest start date", () => {
     const base = new Date("2024-06-01");
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true, createdAt: base.toISOString() },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true, createdAt: base.toISOString() },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true, createdAt: base.toISOString() },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true, createdAt: base.toISOString() },
     ];
 
     // Verify cycling with same createdAt for both rotations
@@ -124,7 +124,7 @@ describe("calculateRotationAssignment", () => {
 
   it("assigns all slate tasks to the rotated user", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, holdsFor: 7, isActive: true },
     ];
     const tasks = [{ id: "t1", slateId: "slate-1" }, { id: "t2", slateId: "slate-1" }];
 
@@ -137,8 +137,8 @@ describe("calculateRotationAssignment", () => {
 
   it("assigns different tasks based on rotation period", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-2", order: 1, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-1", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-2", order: 1, holdsFor: 7, isActive: true },
     ];
     const tasks = [{ id: "t1", slateId: "slate-1" }];
 
@@ -157,7 +157,7 @@ describe("calculateRotationAssignment", () => {
 
   it("groups multiple slate tasks by assigned user", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
     ];
     const tasks = [
       { id: "t1", slateId: "slate-1" },
@@ -173,8 +173,8 @@ describe("calculateRotationAssignment", () => {
 
   it("handles multiple slateIds in rotation", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "u1", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-2", userId: "u2", order: 0, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "u1", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-2", userId: "u2", order: 0, holdsFor: 7, isActive: true },
     ];
     const tasks = [
       { id: "t1", slateId: "slate-1" },
@@ -198,8 +198,8 @@ describe("getRotationSchedule", () => {
   it("returns one entry per day in the range, all inside the same rotation period", () => {
     const base = new Date("2024-01-01");
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true },
     ];
 
     const schedule = getRotationSchedule(rotations, "slate-1", base, new Date(base.getTime() + 3 * 24 * 60 * 60 * 1000));
@@ -214,8 +214,8 @@ describe("getRotationSchedule", () => {
   it("keeps one user for the whole first 14-day interval", () => {
     const base = new Date("2024-01-01");
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 14, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 14, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 14, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 14, isActive: true },
     ];
 
     const schedule = getRotationSchedule(rotations, "slate-1", base, new Date(base.getTime() + 5 * 24 * 60 * 60 * 1000));
@@ -228,8 +228,8 @@ describe("getRotationSchedule", () => {
 describe("canSwapRotations", () => {
   it("returns true when both rotations exist and are on the same slate", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true },
     ];
 
     expect(canSwapRotations(rotations, "slate-1", "r1", "r2")).toBe(true);
@@ -237,8 +237,8 @@ describe("canSwapRotations", () => {
 
   it("returns false when rotation IDs don't exist", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true },
     ];
 
     expect(canSwapRotations(rotations, "slate-1", "r99", "r88")).toBe(false);
@@ -246,7 +246,7 @@ describe("canSwapRotations", () => {
 
   it("returns false when trying to swap with yourself", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
     ];
 
     expect(canSwapRotations(rotations, "slate-1", "r1", "r1")).toBe(false);
@@ -254,8 +254,8 @@ describe("canSwapRotations", () => {
 
   it("returns true when rotations have different intervals", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 14, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 14, isActive: true },
     ];
 
     expect(canSwapRotations(rotations, "slate-1", "r1", "r2")).toBe(true);
@@ -265,8 +265,8 @@ describe("canSwapRotations", () => {
 describe("swapRotations", () => {
   it("swaps the order values of two rotations", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true },
     ];
 
     const swapped = swapRotations(rotations, "slate-1", "r1", "r2");
@@ -277,8 +277,8 @@ describe("swapRotations", () => {
 
   it("does not modify rotations when IDs don't exist", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true },
     ];
 
     const swapped = swapRotations(rotations, "slate-1", "r99", "r88");
@@ -289,9 +289,9 @@ describe("swapRotations", () => {
 
   it("preserves other rotation entries when swapping", () => {
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true },
-      { id: "r3", slateId: "slate-2", userId: "user-c", order: 0, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true },
+      { id: "r3", slateId: "slate-2", userId: "user-c", order: 0, holdsFor: 7, isActive: true },
     ];
 
     const swapped = swapRotations(rotations, "slate-1", "r1", "r2");
@@ -305,8 +305,8 @@ describe("getUpcomingAssignments", () => {
   it("returns assignments for the given date range", () => {
     const base = new Date("2024-01-01");
     const rotations = [
-      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, intervalDays: 7, isActive: true },
-      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, intervalDays: 7, isActive: true },
+      { id: "r1", slateId: "slate-1", userId: "user-a", order: 0, holdsFor: 7, isActive: true },
+      { id: "r2", slateId: "slate-1", userId: "user-b", order: 1, holdsFor: 7, isActive: true },
     ];
 
     const assignments = getUpcomingAssignments(rotations, "slate-1", base, 7);

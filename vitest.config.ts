@@ -16,6 +16,9 @@ export default defineConfig({
       "**/.next/**",
       "**/dist/**",
       "**/build/**",
+      // Local agent worktrees are checkouts of this repo; running their copies
+      // of the suite here resolves `@` back to this tree and reports duplicates.
+      "**/.qwen/**",
     ],
   },
   resolve: {

@@ -44,18 +44,23 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
     await rawDb.prepare(`DELETE FROM slate_tasks WHERE slate_id = ?`).run(slateId);
 
     if (explicitTaskIds) {
-      // Insert new slate tasks with deterministic IDs
+      // Insert new slate tasks. Ids are order-independent — `stask-<slate>-<task>`
+      // — so reordering a slate does not renumber rows that jobs already point at.
       const insertStmt = await rawDb.prepare(
         `INSERT INTO slate_tasks (id, slate_id, task_id, points_override, "order") VALUES (?, ?, ?, ?, ?)`
       );
 
-      for (let i = 0; i < explicitTaskIds.length; i++) {
+      const seen = new Set<string>();
+      let order = 0;
+      for (const taskId of explicitTaskIds) {
+        if (seen.has(taskId)) continue;
+        seen.add(taskId);
         insertStmt.run(
-          `stask-${slateId}-${i}`,
+          `stask-${slateId}-${taskId}`,
           slateId,
-          explicitTaskIds[i],
+          taskId,
           null,
-          i,
+          order++,
         );
       }
     }
