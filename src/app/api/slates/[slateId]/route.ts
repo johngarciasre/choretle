@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { verifyAuth, canAuthor } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
 import { normaliseAssignmentMode } from "@/lib/slateMode";
+import { reconcileOrNone } from "@/lib/reconcile";
 
 async function ownedSlate(rawDb: any, slateId: string, householdId: string): Promise<any> {
   return await rawDb.prepare(`SELECT * FROM slates WHERE id = ? AND household_id = ?`).get(slateId, householdId);
@@ -86,7 +87,13 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
     ).run(name, description || null, roomLocation || null, frequency, interval, scheduleStr || null, mode, dueOffset, (isActive !== false) ? 1 : 0, slateId, auth.householdId);
 
     const updated = await ownedSlate(rawDb, slateId, auth.householdId);
-    return NextResponse.json(normalize(updated));
+
+    // D7: a valid edit reconciles today's list synchronously. The schedule, the
+    // mode and the active flag can all change whether today is an occurrence, so
+    // this runs after the write and returns what it changed for the UI to confirm.
+    const reconcile = await reconcileOrNone(auth.householdId, slateId);
+
+    return NextResponse.json({ ...normalize(updated), reconcile });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Slate PUT failed");
     return NextResponse.json({ error: "Failed to update slate" }, { status: 500 });

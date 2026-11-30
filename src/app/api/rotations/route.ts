@@ -6,6 +6,7 @@ import { verifyAuth, canAuthor } from "@/lib/auth";
 import { countListsBefore } from "@/lib/db/service";
 import { todayIn } from "@/lib/schedule";
 import { detectFixedWeekdays, upcomingOccurrenceDates } from "@/lib/rotation";
+import { reconcileOrNone } from "@/lib/reconcile";
 
 async function GET(request: NextRequest) {
   try {
@@ -153,7 +154,8 @@ async function POST(request: NextRequest) {
       ).run(slateId, userId, order || 0, holdsFor || 1, (isActive !== false) ? 1 : 0, id, householdId);
       if (changed.changes === 0) return NextResponse.json({ error: "Rotation not found" }, { status: 404 });
       const result = await rawDb.prepare(`SELECT * FROM rotations WHERE id = ?`).get(id) as any;
-      return NextResponse.json(result, { status: 200 });
+      // D7: who owns today's chores is exactly what a rotation edit changes.
+      return NextResponse.json({ ...result, reconcile: await reconcileOrNone(householdId, slateId) }, { status: 200 });
     } else {
       // Create new rotation
       const rotId = `rot-${crypto.randomUUID()}`;
@@ -161,7 +163,7 @@ async function POST(request: NextRequest) {
         `INSERT INTO rotations (id, slate_id, user_id, "order", holds_for, is_active) VALUES (?, ?, ?, ?, ?, ?)`
       ).run(rotId, slateId, userId, order || 0, holdsFor || 1, (isActive !== false) ? 1 : 0);
       const result = await rawDb.prepare(`SELECT * FROM rotations WHERE id = ?`).get(rotId) as any;
-      return NextResponse.json(result, { status: 201 });
+      return NextResponse.json({ ...result, reconcile: await reconcileOrNone(householdId, slateId) }, { status: 201 });
     }
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Rotations POST failed");
@@ -188,11 +190,22 @@ async function DELETE(request: NextRequest) {
     const rawDb = getDb();
     if (!rawDb) return NextResponse.json({ error: "Database not available" }, { status: 503 });
 
+    // Read the slate first: once the row is gone, the only way back to its slate
+    // is the id we just deleted. Scoped to the household, like the delete.
+    const rotation = await rawDb.prepare(
+      `SELECT id, slate_id FROM rotations WHERE id = ? AND slate_id IN (SELECT id FROM slates WHERE household_id = ?)`
+    ).get(id, householdId) as any;
+
     const result = await rawDb.prepare(
       `DELETE FROM rotations WHERE id = ? AND slate_id IN (SELECT id FROM slates WHERE household_id = ?)`
     ).run(id, householdId);
     if (result.changes === 0) return NextResponse.json({ error: "Rotation not found" }, { status: 404 });
-    return NextResponse.json({ success: true });
+
+    // D7: the cast shrank, so today's owner may have to move (§8 step 3).
+    return NextResponse.json({
+      success: true,
+      reconcile: await reconcileOrNone(householdId, rotation?.slate_id),
+    });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Rotations DELETE failed");
     return NextResponse.json({ error: "Failed to delete rotation" }, { status: 500 });

@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold, addHouseholdMember, createListFixture } from "./integration/fixtures";
+import { signInAndGetHousehold, addHouseholdMember, createListFixture, clearGeneratedLists } from "./integration/fixtures";
 import { autoGenerateJobs, generateForSlateDay, tasksForDay } from "@/lib/slateAutoGen";
 import { completeJob } from "@/lib/jobCompletion";
 import { markLostJobs } from "@/lib/retirement";
@@ -43,6 +43,11 @@ async function slateWith(
     { explicitTaskIds: taskIds },
     { slateId: slate.body.id },
   );
+
+  // P6: that PUT reconciles today's list. These cases name their own days, so
+  // the slate starts with no list at all.
+  await clearGeneratedLists(slate.body.id);
+
   return { slateId: slate.body.id as string, taskIds };
 }
 

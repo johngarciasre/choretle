@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold, addHouseholdMember } from "./integration/fixtures";
+import { signInAndGetHousehold, addHouseholdMember, clearGeneratedLists } from "./integration/fixtures";
 import { generateForSlateDay } from "@/lib/slateAutoGen";
 
 // 2026-12-01 is a Tuesday; the following days keep every weekday assertion
@@ -46,6 +46,11 @@ async function slateWith(
     { slateId: slate.body.id },
   );
   expect(put.status).toBe(200);
+
+  // P6: that PUT reconciles today's list; these cases build their own days with
+  // explicit day keys, so they start from a slate that has generated nothing.
+  await clearGeneratedLists(slate.body.id);
+
   return { slateId: slate.body.id as string, taskIds };
 }
 
@@ -54,6 +59,9 @@ async function addCast(harness: TestHarness, slateId: string, userIds: string[])
     const res = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
     expect([200, 201]).toContain(res.status);
   }
+  // P6: casting the slate reconciles today's list. These cases build their own
+  // days with explicit day keys, so forget it and start from no list.
+  await clearGeneratedLists(slateId);
 }
 
 /** Who owns each generated job for a day, in task order. */

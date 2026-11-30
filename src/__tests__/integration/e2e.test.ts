@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold, createListFixture } from "./fixtures";
+import { signInAndGetHousehold, createListFixture, clearGeneratedLists } from "./fixtures";
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -32,6 +32,10 @@ describe("E2E — Full Workflow: tasks → slate → rotation → generated jobs
     // Rotate the slate to the parent so generated jobs are assigned
     const rotation = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
     expect(rotation.status).toBe(201);
+
+    // P6: both edits above reconciled today's list already. This case is about
+    // the generate route end to end, so start it from a slate with no list.
+    await clearGeneratedLists(slateId);
 
     // Generate today's list
     const generated = await harness.invokeHandler("/api/schedules/generate", "POST", { date: today() });

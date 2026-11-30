@@ -5,10 +5,11 @@ import Link from "next/link";
 import { PageShell, PageHeader, EmptyState, PageLoader, Card, Badge } from "@/components/ui";
 import { TagPill, Button } from "@/components/ui";
 import { ScheduleEditor } from "@/components/ScheduleEditor";
-import { Trash2, Plus, X, AlertTriangle } from "lucide-react";
+import { Trash2, Plus, X, AlertTriangle, ListChecks } from "lucide-react";
 import { error } from "@/lib/logger";
 import { ASSIGNMENT_MODES, normaliseAssignmentMode, type AssignmentMode } from "@/lib/slateMode";
 import type { SlateTaskConflict } from "@/lib/slateConflicts";
+import type { ReconcileSummary } from "@/lib/reconcile";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
 interface Task {
@@ -96,6 +97,8 @@ export default function SlatesPage() {
   // Same-day duplicate warning (D24): shown inline, never blocks the save.
   const [slateConflicts, setSlateConflicts] = useState<SlateTaskConflict[]>([]);
   const [conflictsCheckedOn, setConflictsCheckedOn] = useState<string | null>(null);
+  // What the save did to today's list (P6, §8): also inline, also a confirmation.
+  const [slateReconcile, setSlateReconcile] = useState<ReconcileSummary | null>(null);
 
   // Slate builder search/filter state
 
@@ -178,6 +181,7 @@ export default function SlatesPage() {
       setBuildingSlateId(slateId);
       setSlateConflicts([]);
       setConflictsCheckedOn(null);
+      setSlateReconcile(null);
       setBuildingSlateExplicitTaskIds(data.explicitTaskIds || []);
       setBuildingSlateAutoIncludeTagIds(data.autoIncludeTagIds || []);
     } catch (err) {
@@ -214,9 +218,12 @@ export default function SlatesPage() {
       setSlateConflicts(conflicts);
       setConflictsCheckedOn(saved?.checkedOn ?? null);
 
-      // The save already happened; a warning is not a reason to throw the
-      // leader's work away. Stay open so they can read it, then close.
-      if (conflicts.length === 0) setBuildingSlateId(null);
+      // The save already reached today's list (§8). Say what it changed, and keep
+      // the builder open long enough to read it — a warning is not a reason to
+      // throw the leader's work away, and neither is a confirmation.
+      const summary: ReconcileSummary | null = saved?.reconcile ?? null;
+      setSlateReconcile(summary);
+      if (conflicts.length === 0 && !reconciledSomething(summary)) setBuildingSlateId(null);
       fetchTasks();
     } catch (err) {
       error({ err: String(err) }, "Save slate failed");
@@ -247,8 +254,9 @@ export default function SlatesPage() {
           }
           conflicts={slateConflicts}
           conflictsCheckedOn={conflictsCheckedOn}
+          reconcile={slateReconcile}
           onSave={handleSaveSlate}
-          onCancel={() => { setBuildingSlateId(null); setSlateConflicts([]); }}
+          onCancel={() => { setBuildingSlateId(null); setSlateConflicts([]); setSlateReconcile(null); }}
         />
       </PageShell>
     );
@@ -428,6 +436,29 @@ function weekdayNameOf(localDate: string | null): string | null {
   return parsed.toLocaleDateString(undefined, { weekday: "long" });
 }
 
+/** Did reconcile change anything about today's list? */
+function reconciledSomething(summary: ReconcileSummary | null): boolean {
+  if (!summary) return false;
+  return summary.added + summary.updated + summary.removed + summary.lost > 0;
+}
+
+/**
+ * "2 chores added, 1 removed": what this save did to today's list.
+ *
+ * A chore the leader has already touched is left where it is (a comment, a photo
+ * or any status but `todo` is enough), so "retired" is always work somebody had
+ * already started rather than an edit quietly deleting it.
+ */
+function describeReconcile(summary: ReconcileSummary): string {
+  const chore = (count: number) => `${count} chore${count === 1 ? "" : "s"}`;
+  const parts: string[] = [];
+  if (summary.added > 0) parts.push(`${chore(summary.added)} added`);
+  if (summary.updated > 0) parts.push(`${chore(summary.updated)} updated`);
+  if (summary.removed > 0) parts.push(`${chore(summary.removed)} removed`);
+  if (summary.lost > 0) parts.push(`${chore(summary.lost)} retired`);
+  return parts.join(", ");
+}
+
 function SlateBuilderPage({
   tasks,
   tags,
@@ -435,6 +466,7 @@ function SlateBuilderPage({
   autoIncludeTagIds,
   conflicts,
   conflictsCheckedOn,
+  reconcile,
   onToggleTask,
   onToggleTag,
   onSave,
@@ -446,6 +478,7 @@ function SlateBuilderPage({
   autoIncludeTagIds: string[];
   conflicts: SlateTaskConflict[];
   conflictsCheckedOn: string | null;
+  reconcile: ReconcileSummary | null;
   onToggleTask: (taskId: string) => void;
   onToggleTag: (tagId: string) => void;
   onSave: () => void;
@@ -533,9 +566,32 @@ function SlateBuilderPage({
   }
 
   const conflictDay = weekdayNameOf(conflictsCheckedOn);
+  const changedToday = reconciledSomething(reconcile);
+  // Anything worth reading keeps the builder open: the duplicate warning and the
+  // "what this did to today's list" confirmation both need a moment on screen.
+  const stayOpen = conflicts.length > 0 || changedToday;
 
   return (
     <Card accent="coral" className="space-y-8 p-6">
+        {/* Today's list was reconciled in the same request (§8, D7): the edit is
+            already on the board, so say what it did instead of leaving the leader
+            to go and look. Same inline, non-blocking style as the warning below. */}
+        {changedToday && reconcile && (
+          <section
+            aria-live="polite"
+            className="rounded-xl border-2 border-teal bg-teal/15 p-4 space-y-1"
+          >
+            <h2 className="text-sm font-bold text-ink flex items-center gap-2">
+              <ListChecks size={16} aria-hidden="true" />
+              Today&apos;s list updated
+            </h2>
+            <p className="text-xs text-ink/80">{describeReconcile(reconcile)}.</p>
+            <p className="text-xs text-ink/60">
+              Saved and applied now. Chores somebody has already started were left alone.
+            </p>
+          </section>
+        )}
+
         {/* Same-day duplicates (D24): a warning, not a block. Both slates still
             create their own chore; this only spares the leader discovering it
             from a helper who was handed the same job twice. */}
@@ -703,10 +759,10 @@ function SlateBuilderPage({
         {/* Action Buttons */}
         <section className="flex gap-4 pt-4 border-t border-ink/10">
           <Button variant="primary" onClick={onSave}>
-            {conflicts.length > 0 ? "Save Again" : "Save Slate Configuration"}
+            {stayOpen ? "Save Again" : "Save Slate Configuration"}
           </Button>
           <Button variant="ghost" onClick={onCancel}>
-            {conflicts.length > 0 ? "Done" : "Cancel"}
+            {stayOpen ? "Done" : "Cancel"}
           </Button>
         </section>
     </Card>

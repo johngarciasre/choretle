@@ -1,0 +1,476 @@
+/**
+ * P6 of the generation plan: reconcile on slate edit (§8, D7).
+ *
+ * These cases drive the real route handlers, because the point of the phase is
+ * that the change is visible **in the same request** that caused it — a direct
+ * call to `reconcileSlateToday` would prove the function works and not that any
+ * edit actually reaches it.
+ *
+ * Households are pinned to UTC so "today" is the day key the fixtures can compute,
+ * and every slate is `daily` so `shouldGenerateList` cannot depend on where in the
+ * week the suite happens to run.
+ */
+import { describe, it, expect, beforeEach } from "vitest";
+import { TestHarness } from "./integration/harness";
+import { resetDb, getDb } from "@/db";
+import { signInAndGetHousehold, addHouseholdMember } from "./integration/fixtures";
+import { reconcileSlateToday, REMOVED_FROM_SLATE } from "@/lib/reconcile";
+import { todayIn } from "@/lib/schedule";
+
+// ─── Fixtures ───────────────────────────────────────────────────────
+
+async function useUtcHousehold(householdId: string) {
+  await getDb()!
+    .prepare(`UPDATE households SET timezone = 'UTC' WHERE id = ?`)
+    .run(householdId);
+}
+
+/** Yesterday as a day key, so a weekly slate is not due today whatever the hour. */
+function yesterday(): string {
+  const today = todayIn("UTC");
+  return new Date(Date.parse(`${today}T00:00:00.000Z`) - 86_400_000).toISOString().slice(0, 10);
+}
+
+async function slateWithTasks(
+  harness: TestHarness,
+  opts: { name?: string; taskNames: string[]; frequency?: string; interval?: number },
+) {
+  const slate = await harness.invokeHandler("/api/slates", "POST", {
+    name: opts.name ?? "Kitchen",
+    frequency: opts.frequency ?? "daily",
+    interval: opts.interval ?? 1,
+  });
+  expect(slate.status).toBe(201);
+
+  const taskIds: string[] = [];
+  for (const name of opts.taskNames) {
+    const task = await harness.invokeHandler("/api/tasks", "POST", { name, points: 2 });
+    expect(task.status).toBe(200);
+    taskIds.push(task.body.id);
+  }
+  return { slateId: slate.body.id as string, taskIds };
+}
+
+/** Save an explicit task set. This is also the edit that reconciles (§8). */
+async function saveTasks(harness: TestHarness, slateId: string, taskIds: string[]) {
+  const res = await harness.invokeHandler(
+    "/api/slates/[slateId]/tasks",
+    "PUT",
+    { explicitTaskIds: taskIds },
+    { slateId },
+  );
+  expect(res.status).toBe(200);
+  return res.body as { success: boolean; reconcile: any; conflicts: any[] };
+}
+
+/** The jobs on the slate's list for today, oldest first. */
+async function todayJobs(slateId: string): Promise<any[]> {
+  return (await getDb()!
+    .prepare(
+      `SELECT j.* FROM jobs j JOIN lists l ON l.id = j.list_id
+        WHERE l.slate_id = ? ORDER BY j.created_at, j.name`,
+    )
+    .all(slateId)) as any[];
+}
+
+async function listCount(slateId: string): Promise<number> {
+  const row = (await getDb()!
+    .prepare(`SELECT count(*)::int AS n FROM lists WHERE slate_id = ?`)
+    .get(slateId)) as any;
+  return row.n;
+}
+
+async function jobRow(jobId: string): Promise<any> {
+  return await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId);
+}
+
+async function historyFor(jobId: string): Promise<any[]> {
+  return (await getDb()!
+    .prepare(`SELECT action, details FROM job_history WHERE job_id = ? ORDER BY created_at`)
+    .all(jobId)) as any[];
+}
+
+// ─── The five behaviours of §8 ──────────────────────────────────────
+
+describe("reconcile on slate edit (§8)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("a rotation change reassigns today's untouched job inside the same request", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const bob = await addHouseholdMember(householdId, "child", "Bob");
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Dishes"] });
+
+    // Saving a task set on a slate that is due today creates today's list (§8
+    // step 1) with one open-pool job — an edit is visible immediately.
+    const saved = await saveTasks(harness, slateId, taskIds);
+    expect(saved.reconcile).toEqual({ added: 1, updated: 0, removed: 0, lost: 0 });
+    expect(await listCount(slateId)).toBe(1);
+    let jobs = await todayJobs(slateId);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].assigned_to).toBeNull();
+
+    // Adding a rotation is itself an edit: the untouched pool row takes the owner.
+    const assigned = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: alice });
+    expect(assigned.status).toBe(201);
+    expect(assigned.body.reconcile).toEqual({ added: 0, updated: 1, removed: 0, lost: 0 });
+
+    jobs = await todayJobs(slateId);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].assigned_to).toBe(alice);
+
+    // Hand the turn to Bob. One request, and today's job has moved: no second copy,
+    // no waiting for tomorrow.
+    const moved = await harness.invokeHandler("/api/rotations", "PUT", {
+      id: assigned.body.id,
+      slateId,
+      userId: bob,
+    });
+    expect(moved.status).toBe(200);
+    expect(moved.body.reconcile).toEqual({ added: 0, updated: 1, removed: 0, lost: 0 });
+
+    jobs = await todayJobs(slateId);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].assigned_to).toBe(bob);
+    // The generator stamp moves with the owner, or the next converge would see
+    // the old slot free and add a duplicate of the same chore.
+    expect(jobs[0].generation_slot).toBe(bob);
+
+    expect((await harness.invokeHandler("/api/rotations?householdId=x", "GET")).status).toBe(200);
+  });
+
+  it("removing a tasked, untouched job deletes it and its list_task", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, {
+      taskNames: ["Trash", "Dishes"],
+    });
+    await saveTasks(harness, slateId, taskIds);
+
+    const before = await todayJobs(slateId);
+    expect(before).toHaveLength(2);
+    const trash = before.find((job) => job.name === "Trash");
+    const dishes = before.find((job) => job.name === "Dishes");
+    const listId = trash.list_id;
+
+    // Nobody touched Trash: dropping it from the slate drops the chore.
+    const saved = await saveTasks(harness, slateId, [taskIds[1]]);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 1, lost: 0 });
+
+    const after = await todayJobs(slateId);
+    expect(after.map((job) => job.id)).toEqual([dishes.id]);
+    expect(await jobRow(trash.id)).toBeUndefined();
+    expect(await historyFor(trash.id)).toEqual([]);
+
+    // One list_tasks row per slate task, and the removed task's row went with it.
+    const listTasks = (await getDb()!
+      .prepare(`SELECT slate_task_id FROM list_tasks WHERE list_id = ?`)
+      .all(listId)) as any[];
+    expect(listTasks.map((row) => row.slate_task_id)).toEqual([dishes.slate_task_id]);
+    expect(await listCount(slateId)).toBe(1);
+  });
+
+  it("removing a tasked job already in progress marks it lost, not deleted", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, {
+      taskNames: ["Trash", "Dishes"],
+    });
+    await saveTasks(harness, slateId, taskIds);
+
+    const trash = (await todayJobs(slateId)).find((job) => job.name === "Trash");
+    const started = await harness.invokeHandler(
+      "/api/jobs/[jobId]",
+      "PUT",
+      { status: "doing" },
+      { jobId: trash.id },
+    );
+    expect(started.status).toBe(200);
+
+    const saved = await saveTasks(harness, slateId, [taskIds[1]]);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 1 });
+
+    const row = await jobRow(trash.id);
+    expect(row.status).toBe("lost");
+    // The token is what the digest and "where did my chore go" group on.
+    expect((await historyFor(trash.id)).at(-1)).toMatchObject({
+      action: "lost",
+      details: REMOVED_FROM_SLATE,
+    });
+  });
+
+  it("never touches a done job, even when its task leaves the slate", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, {
+      taskNames: ["Trash", "Dishes"],
+    });
+    await saveTasks(harness, slateId, taskIds);
+
+    // Assigned, so completing it pays out through the one payout path.
+    const rotation = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    expect(rotation.status).toBe(201);
+
+    const trash = (await todayJobs(slateId)).find((job) => job.name === "Trash");
+    const done = await harness.invokeHandler(
+      "/api/jobs/[jobId]",
+      "PUT",
+      { status: "done" },
+      { jobId: trash.id },
+    );
+    expect(done.status).toBe(200);
+
+    const saved = await saveTasks(harness, slateId, [taskIds[1]]);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+
+    const row = await jobRow(trash.id);
+    expect(row.status).toBe("done");
+    const points = (await getDb()!
+      .prepare(`SELECT points_total FROM memberships WHERE user_id = ? AND household_id = ?`)
+      .get(userId, householdId)) as any;
+    expect(points.points_total).toBe(2);
+  });
+
+  it("is idempotent: a second reconcile adds, updates and removes nothing", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const child = await addHouseholdMember(householdId, "child", "Helper");
+    const { slateId, taskIds } = await slateWithTasks(harness, {
+      taskNames: ["Trash", "Dishes"],
+    });
+    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: child, order: 1 });
+    await saveTasks(harness, slateId, taskIds);
+
+    const first = await reconcileSlateToday(slateId, householdId);
+    expect(first).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+
+    const once = await todayJobs(slateId);
+    const second = await reconcileSlateToday(slateId, householdId);
+    expect(second).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+
+    const twice = await todayJobs(slateId);
+    expect(twice.map((job) => job.id)).toEqual(once.map((job) => job.id));
+    expect(await listCount(slateId)).toBe(1);
+  });
+
+  it("a no-op edit adds, updates and removes nothing", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, {
+      taskNames: ["Trash", "Dishes"],
+    });
+    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    await saveTasks(harness, slateId, taskIds);
+
+    const before = await todayJobs(slateId);
+    expect(before).toHaveLength(2);
+
+    // Saving the same configuration again is genuinely the same slate: ids are
+    // order-independent, so nothing looks replaced.
+    const saved = await saveTasks(harness, slateId, taskIds);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+
+    const after = await todayJobs(slateId);
+    expect(after.map((job) => job.id)).toEqual(before.map((job) => job.id));
+    expect(after.map((job) => job.assigned_to)).toEqual([userId, userId]);
+  });
+
+  it("an edit on a day the slate is not due creates no list", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, {
+      taskNames: ["Trash"],
+      frequency: "weekly",
+    });
+
+    // A weekly slate created yesterday does not occur today.
+    await getDb()!
+      .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+      .run(`${yesterday()}T00:00:00.000Z`, slateId);
+
+    const saved = await saveTasks(harness, slateId, taskIds);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+    expect(await listCount(slateId)).toBe(0);
+    expect(await todayJobs(slateId)).toEqual([]);
+
+    // ... and making it daily is an edit that creates today's work, because
+    // today is now an occurrence.
+    const edited = await harness.invokeHandler(
+      "/api/slates/[slateId]",
+      "PUT",
+      { name: "Kitchen", frequency: "daily", interval: 1 },
+      { slateId },
+    );
+    expect(edited.status).toBe(200);
+    expect(edited.body.reconcile).toEqual({ added: 1, updated: 0, removed: 0, lost: 0 });
+    expect(await listCount(slateId)).toBe(1);
+    expect(await todayJobs(slateId)).toHaveLength(1);
+  });
+});
+
+// ─── The two judgement calls, pinned ────────────────────────────────
+
+describe("reconcile: what counts as touched (§8, and the comment decision)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("a comment or a photo is enough to keep a job from being rewritten or deleted", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const bob = await addHouseholdMember(householdId, "child", "Bob");
+    const { slateId, taskIds } = await slateWithTasks(harness, {
+      taskNames: ["Trash", "Dishes", "Bins"],
+    });
+    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: alice });
+    await saveTasks(harness, slateId, taskIds);
+
+    const jobs = await todayJobs(slateId);
+    const trash = jobs.find((job) => job.name === "Trash");
+    const dishes = jobs.find((job) => job.name === "Dishes");
+    expect(trash.assigned_to).toBe(alice);
+
+    // A helper says something about the chore — no status change, no points.
+    const comment = await harness.invokeHandler(
+      "/api/jobs/[jobId]",
+      "POST",
+      { content: "the bin is stuck, I will finish after lunch" },
+      { jobId: trash.id },
+    );
+    expect(comment.status).toBe(200);
+
+    // Proof of work on another chore.
+    const photo = await harness.invokeHandler("/api/photos", "POST", {
+      objectType: "job",
+      objectId: dishes.id,
+      url: "https://example.test/proof.jpg",
+    });
+    expect(photo.status).toBe(200);
+
+    // Reassign the turn: the two rows a person has touched stay put, and only the
+    // untouched one (Bins) follows the new owner.
+    const moved = await harness.invokeHandler("/api/rotations", "PUT", {
+      id: (await harness.invokeHandler("/api/rotations?householdId=x", "GET")).body.slates.find(
+        (slate: any) => slate.id === slateId,
+      ).assignments[0].id,
+      slateId,
+      userId: bob,
+    });
+    expect(moved.status).toBe(200);
+    expect(moved.body.reconcile).toEqual({ added: 0, updated: 1, removed: 0, lost: 0 });
+    expect((await jobRow(trash.id)).assigned_to).toBe(alice);
+    expect((await jobRow(dishes.id)).assigned_to).toBe(alice);
+    const bins = jobs.find((job) => job.name === "Bins");
+    expect((await jobRow(bins.id)).assigned_to).toBe(bob);
+
+    // And taking the tasks off the slate retires the work rather than deleting
+    // the words and the photo with it.
+    const saved = await saveTasks(harness, slateId, [taskIds[2]]);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 2 });
+    expect((await jobRow(trash.id)).status).toBe("lost");
+    expect((await jobRow(dishes.id)).status).toBe("lost");
+    const kept = await getDb()!
+      .prepare(`SELECT count(*)::int AS n FROM comments WHERE job_id = ?`)
+      .get(trash.id) as any;
+    expect(kept.n).toBe(1);
+  });
+
+  it("leaves a chore nobody scheduled alone when the slate stops wanting it today", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, {
+      taskNames: ["Trash", "Dishes"],
+    });
+    await saveTasks(harness, slateId, taskIds);
+    const before = await todayJobs(slateId);
+    expect(before).toHaveLength(2);
+
+    // A task schedule that never matches: the task is still on the slate, so the
+    // job that already exists today is not a removal — an edit is not a reason to
+    // throw away work that has been handed out.
+    await getDb()!
+      .prepare(`UPDATE tasks SET schedule = ? WHERE id = ?`)
+      .run(JSON.stringify({ type: "daysOfWeek", daysOfWeek: [] }), taskIds[0]);
+
+    const saved = await saveTasks(harness, slateId, taskIds);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+    expect((await todayJobs(slateId)).map((job) => job.id)).toEqual(before.map((job) => job.id));
+  });
+
+  it("never moves an ad-hoc job that has no slate task behind it", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Trash"] });
+    await saveTasks(harness, slateId, taskIds);
+
+    const [generated] = await todayJobs(slateId);
+    const adHocId = `job-adhoc-${crypto.randomUUID()}`;
+    await getDb()!
+      .prepare(
+        `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points, status, due_date, created_at, updated_at)
+         VALUES (?, ?, NULL, NULL, 'Extra: water the plants', 0, 'todo', ?, ?, ?)`,
+      )
+      .run(adHocId, generated.list_id, generated.due_date, new Date().toISOString(), new Date().toISOString());
+
+    // Removing the slate's only task must not sweep the list clean.
+    const saved = await saveTasks(harness, slateId, []);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 1, lost: 0 });
+
+    expect(await jobRow(generated.id)).toBeUndefined();
+    expect((await jobRow(adHocId)).name).toBe("Extra: water the plants");
+  });
+
+  it("a chore a helper claimed from the pool keeps its owner through a later edit", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const claimer = await addHouseholdMember(householdId, "child", "Claimer");
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Dishes"] });
+    await getDb()!.prepare(`UPDATE slates SET assignment_mode = 'pool' WHERE id = ?`).run(slateId);
+    await saveTasks(harness, slateId, taskIds);
+
+    const [job] = await todayJobs(slateId);
+    const childHarness = new TestHarness();
+    const childRow = (await getDb()!
+      .prepare(`SELECT email FROM users WHERE id = ?`)
+      .get(claimer)) as any;
+    await childHarness.invokeHandler("/api/auth/signin", "POST", {
+      email: childRow.email,
+      password: "test",
+    });
+    const claimed = await childHarness.invokeHandler(
+      "/api/jobs/[jobId]",
+      "PUT",
+      { claim: true },
+      { jobId: job.id },
+    );
+    expect(claimed.status).toBe(200);
+    expect(claimed.body.job.assignedTo).toBe(claimer);
+
+    // Any later edit of the slate re-plans the same task for the open pool. The
+    // plan wants `assigned_to = null`; the row says otherwise and a person put it
+    // there, so reconcile leaves it (the update is guarded on `UNTOUCHED`).
+    const edited = await harness.invokeHandler(
+      "/api/slates/[slateId]",
+      "PUT",
+      { name: "Kitchen (renamed)", frequency: "daily", interval: 1 },
+      { slateId },
+    );
+    expect(edited.status).toBe(200);
+    expect(edited.body.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+    expect((await jobRow(job.id)).assigned_to).toBe(claimer);
+  });
+});

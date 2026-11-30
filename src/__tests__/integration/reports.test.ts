@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold, createListFixture, addHouseholdMember } from "./fixtures";
+import { signInAndGetHousehold, createListFixture, addHouseholdMember, clearGeneratedLists } from "./fixtures";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -19,6 +19,9 @@ async function seedTask(harness: TestHarness, name: string, points = 5): Promise
     "/api/slates/[slateId]/tasks", "PUT", { explicitTaskIds: [task.body.id] }, { slateId: slate.body.id },
   );
   expect(setTasks.status).toBe(200);
+  // P6: that PUT reconciles today's list, and these reports count exactly the
+  // jobs each case seeds. Only the `slate_tasks` row is wanted here.
+  await clearGeneratedLists(slate.body.id);
   const row = await getDb()!.prepare(`SELECT id FROM slate_tasks WHERE slate_id = ?`).get(slate.body.id) as any;
   return { taskId: task.body.id, slateTaskId: row.id };
 }

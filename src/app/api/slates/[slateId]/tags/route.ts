@@ -6,6 +6,7 @@ import { verifyAuth, canAuthor } from "@/lib/auth";
 import { getHouseholdTimezone } from "@/lib/db/service";
 import { todayIn } from "@/lib/schedule";
 import { detectSlateTaskConflicts, type SlateTaskConflict } from "@/lib/slateConflicts";
+import { reconcileOrNone } from "@/lib/reconcile";
 
 /**
  * Same-day duplicates warn, never block (D24). Tag auto-include is exactly the
@@ -92,6 +93,8 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
     ).all(slateId) as any[];
     return NextResponse.json({
       tags: tags || [],
+      // Tag auto-include changes the task set, so it changes today's jobs (D7).
+      reconcile: await reconcileOrNone(auth.householdId, slateId),
       ...(await conflictsOrNone(auth.householdId, slateId)),
     });
   } catch (err) {

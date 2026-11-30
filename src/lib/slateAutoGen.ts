@@ -41,7 +41,7 @@ export interface SlateDayResult {
 }
 
 /** One job the generator intends to exist. */
-interface PlannedJob {
+export interface PlannedJob {
   slateTaskId: string;
   taskId: string;
   name: string;
@@ -77,8 +77,14 @@ export class GenerationError extends Error {
 
 // ─── Planning ───────────────────────────────────────────────────────
 
-/** Normalize snake_case rows from Postgres into the shape ./rotation expects. */
-function normalizeRotations(rows: any[], slateId: string) {
+/**
+ * Normalize snake_case rows from Postgres into the shape ./rotation expects.
+ *
+ * Exported because reconcile plans a day with the same three functions
+ * generation does (`tasksForDay` → `planSlateJobs`), and a second normaliser is
+ * how the board and the planner end up disagreeing about the cast.
+ */
+export function normalizeRotations(rows: any[], slateId: string) {
   return (rows || []).map((r: any) => ({
     id: r.id,
     slateId: r.slate_id ?? r.slateId ?? slateId,

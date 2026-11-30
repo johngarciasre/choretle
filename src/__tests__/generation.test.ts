@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold, addHouseholdMember } from "./integration/fixtures";
+import { signInAndGetHousehold, addHouseholdMember, clearGeneratedLists } from "./integration/fixtures";
 import { autoGenerateJobs, generateForSlateDay } from "@/lib/slateAutoGen";
 import { completeJob } from "@/lib/jobCompletion";
 import { localDateOf, todayIn } from "@/lib/schedule";
@@ -34,7 +34,24 @@ async function slateWithTasks(
     { slateId: slate.body.id },
   );
   expect(put.status).toBe(200);
+
+  // P6: that PUT reconciles today's list, and every case here is about what the
+  // generator does with a slate that has not generated yet. Start from no list.
+  await clearGeneratedLists(slate.body.id);
+
   return { slateId: slate.body.id as string, taskIds };
+}
+
+/**
+ * Cast the slate the way the rotation board does — then forget the list that edit
+ * just reconciled (P6), so the case can watch generation create it.
+ */
+async function addCast(harness: TestHarness, slateId: string, userIds: string[]) {
+  for (const userId of userIds) {
+    const rotation = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    expect([200, 201]).toContain(rotation.status);
+  }
+  await clearGeneratedLists(slateId);
 }
 
 async function generate(harness: TestHarness) {
@@ -73,7 +90,7 @@ describe("generation converge (P1)", () => {
     const harness = new TestHarness();
     const { userId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWithTasks(harness, { taskNames: ["Trash", "Dishes"] });
-    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    await addCast(harness, slateId, [userId]);
 
     expect((await generate(harness)).count).toBe(2);
     expect((await generate(harness)).count).toBe(0);
@@ -90,7 +107,7 @@ describe("generation converge (P1)", () => {
     const harness = new TestHarness();
     const { userId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWithTasks(harness, { taskNames: ["Trash"] });
-    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    await addCast(harness, slateId, [userId]);
 
     const first = await generate(harness);
     expect(first.count).toBe(1);
@@ -116,6 +133,7 @@ describe("generation converge (P1)", () => {
       const rotation = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: id });
       expect(rotation.status).toBe(201);
     }
+    await clearGeneratedLists(slateId);
     await getDb()!.prepare(`UPDATE slates SET assignment_mode = 'all' WHERE id = ?`).run(slateId);
 
     const generated = await generate(harness);
@@ -298,7 +316,7 @@ describe("completeJob is the only place a job pays out (P1)", () => {
     const { householdId, userId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWithTasks(harness, { taskNames: ["Wash car"] });
     await getDb()!.prepare(`UPDATE tasks SET points = 5`).run();
-    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    await addCast(harness, slateId, [userId]);
 
     const generated = await generate(harness);
     const jobId = generated.jobs[0].id;
@@ -325,7 +343,7 @@ describe("completeJob is the only place a job pays out (P1)", () => {
     const harness = new TestHarness();
     const { userId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWithTasks(harness, { taskNames: ["Wash car"] });
-    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    await addCast(harness, slateId, [userId]);
     const jobId = (await generate(harness)).jobs[0].id;
 
     await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
@@ -344,7 +362,7 @@ describe("completeJob is the only place a job pays out (P1)", () => {
     const { householdId, userId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWithTasks(harness, { taskNames: ["Wash car"] });
     await getDb()!.prepare(`UPDATE tasks SET points = 4`).run();
-    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    await addCast(harness, slateId, [userId]);
     const jobId = (await generate(harness)).jobs[0].id;
 
     const done = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
@@ -364,7 +382,7 @@ describe("completeJob is the only place a job pays out (P1)", () => {
     const helperId = await addHouseholdMember(householdId, "child", "Helper");
     const { slateId } = await slateWithTasks(harness, { taskNames: ["Wash car"] });
     await getDb()!.prepare(`UPDATE tasks SET points = 3`).run();
-    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    await addCast(harness, slateId, [userId]);
     const jobId = (await generate(harness)).jobs[0].id;
 
     const done = await harness.invokeHandler(

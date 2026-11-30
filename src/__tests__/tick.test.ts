@@ -12,7 +12,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold } from "./integration/fixtures";
+import { signInAndGetHousehold, clearGeneratedLists } from "./integration/fixtures";
 import { catchUpWindowDays, lastFinishedRun, MAX_ATTEMPTS, runHouseholdDay, runTick } from "@/lib/tick";
 import { addDaysToLocalDate, startOfLocalDay, todayIn } from "@/lib/schedule";
 
@@ -50,6 +50,11 @@ async function slateWith(
     { explicitTaskIds: taskIds },
     { slateId: slate.body.id },
   );
+
+  // P6: the tasks PUT reconciles today's list, and the tick is the thing this
+  // file is testing — it must be the first writer, exactly as before.
+  await clearGeneratedLists(slate.body.id);
+
   return { slateId: slate.body.id as string, taskIds };
 }
 

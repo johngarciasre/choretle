@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold } from "./integration/fixtures";
+import { signInAndGetHousehold, clearGeneratedLists } from "./integration/fixtures";
 import { generateForSlateDay } from "@/lib/slateAutoGen";
 import { markLostJobs } from "@/lib/retirement";
 
@@ -46,6 +46,11 @@ async function slateWith(
     { slateId: slate.body.id },
   );
   expect(put.status).toBe(200);
+
+  // P6: the tasks PUT reconciles today's list. Retirement is about the days this
+  // file names explicitly, so the slate starts with no list at all.
+  await clearGeneratedLists(slate.body.id);
+
   return { slateId: slate.body.id as string, taskIds };
 }
 
@@ -54,6 +59,9 @@ async function addCast(harness: TestHarness, slateId: string, userIds: string[])
     const res = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
     expect([200, 201]).toContain(res.status);
   }
+  // P6: casting the slate reconciles today's list. These cases name their own
+  // days, so forget the list the edit created and let the test create its own.
+  await clearGeneratedLists(slateId);
 }
 
 async function jobByName(listId: string, name: string): Promise<any> {

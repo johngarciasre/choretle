@@ -6,6 +6,7 @@ import { error } from "@/lib/logger.server";
 import { getHouseholdTimezone } from "@/lib/db/service";
 import { todayIn } from "@/lib/schedule";
 import { detectSlateTaskConflicts, type SlateTaskConflict } from "@/lib/slateConflicts";
+import { reconcileOrNone } from "@/lib/reconcile";
 
 /**
  * Same-day duplicates warn, never block (D24). Detection is additive: a broken
@@ -113,6 +114,9 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
 
     return NextResponse.json({
       success: true,
+      // D7: the task set is what the list is made of, so this is the edit that
+      // most needs to reach today rather than tomorrow.
+      reconcile: await reconcileOrNone(auth.householdId, slateId),
       ...(await conflictsOrNone(auth.householdId, slateId)),
     });
   } catch (err) {

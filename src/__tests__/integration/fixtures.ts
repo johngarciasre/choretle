@@ -35,6 +35,28 @@ export async function createListFixture(householdId: string, startDate = new Dat
 }
 
 /**
+ * Delete every list (and its jobs) a slate owns, leaving the slate as if it had
+ * never generated.
+ *
+ * P6 makes a slate edit reconcile **today's** list synchronously (§8, D7), so
+ * attaching tasks to a slate that is due today now creates today's work in the
+ * same request. Cases that exercise the generator, the tick or retirement build
+ * their own days and must not inherit that list; this puts the slate back to its
+ * pre-edit state. `src/__tests__/reconcile.test.ts` is where the new behaviour
+ * itself is asserted.
+ */
+export async function clearGeneratedLists(slateId: string): Promise<void> {
+  const db = getDb();
+  await db
+    .prepare(`DELETE FROM jobs WHERE list_id IN (SELECT id FROM lists WHERE slate_id = ?)`)
+    .run(slateId);
+  await db
+    .prepare(`DELETE FROM list_tasks WHERE list_id IN (SELECT id FROM lists WHERE slate_id = ?)`)
+    .run(slateId);
+  await db.prepare(`DELETE FROM lists WHERE slate_id = ?`).run(slateId);
+}
+
+/**
  * Add a member to an existing household (bypassing signup, which creates a new
  * household). Creates the person and their membership row.
  */
