@@ -10,7 +10,10 @@
     "test": "vitest",
     "test:run": "vitest run",
     "db:migrate": "node scripts/migrate.mjs",
-    "seed": "node scripts/seed.mjs"
+    "seed": "node scripts/seed.mjs",
+    "test:tz:utc": "TZ=UTC vitest run",
+    "test:tz:tokyo": "TZ=Asia/Tokyo vitest run",
+    "test:tz:east": "TZ=Australia/Sydney vitest run"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.2.17",

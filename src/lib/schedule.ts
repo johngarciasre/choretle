@@ -261,8 +261,13 @@ export function expandSchedule(
   if (!schedule) return [];
 
   const results: ScheduleDate[] = [];
-  const start = new Date(startDate);
-  const end = new Date(endDate);
+  // Bounds are normalised to their own local day. This function expands to
+  // *days*, and its candidates are local midnights, so comparing them against
+  // arbitrary instants silently drops the first occurrence whenever the start
+  // instant is later than local midnight — invisible west of UTC, one date short
+  // east of it.
+  const start = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+  const end = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
 
   switch (schedule.type) {
     case "weekly": {

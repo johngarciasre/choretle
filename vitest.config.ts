@@ -11,6 +11,18 @@ export default defineConfig({
     globals: true,
     sequence: { concurrent: false },
     include: ["**/*.test.ts"],
+    // Timezone pinning. The suite used to inherit whatever zone the machine
+    // happened to be in, which is how a bug where the day's **UTC midnight**
+    // was fed to a process-local `getDay()` survived a green run: on a UTC host
+    // it is invisible, and west of UTC it filters a Tuesday chore against
+    // Monday. Pin a zone that is *west* of UTC so that class fails here, and
+    // override with TZ=... (see the test:tz:* scripts) to check the rest.
+    // `TZ_PIN` records which of those happened, so the suite can insist the
+    // *default* pin is western without forbidding a deliberate UTC run.
+    env: {
+      TZ: process.env.TZ || "America/Los_Angeles",
+      TZ_PIN: process.env.TZ ? "override" : "default",
+    },
     exclude: [
       "**/node_modules/**",
       "**/.next/**",
