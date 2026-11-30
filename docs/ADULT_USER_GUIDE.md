@@ -67,7 +67,10 @@ Slates are the heart of Choretle's automation. A slate defines **when** and **wh
    - **Weekly** — runs every week on selected days
    - **Monthly (Day)** — runs on a specific day of each month (e.e., 1st = every month)
    - **Monthly (Week Pattern)** — runs on a specific week-day combo (e.e., 2nd Tuesday)
-4. Set the **Interval**: how many days between list generations (e.e., 7 for weekly).
+4. Set the **Interval**: how many of the schedule's own periods to skip between
+   occurrences — 1 means every week (or every month, for a monthly schedule), 2
+   means every other one. This is the *slate's* cadence; how long one person keeps
+   a rotating chore is set per rotation on the rotations board.
 5. Click **Create Slate**.
 
 ### Configuring a Slate's Tasks
