@@ -1,0 +1,74 @@
+/**
+ * Startup wiring for the scheduler (P5, §9, D1).
+ *
+ * `register()` runs once per server process. It ticks once at startup — which
+ * covers restarts and deploys — and then every fifteen minutes.
+ *
+ * All four guards are load-bearing:
+ *   - `NEXT_RUNTIME === 'nodejs'`: the same file is compiled for the edge
+ *     runtime, which has no database driver and no timers worth having.
+ *   - `SCHEDULER_ENABLED === '1'`: off by default everywhere, because a dev
+ *     laptop pointed at a shared database must not generate chores.
+ *   - a `globalThis` singleton: Turbopack HMR re-runs `register()` on every
+ *     reload, and each run would add another interval.
+ *   - no-op under vitest and `next build`: a build must not open a database.
+ *
+ * Every call is wrapped: Node exits on an unhandled rejection, so a throwing
+ * tick would look like the app crashing rather than the scheduler being ill.
+ */
+
+const TICK_INTERVAL_MS = 15 * 60 * 1000;
+const STARTED = Symbol.for("choretle.scheduler.started");
+
+type SchedulerGlobal = typeof globalThis & { [STARTED]?: boolean };
+
+/** Whether the scheduler may run at all. Runtime check happens in `register()`. */
+function enabled(): boolean {
+  if (process.env.SCHEDULER_ENABLED !== "1") return false;
+  if (process.env.VITEST || process.env.NODE_ENV === "test") return false;
+  // `next build` sets NEXT_PHASE; a build has no business touching a database.
+  if (process.env.NEXT_PHASE === "phase-production-build") return false;
+  return true;
+}
+
+/** One tick, never throwing. */
+async function tickOnce(reason: "startup" | "interval"): Promise<void> {
+  try {
+    // Dynamic so a runtime that skipped the guard never even imports the
+    // database layer.
+    const { runTick } = await import("./lib/tick");
+    const result = await runTick(new Date());
+    if (result.unitsPlanned > 0 || result.unitsFailed > 0) {
+      console.info(
+        `[scheduler] ${reason} tick: ${result.unitsDone}/${result.unitsPlanned} units, ` +
+          `${result.jobsCreated} created, ${result.jobsLost} lost, ${result.unitsFailed} failed`,
+      );
+    }
+  } catch (err) {
+    console.error(`[scheduler] ${reason} tick failed:`, err instanceof Error ? err.message : err);
+  }
+}
+
+export async function register(): Promise<void> {
+  // The runtime guard comes first and is deliberately inline. Turbopack still
+  // *bundles* the dynamic import below into the edge instrumentation graph (it
+  // warns about node built-ins in `@/db` at build time), but this returns before
+  // it is ever evaluated, which is all the runtime needs.
+  if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  if (!enabled()) return;
+
+  const scope = globalThis as SchedulerGlobal;
+  if (scope[STARTED]) return;
+  scope[STARTED] = true;
+
+  await tickOnce("startup");
+
+  const timer = setInterval(() => {
+    // Not awaited by design: the interval callback must not hand Node a promise
+    // to reject. `tickOnce` swallows its own errors.
+    void tickOnce("interval");
+  }, TICK_INTERVAL_MS);
+
+  // A timer alone should not keep the process alive during shutdown.
+  if (typeof timer.unref === "function") timer.unref();
+}

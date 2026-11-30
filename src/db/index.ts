@@ -401,6 +401,11 @@ export async function withTx<T>(fn: (db: Db) => Promise<T>): Promise<T> {
 }
 
 const RESET_TABLES = [
+  // The scheduler's own tables. Not tenant data, but they decide whether a day
+  // is already planned, so a test that truncated everything else and left them
+  // behind would find its first tick a no-op.
+  "run_units",
+  "scheduler_runs",
   "sessions",
   "device_enrollments",
   "household_links",

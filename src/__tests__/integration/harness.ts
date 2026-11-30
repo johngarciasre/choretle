@@ -132,7 +132,8 @@ export class TestHarness {
     handlerPath: string,
     method: "GET" | "POST" | "PUT" | "DELETE" = "GET",
     body?: any,
-    params?: Record<string, string>
+    params?: Record<string, string>,
+    extraHeaders?: Record<string, string>
   ): Promise<MockResponse> {
     const url = new URL(`${this.baseUrl}${handlerPath}`);
     
@@ -154,6 +155,12 @@ export class TestHarness {
     
     if (body && method !== "GET") {
       headers.set("content-type", "application/json");
+    }
+
+    // Extra headers (a scheduler token, an explicit household) for routes that
+    // authenticate on something other than the cookie jar.
+    for (const [name, value] of Object.entries(extraHeaders || {})) {
+      headers.set(name, value);
     }
 
     // Create NextRequest

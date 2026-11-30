@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { verifyAuth } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
 import { currentStreakFromDays } from "@/lib/streak";
+import { lastFinishedRun } from "@/lib/tick";
 
 async function GET(request: NextRequest) {
   try {
@@ -46,6 +47,10 @@ async function GET(request: NextRequest) {
     // Task and slate counts
     const taskCount = await rawDb.prepare(`SELECT COUNT(*) as cnt FROM tasks WHERE household_id = ?`).get(householdId) as any;
     const slateCount = await rawDb.prepare(`SELECT COUNT(*) as cnt FROM slates WHERE household_id = ?`).get(householdId) as any;
+
+    // "Last successful tick", so a dead timer is visible rather than silent
+    // (§12). Cheap: one indexed row. Absent until the scheduler has run once.
+    const lastRun = await lastFinishedRun().catch(() => null);
 
     // Recent completed jobs (last 7 days)
     const recentDone = await rawDb.prepare(`
@@ -138,6 +143,7 @@ async function GET(request: NextRequest) {
           taskCount: taskCount?.cnt || 0,
           slateCount: slateCount?.cnt || 0,
           recentDone,
+          lastRun,
         },
         kid: {
           outstandingJobs,
@@ -157,6 +163,7 @@ async function GET(request: NextRequest) {
         taskCount: taskCount?.cnt || 0,
         slateCount: slateCount?.cnt || 0,
         recentDone,
+        lastRun,
       },
       kid: null,
     });

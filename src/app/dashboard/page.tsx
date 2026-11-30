@@ -7,7 +7,7 @@ import { Badge, Button, EmptyState } from "@/components/ui";
 import { StatCard } from "@/components/ui/StatCard";
 import {
   ListChecks, Trophy, User, Plus, Loader2,
-  Clock, CheckCircle2, AlertCircle, Star, Flame, Target,
+  Clock, CheckCircle2, AlertCircle, Star, Flame, Target, RefreshCw,
 } from "lucide-react";
 import { error } from "@/lib/logger";
 import { STATUS_STYLES } from "@/lib/statusColor";
@@ -32,6 +32,14 @@ interface ParentData {
   taskCount: number;
   slateCount: number;
   recentDone: Array<{ name: string; completed_at: string; user_name?: string }>;
+  /** The scheduler's last finished run, or null before its first one (§12). */
+  lastRun: {
+    startedAt: string;
+    finishedAt: string | null;
+    error: string | null;
+    jobsCreated: number;
+    unitsDone: number;
+  } | null;
 }
 
 interface KidOutstandingJob {
@@ -244,7 +252,47 @@ function OneOffChoreForm() {
   );
 }
 
-function ParentDashboard({ data }: { data: ParentData }) {
+/**
+ * "Generate now": runs one household day on demand, through the same per-unit
+ * function the scheduler's timer calls — generation, one missed occurrence per
+ * slate, retirement. Never a second implementation of "make today's chores".
+ */
+function GenerateNow() {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function handleClick() {
+    if (busy) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/schedules/tick", { method: "POST", credentials: "include" });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Could not generate today's chores");
+
+      const created: number = json.jobsCreated ?? 0;
+      const parts = [`${created === 1 ? "1 chore" : `${created} chores`} created`];
+      if (json.jobsLost) parts.push(`${json.jobsLost} retired`);
+      if (json.jobsAutoDone) parts.push(`${json.jobsAutoDone} auto-approved`);
+      setMessage(parts.join(" · "));
+      setTimeout(() => window.location.reload(), 900);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not generate today's chores");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="contents">
+      <Button variant="success" icon={<RefreshCw size={16} />} onClick={handleClick} disabled={busy}>
+        {busy ? "Generating..." : "Generate now"}
+      </Button>
+      {message && <span className="self-center text-sm font-bold text-ink/60">{message}</span>}
+    </div>
+  );
+}
+
+function ParentDashboard({ data, canAuthor }: { data: ParentData; canAuthor: boolean }) {
   return (
     <div className="space-y-8">
       {/* Stats Row */}
@@ -263,7 +311,17 @@ function ParentDashboard({ data }: { data: ParentData }) {
           New Slate
         </Button>
         <OneOffChoreForm />
+        {canAuthor && <GenerateNow />}
       </div>
+
+      {canAuthor && (
+        <p className="text-xs text-ink/50 -mt-4">
+          {data.lastRun
+            ? `Scheduler last ran ${data.lastRun.finishedAt ? formatRelative(data.lastRun.finishedAt) : "a while ago"}` +
+              `${data.lastRun.error ? ` · last error: ${data.lastRun.error.slice(0, 120)}` : ""}`
+            : "The scheduler has not run yet — “Generate now” does the same work on demand."}
+        </p>
+      )}
 
       {/* Active Lists */}
       <section>
@@ -498,7 +556,8 @@ async function checkAuthInternal() {
     const res = await fetch("/api/auth/me", { credentials: "include" });
     if (res.ok) {
       const data = await res.json();
-      return data.user;
+      // Authority comes from the server's predicate, never from a role literal.
+      return { ...data.user, canAuthor: Boolean(data.canAuthor) };
     } else {
       window.location.href = "/";
       return null;
@@ -511,7 +570,7 @@ async function checkAuthInternal() {
 }
 
 export default function DashboardPage() {
-  const [user, setUser] = useState<{ id: string; email: string; role: string; name: string } | null>(null);
+  const [user, setUser] = useState<{ id: string; email: string; role: string; name: string; canAuthor?: boolean } | null>(null);
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -557,7 +616,7 @@ export default function DashboardPage() {
         </div>
 
         {role === "parent" && data?.parent ? (
-          <ParentDashboard data={data.parent} />
+          <ParentDashboard data={data.parent} canAuthor={Boolean(user.canAuthor)} />
         ) : role === "child" && data?.kid ? (
           <KidDashboard data={data.kid} />
         ) : (

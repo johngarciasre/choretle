@@ -308,6 +308,10 @@ function toGeneratedJob(job: any, dueDate: Date): GeneratedJob {
  * @param localDate the household's day, `YYYY-MM-DD`. Omitted means the
  *   household's current local day, which is the only day generation targets
  *   (D8) — the UTC instant is never the day.
+ * @param now the instant the caller believes it is. Only the D8 guard uses it,
+ *   and it is a parameter so the tick can be driven through a simulated week:
+ *   "is this day in the future" must be asked of the same clock that planned
+ *   the day.
  *
  * Returning unassigned jobs is the gap #2 fix: the old no-rotation branch
  * inserted jobs and then returned an empty array, so every count built on top
@@ -316,10 +320,11 @@ function toGeneratedJob(job: any, dueDate: Date): GeneratedJob {
 export async function autoGenerateJobs(
   householdId: string,
   localDate?: string,
+  now: Date = new Date(),
 ): Promise<GeneratedJob[]> {
   const { getSlatesByHousehold } = await import("@/lib/db/service");
 
-  const householdToday = todayIn(await getHouseholdTimezone(householdId));
+  const householdToday = todayIn(await getHouseholdTimezone(householdId), now);
   const day = localDate || householdToday;
 
   // D8: generation targets the household's current local day, plus past

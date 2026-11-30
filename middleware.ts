@@ -27,6 +27,9 @@ const PUBLIC_API_ROUTES = [
   "/api/auth/enroll/consume",
   // Kiosk payloads are read-only and available to a picker tablet.
   "/api/kiosk",
+  // Authenticates with a shared secret header, not a session: it exists for a
+  // CronJob and for forcing a tick by hand. The handler refuses without it.
+  "/api/internal",
 ];
 
 /**

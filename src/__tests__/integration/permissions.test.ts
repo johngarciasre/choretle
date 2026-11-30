@@ -26,6 +26,7 @@ const ADMIN_WRITES: Array<[Method, string, Record<string, string>?]> = [
   ["DELETE", "/api/rotations"],
   ["DELETE", "/api/rotations/[rotationId]", { rotationId: "missing-id" }],
   ["POST", "/api/schedules/generate"],
+  ["POST", "/api/schedules/tick"],
   ["POST", "/api/tags"],
   ["PUT", "/api/tags"],
   ["DELETE", "/api/tags"],
@@ -71,7 +72,9 @@ describe("Role permissions", () => {
         ? Object.fromEntries(Object.entries(params).map(([k, v]) => [k, v === "own-household" ? householdId : v]))
         : undefined;
       const res = await child.invokeHandler(path, method, method === "GET" ? undefined : {}, resolved);
-      if (res.status !== 403 || !/Parent access required/.test(res.body?.error || "")) {
+      // Newer routes say "Leader access required" (D26's vocabulary); older
+      // ones still say "Parent". Either way it must be a 403 with a refusal.
+      if (res.status !== 403 || !/(Parent|Leader) access required/.test(res.body?.error || "")) {
         wrong.push(`${method} ${path} -> ${res.status} ${JSON.stringify(res.body)}`);
       }
     }
