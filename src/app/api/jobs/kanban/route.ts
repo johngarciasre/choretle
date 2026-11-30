@@ -38,8 +38,10 @@ async function GET(request: NextRequest) {
     // decided on the household's clock (the browser cannot know that).
     const kanbanJobs = await rawDb.prepare(`
       SELECT j.id, j.name, j.description, j.points, j.status, j.due_date, j.verify_required,
+        j.assigned_to, u.name as assignee_name,
         s.name as slate_name
       FROM jobs j
+      LEFT JOIN users u ON j.assigned_to = u.id
       LEFT JOIN slate_tasks st ON j.slate_task_id = st.id
       LEFT JOIN slates s ON st.slate_id = s.id
       WHERE ${householdWide ? "j.assigned_to IS NOT NULL" : "j.assigned_to = ?"}
@@ -76,8 +78,10 @@ async function GET(request: NextRequest) {
       FROM memberships WHERE user_id = ? AND household_id = ?
     `).get(userId, userId, householdId) as any;
 
-    // Upcoming jobs for this kid (next 3, ordered by due_date then created_at)
-    const upcomingJobs = await rawDb.prepare(`
+    // "Next up" must agree with the split: the three oldest open jobs are, by
+    // definition, the ones the backlog just set aside — so past-due rows are
+    // filtered out here rather than advertised as next.
+    const upcomingRows = await rawDb.prepare(`
       SELECT j.id, j.name, j.description, j.points, j.status, j.due_date,
         s.name as slate_name
       FROM jobs j
@@ -87,8 +91,8 @@ async function GET(request: NextRequest) {
         AND j.list_id IN (SELECT id FROM lists WHERE household_id = ?)
         AND j.status IN ('todo', 'doing')
       ORDER BY j.due_date ASC, j.created_at ASC
-      LIMIT 3
     `).all(userId, householdId) as any[];
+    const upcomingJobs = splitBacklog(upcomingRows || [], localDate).jobs.slice(0, 3);
 
     // Chores nobody owns yet — the grab pool for this household. Visible in both
     // scopes: it belongs to nobody, so "own work only" cannot hide it (D13).

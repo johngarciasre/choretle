@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ChevronDown, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { statusStyle } from "@/lib/statusColor";
+import type { BacklogCounts } from "@/lib/backlog";
 
 /**
  * D6/§10: older open work, collapsed by default, expanded on tap.
@@ -28,14 +29,10 @@ export interface BacklogJob {
   taskName?: string | null;
 }
 
-export interface BacklogCounts {
-  todo: number;
-  doing: number;
-  under_review: number;
-  total: number;
-}
+export type { BacklogCounts };
 
-export interface BacklogBlock {
+/** The concrete block the API sends and the sections render. */
+export interface BacklogBlockShape {
   jobs: BacklogJob[];
   counts: BacklogCounts;
 }
@@ -66,7 +63,6 @@ function CountPill({ status, count }: { status: "todo" | "doing" | "under_review
       className="flex items-center gap-1 text-sm font-bold text-ink/70"
       // Colour carries the meaning; the label is for screen readers and tooltips.
       aria-label={`${count} ${style.label.toLowerCase()}`}
-      title={style.label}
     >
       <span className={cn("h-2.5 w-2.5 rounded-full", style.dot)} aria-hidden />
       {count}
@@ -110,7 +106,7 @@ export function BacklogSection({
   backlog,
   className,
 }: {
-  backlog?: BacklogBlock | null;
+  backlog?: BacklogBlockShape | null;
   className?: string;
 }) {
   const [expanded, setExpanded] = useState(false);

@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { PageShell, Badge, Card, EmptyState, PageLoader, Button } from "@/components/ui";
 import KanbanBoard from "@/components/KanbanBoard";
-import { BacklogSection, type BacklogBlock } from "@/components/BacklogSection";
+import { BacklogSection, type BacklogBlockShape } from "@/components/BacklogSection";
 import { Flame, Star, Trophy, CheckCircle2, Medal, Hand, PartyPopper } from "lucide-react";
 import { MEDAL_DEFINITIONS } from "@/types/scoring";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
@@ -35,7 +35,7 @@ interface GrabJob {
 interface KanbanData {
   jobs: KanbanJob[];
   /** Older open work, split server-side on the household's clock (§10). */
-  backlog?: BacklogBlock | null;
+  backlog?: BacklogBlockShape | null;
   available?: GrabJob[];
   recentCompletions: RecentCompletion[];
   stats: { points_total: number; weekly_done: number };
@@ -126,13 +126,22 @@ export default function MyJobsPage() {
   if (loading) return <PageShell><PageLoader label="Loading your chores..." /></PageShell>;
   if (!data) return <PageShell><EmptyState icon={<span className="text-2xl">📝</span>} title="Couldn't load chores" message="Try refreshing the page." /></PageShell>;
 
+  // Past-due work is split out of `data.jobs`, so every "is anything left?"
+  // question has to consider both halves or it answers about a subset.
+  const backlogJobs = data.backlog?.jobs ?? [];
   const completedCount = data.jobs.filter((j) => j.status === "done").length;
   const todoCount = data.jobs.filter((j) => j.status === "todo").length;
   const doingCount = data.jobs.filter((j) => j.status === "doing").length;
+  const backlogOpen = (data.backlog?.counts.todo ?? 0) + (data.backlog?.counts.doing ?? 0);
   const available = data.available ?? [];
   // D10: a non-leader gets no completion rate — only the 100% state is worth
   // saying out loud, and it is said as a celebration rather than a number.
-  const allTodayDone = data.jobs.length > 0 && data.jobs.every((j) => j.status === "done");
+  // `under_review` counts as handed in; a backlogged chore counts as not done.
+  const allTodayDone =
+    data.jobs.length + backlogJobs.length > 0 &&
+    [...data.jobs, ...backlogJobs].every(
+      (j) => j.status === "done" || j.status === "under_review",
+    );
 
   // Badge achievements
   const badges = [
@@ -221,9 +230,9 @@ export default function MyJobsPage() {
         <section>
           <h2 className="font-display text-xl font-bold text-ink mb-4 flex items-center gap-2">
             Your Tasks
-            {todoCount > 0 && (
+            {todoCount + backlogOpen > 0 && (
               <Badge status="neutral" className="text-xs px-2 py-0.5">
-                {todoCount} pending
+                {todoCount + backlogOpen} pending
               </Badge>
             )}
           </h2>
@@ -357,10 +366,10 @@ export default function MyJobsPage() {
                 <span className="font-display text-2xl font-bold text-teal">{data.stats.weekly_done}</span>
               </Card>
             )}
-            {todoCount > 0 && (
+            {todoCount + backlogOpen > 0 && (
               <Card accent="sunny" className="p-4 text-center">
                 <span className="text-sm text-ink/60 block mb-1">Remaining</span>
-                <span className="font-display text-2xl font-bold text-sunny">{todoCount}</span>
+                <span className="font-display text-2xl font-bold text-sunny">{todoCount + backlogOpen}</span>
               </Card>
             )}
           </section>

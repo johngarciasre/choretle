@@ -8,7 +8,7 @@ import { PageShell, StatCard, Loading, Badge, Button, Card, PageHeader } from "@
 import { Award, Trophy, TrendingUp, TrendingDown, Flame, Clock, Star, BarChart3, CheckCircle2, ChevronRight, Camera, ListChecks } from "lucide-react";
 import { getAvatarEmoji } from "@/lib/avatar";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
-import { BacklogSection, JobRows, type BacklogBlock, type BacklogJob } from "@/components/BacklogSection";
+import { BacklogSection, JobRows, type BacklogBlockShape, type BacklogJob } from "@/components/BacklogSection";
 import {
   buildProfileView,
   type ProfileCompletion as JobCompletion,
@@ -68,7 +68,7 @@ export default function UserProfilePage() {
   const [completions, setCompletions] = useState<JobCompletion[]>([]);
   // Open work, split by the server into today and older (§10).
   const [openJobs, setOpenJobs] = useState<BacklogJob[]>([]);
-  const [backlog, setBacklog] = useState<BacklogBlock | null>(null);
+  const [backlog, setBacklog] = useState<BacklogBlockShape | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [viewerId, setViewerId] = useState("");

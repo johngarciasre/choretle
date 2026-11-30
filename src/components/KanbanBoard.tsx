@@ -143,7 +143,12 @@ interface KanbanCardProps {
 }
 
 function KanbanCard({ job, columnKey, onDragStart, onMove }: KanbanCardProps) {
-  const isOverdue = job.due_date && new Date(job.due_date) < new Date() && columnKey !== "done";
+  // Deliberately no overdue check here. `due_date` is the day's UTC midnight, and
+  // the board's rows have already been split on the household's clock by the API,
+  // so anything still on the board is *not* past due. Comparing a day key to an
+  // instant client-side could only produce a false badge; past-due work lives in
+  // the backlog, where it is labelled as context.
+  const isOverdue = false;
   // Touch boards cannot drag, so every card also carries its next action.
   const nextAction =
     columnKey === "todo" ? { label: "Start", status: "doing" }

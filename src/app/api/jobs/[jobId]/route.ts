@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { type AuthResult, canApprove, canAuthor, isRestrictedSession, verifyAuth } from "@/lib/auth";
+import { seesHouseholdBoard } from "@/lib/boardScope";
+import { getHouseholdBoardSettings } from "@/lib/db/service";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
 
@@ -56,9 +58,17 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
     if (!jobList || jobList.household_id !== authResult.householdId)
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
 
-    // A PIN session only sees its own chores. The household board is a
-    // separate, family-wide read; the detail view is personal.
-    if (isRestrictedSession(authResult) && job.assigned_to && job.assigned_to !== authResult.userId) {
+    // A restricted session reads its own chores, and — when the household shares
+    // its board (D13) — any chore that board is showing. Without the wide half,
+    // every card on a shared board was a dead link: the list rendered it and this
+    // route 404'd.
+    const settings = await getHouseholdBoardSettings(authResult.householdId);
+    const mayRead =
+      !isRestrictedSession(authResult) ||
+      seesHouseholdBoard(authResult, settings.restrictedBoardScope) ||
+      !job.assigned_to ||
+      job.assigned_to === authResult.userId;
+    if (!mayRead) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }
 
@@ -122,7 +132,8 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     if (!jobList || jobList.household_id !== authResult.householdId)
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
 
-    // A PIN session only touches its own chores; the board is the family-wide read.
+    // Writes stay personal even on a shared board: reading someone else's chore
+    // is the point of D13's `'household'`, finishing it for them is not.
     if (isRestrictedSession(authResult) && job.assigned_to && job.assigned_to !== authResult.userId) {
       return NextResponse.json({ error: "Job not found" }, { status: 404 });
     }

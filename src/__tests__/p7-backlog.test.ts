@@ -363,3 +363,77 @@ describe("P7 restricted_board_scope (D13)", () => {
     expect(readBack.body.restrictedBoardScope).toBe("household");
   });
 });
+
+/**
+ * Review findings for P7. Both are cases where the phase's own rule was
+ * bypassed by a branch written on the wrong axis.
+ */
+describe("authority is the credential's axis, not the role string", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("a PIN session on a `parent` membership gets the restricted payload, with no rate", async () => {
+    // `tablet_adult` is how a shared tablet signs in, and the membership behind it
+    // can be a parent's. Gating the kid block on `role === "child"` handed that
+    // session the leader payload: the whole household, every member's name, and a
+    // completion percentage (D10, D13, D26).
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    await setHousehold(householdId, { timezone: "UTC" });
+    await setHousehold(householdId, { scope: "own" });
+    const listId = await createListFixture(householdId);
+    await createJob(harness, listId, "Mine", userId, todayIn("UTC"));
+
+    // A fresh harness: `verifyAuth` resolves an adult dev cookie before any PIN
+    // cookie, so the restricted session has to be the only identity on the request.
+    const restricted = new TestHarness();
+    await giveRestrictedSession(restricted, householdId, userId, "tablet_adult");
+
+    const res = await restricted.invokeHandler("/api/dashboard", "GET");
+    expect(res.status).toBe(200);
+    expect(res.body.kid).not.toBeNull();
+    expect(rateKeys(res.body)).toEqual([]);
+    // The leader payload must not reach them at all — not even alongside the kid
+    // block, which is where the household's lists and names were leaking from.
+    expect(res.body.parent).toBeNull();
+  });
+});
+
+describe("a shared board's cards are openable", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("lets a restricted session read another member's job when the household shares its board", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: leader } = await signInAndGetHousehold(harness);
+    await setHousehold(householdId, { timezone: "UTC" });
+    const kidId = await addHouseholdMember(householdId, "child", "Kid");
+    const listId = await createListFixture(householdId);
+
+    // Leader's chore, due today: it is on the shared board, so its card must open.
+    const leaderJob = await createJob(harness, listId, "Leader chore", leader, todayIn("UTC"));
+
+    await setHousehold(householdId, { scope: "household" });
+    const kid = new TestHarness();
+    await giveRestrictedSession(kid, householdId, kidId);
+
+    const board = await kid.invokeHandler("/api/jobs/kanban", "GET");
+    expect(board.body.jobs.map((j: any) => j.id)).toContain(leaderJob);
+    // A shared board has to say whose chore is whose.
+    expect(board.body.jobs.find((j: any) => j.id === leaderJob).assignee_name).toBeTruthy();
+
+    const detail = await kid.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId: leaderJob });
+    expect(detail.status).toBe(200);
+
+    // Reading is shared; finishing someone else's chore is not.
+    const close = await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId: leaderJob });
+    expect(close.status).toBe(404);
+
+    // And on `own` the same read is still refused.
+    await setHousehold(householdId, { scope: "own" });
+    const hidden = await kid.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId: leaderJob });
+    expect(hidden.status).toBe(404);
+  });
+});

@@ -1,7 +1,7 @@
 import { withTenant } from "@/lib/with-tenant";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
-import { verifyAuth } from "@/lib/auth";
+import { verifyAuth, canAuthor } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
 import { currentStreakFromDays } from "@/lib/streak";
 import { lastFinishedRun } from "@/lib/tick";
@@ -70,7 +70,13 @@ async function GET(request: NextRequest) {
 
     // ─── Kid data ─────────────────────────────────────────────────────────
 
-    if (role === "child" && userId) {
+    // Authority, not the role string (D26). A PIN session can belong to a
+    // membership whose role is `parent` — it is still restricted, and gating on
+    // `role === "child"` handed it the leader payload: household-wide lists,
+    // every member's name, and a completion percentage (D10, D13).
+    const isLeader = canAuthor(auth);
+
+    if (!isLeader && userId) {
       // D13: whose work this block shows. A restricted session sees its own
       // chores unless the household opted into a shared board; the setting is
       // asked through the same predicate the routes use, never a role string.
@@ -85,8 +91,10 @@ async function GET(request: NextRequest) {
       // than sliding into an old-work pile.
       const openJobs = await rawDb.prepare(`
         SELECT j.id, j.name, j.description, j.points, j.status, j.due_date,
+          j.assigned_to, u.name as assignee_name,
           s.name as slate_name
         FROM jobs j
+        LEFT JOIN users u ON j.assigned_to = u.id
         LEFT JOIN slate_tasks st ON j.slate_task_id = st.id
         LEFT JOIN slates s ON st.slate_id = s.id
         WHERE ${householdWide ? "j.assigned_to IS NOT NULL" : "j.assigned_to = ?"}
@@ -96,9 +104,11 @@ async function GET(request: NextRequest) {
       `).all(...(householdWide ? [householdId] : [userId, householdId])) as any[];
 
       const split = splitBacklog(openJobs || [], localDate);
-      const outstandingJobs = split.jobs.filter(
-        (job: any) => job.status === "todo" || job.status === "doing",
-      );
+      // `under_review` stays in the open list: a submitted chore is handed in, not
+      // gone, and `pendingVerification` below only ever returns verify-required
+      // tasks — so filtering it out here made it unreachable everywhere while it
+      // still inflated the backlog count.
+      const outstandingJobs = split.jobs;
 
       // Jobs requiring verification: verify_required lives on tasks, not slates.
       const pendingVerification = await rawDb.prepare(`
@@ -158,13 +168,11 @@ async function GET(request: NextRequest) {
       }));
 
       return NextResponse.json({
-        parent: {
-          activeLists,
-          taskCount: taskCount?.cnt || 0,
-          slateCount: slateCount?.cnt || 0,
-          recentDone,
-          lastRun,
-        },
+        // Nothing of the leader payload reaches a restricted session: not the
+        // household's active lists, not every member's completions, not the run
+        // record. Sending both blocks and letting the page choose is how D13
+        // would have been decided in the browser instead of the database.
+        parent: null,
         kid: {
           outstandingJobs,
           // D6: older open work is context, not today's task list. Same split as
@@ -180,7 +188,24 @@ async function GET(request: NextRequest) {
       });
     }
 
-    // Parent role — return parent data only
+    // §10 lists the leader dashboard as a backlog surface too: open work older
+    // than the household's local today, regardless of who owns it.
+    const leaderSettings = await getHouseholdBoardSettings(householdId);
+    const leaderLocalDate = todayIn(leaderSettings.timezone);
+    const leaderOpen = await rawDb.prepare(`
+      SELECT j.id, j.name, j.points, j.status, j.due_date, j.assigned_to, u.name as assignee_name,
+        s.name as slate_name
+      FROM jobs j
+      LEFT JOIN users u ON j.assigned_to = u.id
+      LEFT JOIN slate_tasks st ON j.slate_task_id = st.id
+      LEFT JOIN slates s ON st.slate_id = s.id
+      WHERE j.list_id IN (SELECT id FROM lists WHERE household_id = ?)
+        AND j.status IN ('todo', 'doing', 'under_review')
+      ORDER BY j.due_date ASC, j.created_at ASC
+    `).all(householdId) as any[];
+    const leaderSplit = splitBacklog(leaderOpen, leaderLocalDate);
+
+    // Leader surfaces: every number the household has (D10).
     return NextResponse.json({
       parent: {
         activeLists,
@@ -188,6 +213,7 @@ async function GET(request: NextRequest) {
         slateCount: slateCount?.cnt || 0,
         recentDone,
         lastRun,
+        backlog: leaderSplit.backlog,
       },
       kid: null,
     });

@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { error } from "@/lib/logger";
 import { STATUS_STYLES } from "@/lib/statusColor";
-import { BacklogSection, type BacklogBlock } from "@/components/BacklogSection";
+import { BacklogSection, type BacklogBlockShape } from "@/components/BacklogSection";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -41,6 +41,8 @@ interface ParentData {
     jobsCreated: number;
     unitsDone: number;
   } | null;
+  /** Open work older than the household's local today (§10). */
+  backlog?: BacklogBlockShape | null;
 }
 
 interface KidOutstandingJob {
@@ -70,7 +72,7 @@ interface KidStats {
 interface KidData {
   outstandingJobs: KidOutstandingJob[];
   /** Older open work, split server-side on the household's clock (§10). */
-  backlog?: BacklogBlock | null;
+  backlog?: BacklogBlockShape | null;
   pendingVerification: KidPendingVerification[];
   recentWins: Array<{ name: string; points: number; date: string }>;
   stats: KidStats | null;
@@ -326,6 +328,9 @@ function ParentDashboard({ data, canAuthor }: { data: ParentData; canAuthor: boo
         </p>
       )}
 
+      {/* §10: the leader dashboard is a backlog surface too. */}
+      <BacklogSection backlog={data.backlog} />
+
       {/* Active Lists */}
       <section>
         <h2 className="font-display text-xl font-bold text-ink mb-4">Active Task Lists</h2>
@@ -414,13 +419,18 @@ function KidDashboard({ data }: { data: KidData }) {
         <StatCard icon={<Star size={20} />} label="Total Points" value={data.stats?.points_total ?? 0} accent="grape" />
         <StatCard icon={<Flame size={20} />} label="Day Streak" value={data.streakCount} accent="coral" />
         <StatCard icon={<CheckCircle2 size={20} />} label="Done (7d)" value={data.stats?.weekly_done ?? 0} accent="teal" />
-        <StatCard icon={<Target size={20} />} label="Pending" value={data.outstandingJobs.length} accent="sunny" />
+        <StatCard
+          icon={<Target size={20} />}
+          label="Pending"
+          value={data.outstandingJobs.length + (data.backlog?.counts.todo ?? 0) + (data.backlog?.counts.doing ?? 0)}
+          accent="sunny"
+        />
       </div>
 
       {/* Outstanding Tasks */}
       <section>
         <h2 className="font-display text-xl font-bold text-ink mb-4">Your Tasks</h2>
-        {data.outstandingJobs.length === 0 ? (
+        {data.outstandingJobs.length === 0 && (data.backlog?.counts.total ?? 0) === 0 ? (
           <EmptyState
             icon={<CheckCircle2 size={32} className="text-teal/30" />}
             title="All caught up!"
@@ -439,7 +449,7 @@ function KidDashboard({ data }: { data: KidData }) {
                           <Badge status="doing" className="text-xs px-2 py-0.5">In Progress</Badge>
                         )}
                         {!isDoing && job.due_date && (
-                          <Badge status={new Date(job.due_date) < new Date() ? "error" : "neutral"} className="text-xs px-2 py-0.5">
+                          <Badge status="neutral" className="text-xs px-2 py-0.5">
                             <Clock size={10} /> Due {formatDate(job.due_date)}
                           </Badge>
                         )}
@@ -614,17 +624,19 @@ export default function DashboardPage() {
               {role === "parent" ? "Parent Dashboard" : `${user.name}'s Dashboard`}
             </h1>
             <p className="text-ink/60 text-sm mt-1">
-              {role === "parent"
-                ? "Manage tasks, slates, and monitor your household's progress."
-                : "Complete chores, earn points, and track your streaks!"}
+              {data?.kid
+                ? "Complete chores, earn points, and track your streaks!"
+                : "Manage tasks, slates, and monitor your household's progress."}
             </p>
           </div>
         </div>
 
-        {role === "parent" && data?.parent ? (
-          <ParentDashboard data={data.parent} canAuthor={Boolean(user.canAuthor)} />
-        ) : role === "child" && data?.kid ? (
+        {/* The server decides which payload a session may have (D13, D26); the page
+            renders what it was sent rather than re-deriving authority from a role. */}
+        {data?.kid ? (
           <KidDashboard data={data.kid} />
+        ) : data?.parent ? (
+          <ParentDashboard data={data.parent} canAuthor={Boolean(user.canAuthor)} />
         ) : (
           <EmptyState
             icon={<User size={32} className="text-ink/30" />}

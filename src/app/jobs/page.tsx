@@ -213,7 +213,13 @@ export default function JobsPage() {
                         {job.points} pts
                       </span>
                       {job.dueDate && (
-                        <span className="text-xs text-ink/50">{new Date(job.dueDate).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
+                        <span className="text-xs text-ink/50">
+                          {new Date(job.dueDate).toLocaleDateString("en-US", {
+                            month: "short",
+                            day: "numeric",
+                            timeZone: "UTC",
+                          })}
+                        </span>
                       )}
                     </div>
                   </div>
