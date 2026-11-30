@@ -16,7 +16,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ househo
     }
 
     const household = (await db
-      .prepare(`select id, name, slug, timezone, week_start_day, theme, teams_enabled from households where id = ?`)
+      .prepare(`select id, name, slug, timezone, week_start_day, theme, teams_enabled, restricted_board_scope from households where id = ?`)
       .get(householdId)) as any;
     if (!household) return NextResponse.json({ error: "Household not found" }, { status: 404 });
 
@@ -37,6 +37,9 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ househo
       weekStartDay: household.week_start_day ?? 0,
       theme: household.theme || "coral",
       teamsEnabled: household.teams_enabled ?? false,
+      // D13: 'own' (default) or 'household'. Written by a leader; read by the
+      // board routes through `seesHouseholdBoard()`, never off this payload.
+      restrictedBoardScope: household.restricted_board_scope === "household" ? "household" : "own",
       users: (users || []).map((u: any) => ({
         id: u.id,
         name: u.name,
@@ -63,7 +66,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ househo
     }
 
     const body = await request.json();
-    const { name, slug, timezone, weekStartDay, theme, teamsEnabled } = body;
+    const { name, slug, timezone, weekStartDay, theme, teamsEnabled, restrictedBoardScope } = body;
     const db = getDb();
 
     if (!canAuthor(auth)) return NextResponse.json({ error: "Parent access required" }, { status: 403 });
@@ -98,12 +101,24 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ househo
       updates.push("teams_enabled = ?");
       values.push(Boolean(teamsEnabled));
     }
+    if (restrictedBoardScope !== undefined) {
+      // D13. The column's check constraint is the real validation; this keeps a
+      // typo out of it so the leader gets a 400 instead of a 500 from Postgres.
+      if (restrictedBoardScope !== "own" && restrictedBoardScope !== "household") {
+        return NextResponse.json(
+          { error: "restrictedBoardScope must be 'own' or 'household'" },
+          { status: 400 },
+        );
+      }
+      updates.push("restricted_board_scope = ?");
+      values.push(restrictedBoardScope);
+    }
     values.push(householdId);
 
     await db.prepare(`update households set ${updates.join(", ")} where id = ?`).run(...values);
 
     const updated = (await db
-      .prepare(`select id, name, slug, timezone, week_start_day, theme, teams_enabled from households where id = ?`)
+      .prepare(`select id, name, slug, timezone, week_start_day, theme, teams_enabled, restricted_board_scope from households where id = ?`)
       .get(householdId)) as any;
     return NextResponse.json({
       id: updated.id,
@@ -113,6 +128,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ househo
       weekStartDay: updated.week_start_day ?? 0,
       theme: updated.theme || "coral",
       teamsEnabled: updated.teams_enabled ?? false,
+      restrictedBoardScope: updated.restricted_board_scope === "household" ? "household" : "own",
     });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Household PUT failed");

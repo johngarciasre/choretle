@@ -3,6 +3,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { verifyAuth } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
+import { todayIn } from "@/lib/schedule";
+import { splitBacklog } from "@/lib/backlog";
+import { seesHouseholdBoard } from "@/lib/boardScope";
+import { getHouseholdBoardSettings } from "@/lib/db/service";
 
 async function GET(request: NextRequest) {
   try {
@@ -18,32 +22,38 @@ async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Household ID required" }, { status: 400 });
     }
 
-    // Kanban is a kid-focused view — allow any authenticated user for now
-    // (role check enforced at UI level)
-
     const rawDb = getDb();
     if (!rawDb) {
-      return NextResponse.json([]);
+      return NextResponse.json({ jobs: [], backlog: { jobs: [], counts: { todo: 0, doing: 0, under_review: 0, total: 0 } } });
     }
 
-    // All jobs for this kid, except lost work: `lost` is closed, not work in
-    // progress, so it does not belong on a board whose columns are To do /
-    // Doing / Done. (Backlog is the P7 split; this only keeps expired rows out.)
+    // D13: a restricted session's board is its own work unless the household
+    // opted into a shared board. A leader's board is unchanged by the setting.
+    const settings = await getHouseholdBoardSettings(householdId);
+    const localDate = todayIn(settings.timezone);
+    const householdWide = seesHouseholdBoard(auth, settings.restrictedBoardScope);
+
+    // `lost` work is closed, not in progress, so it belongs on neither the board
+    // nor in the backlog. Backlog itself is the split below: past-due open work,
+    // decided on the household's clock (the browser cannot know that).
     const kanbanJobs = await rawDb.prepare(`
       SELECT j.id, j.name, j.description, j.points, j.status, j.due_date, j.verify_required,
         s.name as slate_name
       FROM jobs j
       LEFT JOIN slate_tasks st ON j.slate_task_id = st.id
       LEFT JOIN slates s ON st.slate_id = s.id
-      WHERE j.assigned_to = ?
+      WHERE ${householdWide ? "j.assigned_to IS NOT NULL" : "j.assigned_to = ?"}
         AND j.status <> 'lost'
         AND j.list_id IN (SELECT id FROM lists WHERE household_id = ?)
       ORDER BY
         CASE j.status WHEN 'todo' THEN 0 WHEN 'doing' THEN 1 WHEN 'under_review' THEN 2 WHEN 'done' THEN 3 ELSE 4 END,
         j.due_date ASC, j.created_at ASC
-    `).all(userId, householdId) as any[];
+    `).all(...(householdWide ? [householdId] : [userId, householdId])) as any[];
 
-    // Recent completions for awards display (last 30 days)
+    const { jobs: todayJobs, backlog } = splitBacklog(kanbanJobs || [], localDate);
+
+    // Recent completions for awards display (last 30 days). Personal on purpose:
+    // points and wins belong to the person earning them, whatever the board shows.
     const recentCompletions = await rawDb.prepare(`
       SELECT j.name, j.points, j.completed_at, u.name as assignee_name
       FROM jobs j
@@ -57,7 +67,8 @@ async function GET(request: NextRequest) {
       LIMIT 10
     `).all(householdId, userId) as any[];
 
-    // User stats for the header
+    // Counts for the header. D10: a non-leader gets points and how many chores are
+    // done, never a completion rate — there is deliberately no percentage here.
     const userStats = await rawDb.prepare(`
       SELECT points_total,
         (SELECT COUNT(*) FROM jobs WHERE assigned_to = ? AND status = 'done'
@@ -79,7 +90,8 @@ async function GET(request: NextRequest) {
       LIMIT 3
     `).all(userId, householdId) as any[];
 
-    // Chores nobody owns yet — the grab pool for this household.
+    // Chores nobody owns yet — the grab pool for this household. Visible in both
+    // scopes: it belongs to nobody, so "own work only" cannot hide it (D13).
     const availableJobs = await rawDb.prepare(`
       SELECT j.id, j.name, j.description, j.points, j.due_date,
         s.name as slate_name
@@ -93,7 +105,8 @@ async function GET(request: NextRequest) {
     `).all(householdId) as any[];
 
     return NextResponse.json({
-      jobs: kanbanJobs || [],
+      jobs: todayJobs,
+      backlog,
       available: availableJobs || [],
       recentCompletions: (recentCompletions || []).map((j: any) => ({
         name: j.name,

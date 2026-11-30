@@ -5,9 +5,10 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { PageShell, StatCard, Loading, Badge, Button, Card, PageHeader } from "@/components/ui";
-import { Award, Trophy, TrendingUp, TrendingDown, Flame, Clock, Star, BarChart3, CheckCircle2, ChevronRight, Camera } from "lucide-react";
+import { Award, Trophy, TrendingUp, TrendingDown, Flame, Clock, Star, BarChart3, CheckCircle2, ChevronRight, Camera, ListChecks } from "lucide-react";
 import { getAvatarEmoji } from "@/lib/avatar";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
+import { BacklogSection, JobRows, type BacklogBlock, type BacklogJob } from "@/components/BacklogSection";
 import {
   buildProfileView,
   type ProfileCompletion as JobCompletion,
@@ -65,6 +66,9 @@ export default function UserProfilePage() {
     longestStreak: 0,
   });
   const [completions, setCompletions] = useState<JobCompletion[]>([]);
+  // Open work, split by the server into today and older (§10).
+  const [openJobs, setOpenJobs] = useState<BacklogJob[]>([]);
+  const [backlog, setBacklog] = useState<BacklogBlock | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [viewerId, setViewerId] = useState("");
@@ -95,6 +99,8 @@ export default function UserProfilePage() {
         setUser(view.user);
         setStats(view.stats);
         setCompletions(view.completions);
+        setOpenJobs(Array.isArray(data.jobs) ? data.jobs : []);
+        setBacklog(data.backlog ?? null);
         setNowMs(now);
         setLoadError(false);
         setLoading(false);
@@ -289,6 +295,22 @@ export default function UserProfilePage() {
             accent="grape"
           />
         </div>
+
+        {/* Open work, split by the server into today and older (§10) */}
+        {(openJobs.length > 0 || (backlog?.counts.total ?? 0) > 0) && (
+          <section className="space-y-4">
+            <div className="flex items-center gap-2">
+              <ListChecks size={20} className="text-teal" />
+              <h3 className="font-display text-xl font-bold text-ink">Open Work</h3>
+            </div>
+            {openJobs.length > 0 && (
+              <Card accent="teal" className="p-3">
+                <JobRows jobs={openJobs} />
+              </Card>
+            )}
+            <BacklogSection backlog={backlog} />
+          </section>
+        )}
 
         {/* Weekly Trend */}
         {weekTrend !== 0 && (

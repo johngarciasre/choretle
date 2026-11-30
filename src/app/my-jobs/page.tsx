@@ -3,7 +3,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { PageShell, Badge, Card, EmptyState, PageLoader, Button } from "@/components/ui";
 import KanbanBoard from "@/components/KanbanBoard";
-import { Flame, Star, Trophy, CheckCircle2, Medal, Hand } from "lucide-react";
+import { BacklogSection, type BacklogBlock } from "@/components/BacklogSection";
+import { Flame, Star, Trophy, CheckCircle2, Medal, Hand, PartyPopper } from "lucide-react";
 import { MEDAL_DEFINITIONS } from "@/types/scoring";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
@@ -33,6 +34,8 @@ interface GrabJob {
 
 interface KanbanData {
   jobs: KanbanJob[];
+  /** Older open work, split server-side on the household's clock (§10). */
+  backlog?: BacklogBlock | null;
   available?: GrabJob[];
   recentCompletions: RecentCompletion[];
   stats: { points_total: number; weekly_done: number };
@@ -127,6 +130,9 @@ export default function MyJobsPage() {
   const todoCount = data.jobs.filter((j) => j.status === "todo").length;
   const doingCount = data.jobs.filter((j) => j.status === "doing").length;
   const available = data.available ?? [];
+  // D10: a non-leader gets no completion rate — only the 100% state is worth
+  // saying out loud, and it is said as a celebration rather than a number.
+  const allTodayDone = data.jobs.length > 0 && data.jobs.every((j) => j.status === "done");
 
   // Badge achievements
   const badges = [
@@ -147,6 +153,11 @@ export default function MyJobsPage() {
             <div>
               <h1 className="font-display text-3xl font-bold mb-1">My Chores</h1>
               <p className="text-white/80 text-sm">Drag tasks between columns to track your progress!</p>
+              {allTodayDone && (
+                <p className="mt-2 flex items-center gap-2 text-sm font-bold text-white">
+                  <PartyPopper size={16} /> Everything is done today. Nice work!
+                </p>
+              )}
             </div>
 
             {/* Quick stats */}
@@ -219,6 +230,9 @@ export default function MyJobsPage() {
 
           <KanbanBoard jobs={data.jobs} onStatusChange={handleStatusChange} />
         </section>
+
+        {/* Older open work: collapsed, colour counts only, expandable. */}
+        <BacklogSection backlog={data.backlog} />
 
         {/* Recent Awards */}
         {data.recentCompletions.length > 0 && (

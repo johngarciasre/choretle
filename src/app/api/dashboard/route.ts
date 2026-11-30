@@ -5,6 +5,10 @@ import { verifyAuth } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
 import { currentStreakFromDays } from "@/lib/streak";
 import { lastFinishedRun } from "@/lib/tick";
+import { todayIn } from "@/lib/schedule";
+import { splitBacklog } from "@/lib/backlog";
+import { seesHouseholdBoard } from "@/lib/boardScope";
+import { getHouseholdBoardSettings } from "@/lib/db/service";
 
 async function GET(request: NextRequest) {
   try {
@@ -67,18 +71,34 @@ async function GET(request: NextRequest) {
     // ─── Kid data ─────────────────────────────────────────────────────────
 
     if (role === "child" && userId) {
-      // Outstanding jobs (todo + doing) assigned to this kid
-      const outstandingJobs = await rawDb.prepare(`
+      // D13: whose work this block shows. A restricted session sees its own
+      // chores unless the household opted into a shared board; the setting is
+      // asked through the same predicate the routes use, never a role string.
+      const settings = await getHouseholdBoardSettings(householdId);
+      const localDate = todayIn(settings.timezone);
+      const householdWide = seesHouseholdBoard(auth, settings.restrictedBoardScope);
+
+      // Open jobs assigned to this kid: `todo`, `doing`, and (for counting only)
+      // `under_review`. Past-due rows are split out below on the household's
+      // clock — the browser cannot decide that. A submitted chore rides along
+      // only so the backlog header can count it; it stays on the board rather
+      // than sliding into an old-work pile.
+      const openJobs = await rawDb.prepare(`
         SELECT j.id, j.name, j.description, j.points, j.status, j.due_date,
           s.name as slate_name
         FROM jobs j
         LEFT JOIN slate_tasks st ON j.slate_task_id = st.id
         LEFT JOIN slates s ON st.slate_id = s.id
-        WHERE j.assigned_to = ?
-          AND j.status IN ('todo', 'doing')
+        WHERE ${householdWide ? "j.assigned_to IS NOT NULL" : "j.assigned_to = ?"}
+          AND j.status IN ('todo', 'doing', 'under_review')
           AND j.list_id IN (SELECT id FROM lists WHERE household_id = ?)
         ORDER BY j.due_date ASC, j.created_at ASC
-      `).all(userId, householdId) as any[];
+      `).all(...(householdWide ? [householdId] : [userId, householdId])) as any[];
+
+      const split = splitBacklog(openJobs || [], localDate);
+      const outstandingJobs = split.jobs.filter(
+        (job: any) => job.status === "todo" || job.status === "doing",
+      );
 
       // Jobs requiring verification: verify_required lives on tasks, not slates.
       const pendingVerification = await rawDb.prepare(`
@@ -147,8 +167,12 @@ async function GET(request: NextRequest) {
         },
         kid: {
           outstandingJobs,
+          // D6: older open work is context, not today's task list. Same split as
+          // the kanban, from the same rule, on the household's day.
+          backlog: split.backlog,
           pendingVerification,
           recentWins,
+          // D10: points and counts, never a completion rate.
           stats: userStats || null,
           streakCount: streak,
           currentStreak: streak,

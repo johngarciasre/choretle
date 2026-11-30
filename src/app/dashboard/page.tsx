@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { error } from "@/lib/logger";
 import { STATUS_STYLES } from "@/lib/statusColor";
+import { BacklogSection, type BacklogBlock } from "@/components/BacklogSection";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -68,6 +69,8 @@ interface KidStats {
 
 interface KidData {
   outstandingJobs: KidOutstandingJob[];
+  /** Older open work, split server-side on the household's clock (§10). */
+  backlog?: BacklogBlock | null;
   pendingVerification: KidPendingVerification[];
   recentWins: Array<{ name: string; points: number; date: string }>;
   stats: KidStats | null;
@@ -473,6 +476,9 @@ function KidDashboard({ data }: { data: KidData }) {
           </div>
         )}
       </section>
+
+      {/* Older open work: collapsed, colour counts only, expandable. */}
+      <BacklogSection backlog={data.backlog} />
 
       {/* Verification Queue */}
       {data.pendingVerification.length > 0 && (

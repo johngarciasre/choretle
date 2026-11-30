@@ -66,6 +66,24 @@ export async function getHouseholdTimezone(householdId: string): Promise<string>
   return household?.timezone || "UTC";
 }
 
+/**
+ * The two household settings a board read needs, in one read: which day it is
+ * (`timezone`, so the backlog split happens on the household's clock — a browser
+ * cannot do it, §10) and who may see whose work (`restricted_board_scope`, D13).
+ *
+ * One query on purpose: a board that read the zone and the scope separately
+ * could describe a day and a visibility rule that disagree.
+ */
+export async function getHouseholdBoardSettings(
+  householdId: string,
+): Promise<{ timezone: string; restrictedBoardScope: "own" | "household" }> {
+  const household = await getHouseholdById(householdId);
+  return {
+    timezone: household?.timezone || "UTC",
+    restrictedBoardScope: household?.restricted_board_scope === "household" ? "household" : "own",
+  };
+}
+
 export async function createHousehold(data: any) {
   const rawDb = await ensureDb();
   if (!rawDb) return null;
