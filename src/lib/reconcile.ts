@@ -47,9 +47,10 @@ import {
   resolveSlateTaskSet,
 } from "@/lib/db/service";
 import { generateForSlateDay, normalizeRotations, planSlateJobs, tasksForDay, type PlannedJob } from "@/lib/slateAutoGen";
+import { retireJob } from "@/lib/retirement";
 import { shouldGenerateList } from "@/lib/points";
 import { calendarDateOf, todayIn } from "@/lib/schedule";
-import { error as logError } from "@/lib/logger.server";
+import { error as logError, info as logInfo } from "@/lib/logger.server";
 
 // ─── Types ──────────────────────────────────────────────────────────
 
@@ -93,7 +94,8 @@ const RETIRABLE_STATUSES: readonly string[] = ["todo", "doing"];
 const UNTOUCHED = `jobs.status = 'todo'
       AND NOT EXISTS (SELECT 1 FROM job_history h WHERE h.job_id = jobs.id)
       AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.job_id = jobs.id)
-      AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.object_type = 'job' AND p.object_id = jobs.id)`;
+      AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.object_type = 'job' AND p.object_id = jobs.id)
+      AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = jobs.id)`;
 
 /** A job already in today's list, as reconcile needs to see it. */
 interface ExistingJob {
@@ -137,21 +139,28 @@ function matches(job: ExistingJob, target: PlannedJob): boolean {
  *
  * Call it after the edit has been committed, from the route that made it.
  *
- * **Not in the edit's transaction**, deliberately. The driver's `withTx` cannot
- * nest (a second one takes another pooled connection and would block on the
- * edit's own row locks; PGlite refuses the nested `begin` outright), and
- * `generateForSlateDay` already owns the transaction that creates the list —
- * §8 tells reconcile to reuse it. So the honest guarantee is weaker and must be
- * stated: the edit and the reconcile are two commits. What keeps that safe is
- * that reconcile is **idempotent and conditional by construction** — every
- * insert carries the converge key, every update and delete carries `UNTOUCHED`,
- * and nothing pays points. A reconcile that dies half way leaves work that is
- * still valid (a list with fewer jobs), and the next edit, the next reconcile or
- * a manual "generate now" converges it; a rolled-back reconcile can therefore
- * never leave a list that lies about the slate, which is the failure the plan was
- * worried about. The alternative — moving the edit inside one transaction with
- * reconcile — would roll a leader's valid save back for a reason unrelated to
- * what they edited, and would need the nested transaction the driver cannot give.
+ * **Not in the edit's transaction**, deliberately.
+ *
+ * The factual position: no route holds a transaction around an edit. Handlers run
+ * under `runWithTenant`, and every statement goes through `queryAsTenant`, which
+ * opens and commits its own transaction per statement — so there is nothing to
+ * nest into and no held row locks to block on. Making the *edit* transactional
+ * would be a far larger change than this phase, and `withTx` genuinely cannot
+ * nest (PGlite refuses the nested `begin`), while `generateForSlateDay` already
+ * owns the transaction that creates the list.
+ *
+ * So the honest guarantee is: the edit and the reconcile are two commits. What
+ * keeps that safe is that reconcile is **idempotent and conditional by
+ * construction** — every insert carries the converge key, every update and delete
+ * re-asserts `UNTOUCHED`, and nothing pays points. A reconcile that dies half way
+ * leaves a list that is still valid but *stale*, which the **next edit**
+ * converges. Note what does not: neither the tick nor "Generate now" tops up an
+ * existing list (D21), so an edit is the only thing that closes that gap — which
+ * is exactly why `reconcileOrNone` reports `null` rather than pretending the day
+ * is current. The one thing outside this transaction that does write is
+ * `resolveSlateTaskSet` (it materialises `slate_tasks` rows for tag-included
+ * tasks), so a failure after that leaves those rows behind; they are harmless and
+ * the next call finds them, but it is the stickier half of the partial state.
  *
  * @param now the instant the caller believes it is. Only decides which day "today"
  *   is (through the household's timezone), and it is a parameter so a test can
@@ -415,24 +424,10 @@ export async function reconcileSlateToday(
     }
 
     for (const jobId of losses) {
-      const marked = (await db
-        .prepare(
-          `UPDATE jobs SET status = 'lost', updated_at = ?
-            WHERE jobs.id = ? AND jobs.status IN ('todo','doing')
-            RETURNING jobs.id`,
-        )
-        .all(nowISO, jobId)) as any[];
-      if (marked.length === 0) continue;
-
-      // The token in `details` is what the digest groups on, exactly as
-      // retirement's reasons are ("superseded", "slate_inactive", "stale").
-      await db
-        .prepare(
-          `INSERT INTO job_history (id, job_id, action, details, user_id, created_at)
-           VALUES (?, ?, 'lost', ?, NULL, ?)`,
-        )
-        .run(`jh-${crypto.randomUUID()}`, jobId, REMOVED_FROM_SLATE, nowISO);
-      lost += 1;
+      // One implementation of "retire as lost", shared with retirement: the
+      // token in `details` is what the digest groups on, exactly as its reasons
+      // are ("superseded", "slate_inactive", "stale").
+      if (await retireJob(db, jobId, REMOVED_FROM_SLATE, nowISO)) lost += 1;
     }
 
     // §8 asks for the `list_task` to go with a removed job. It is one row per
@@ -472,9 +467,18 @@ export async function reconcileOrNone(
 ): Promise<ReconcileSummary | null> {
   if (!slateId) return null;
   try {
-    return await reconcileSlateToday(slateId, householdId);
+    const summary = await reconcileSlateToday(slateId, householdId);
+    // A deleted untouched job has no history row by definition, so this line is
+    // the only trace of "a chore vanished from the board this morning".
+    if (summary.added || summary.updated || summary.removed || summary.lost) {
+      logInfo({ slateId, householdId, ...summary }, "[reconcile] today's list changed");
+    }
+    return summary;
   } catch (err) {
-    logError({ err: String(err), slateId, householdId }, "[reconcile] today's list was not reconciled");
+    logError(
+      { err: String(err), stack: (err as Error).stack, slateId, householdId },
+      "[reconcile] today's list was not reconciled",
+    );
     return null;
   }
 }

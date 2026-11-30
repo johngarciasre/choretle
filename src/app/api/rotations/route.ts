@@ -147,15 +147,29 @@ async function POST(request: NextRequest) {
     }
 
     if (id) {
-      // Update existing rotation
+      // A rotation can be moved between slates (the board's drag-and-drop posts
+      // `{ id, slateId }`), which shrinks the *source* slate's cast as well as
+      // growing the destination's. Read the old slate before the update, or the
+      // person who was moved off keeps today's chore on the slate they left.
+      const previous = await rawDb
+        .prepare(`SELECT slate_id FROM rotations WHERE id = ? AND slate_id IN (SELECT id FROM slates WHERE household_id = ?)`)
+        .get(id, householdId) as any;
+      if (!previous) return NextResponse.json({ error: "Rotation not found" }, { status: 404 });
+
       const changed = await rawDb.prepare(
         `UPDATE rotations SET slate_id = ?, user_id = ?, "order" = ?, holds_for = ?, is_active = ?
          WHERE id = ? AND slate_id IN (SELECT id FROM slates WHERE household_id = ?)`
       ).run(slateId, userId, order || 0, holdsFor || 1, (isActive !== false) ? 1 : 0, id, householdId);
       if (changed.changes === 0) return NextResponse.json({ error: "Rotation not found" }, { status: 404 });
       const result = await rawDb.prepare(`SELECT * FROM rotations WHERE id = ?`).get(id) as any;
+
       // D7: who owns today's chores is exactly what a rotation edit changes.
-      return NextResponse.json({ ...result, reconcile: await reconcileOrNone(householdId, slateId) }, { status: 200 });
+      const reconcile = await reconcileOrNone(householdId, slateId);
+      const previousSlateId = previous.slate_id as string;
+      if (previousSlateId && previousSlateId !== slateId) {
+        await reconcileOrNone(householdId, previousSlateId);
+      }
+      return NextResponse.json({ ...result, reconcile }, { status: 200 });
     } else {
       // Create new rotation
       const rotId = `rot-${crypto.randomUUID()}`;

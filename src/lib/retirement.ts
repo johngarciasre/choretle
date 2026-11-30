@@ -74,6 +74,38 @@ interface RetirableJob {
  *   timezone, so a run at 23:59 and a run at 00:01 cannot disagree about which
  *   day a chore expired on.
  */
+/**
+ * Mark one job `lost` and record why. The single implementation of that write:
+ * retirement and reconcile-on-edit both need it, and two copies is how a reason
+ * or an action name drifts.
+ *
+ * `status IN ('todo','doing')` in the WHERE is what keeps `done` (and a `lost`
+ * decided by a concurrent caller) out of reach. Returns whether it happened.
+ */
+export async function retireJob(
+  db: any,
+  jobId: string,
+  reason: string,
+  now: string = new Date().toISOString(),
+): Promise<boolean> {
+  const updated = (await db
+    .prepare(
+      `UPDATE jobs SET status = 'lost', updated_at = ?
+        WHERE id = ? AND status IN ('todo','doing')
+        RETURNING id`,
+    )
+    .all(now, jobId)) as any[];
+  if (updated.length === 0) return false;
+
+  await db
+    .prepare(
+      `INSERT INTO job_history (id, job_id, action, details, user_id, created_at)
+       VALUES (?, ?, 'lost', ?, NULL, ?)`,
+    )
+    .run(`jh-${crypto.randomUUID()}`, jobId, reason, now);
+  return true;
+}
+
 export async function markLostJobs(
   householdId: string,
   localDate: string,
@@ -154,24 +186,7 @@ export async function markLostJobs(
       // payout path; only genuinely open work is lost here.
       if (job.status === "under_review") continue;
 
-      // `status IN ('todo','doing')` in the WHERE is what keeps `done` (and a
-      // `lost` decided by a concurrent run) out of reach of this update.
-      const updated = (await db
-        .prepare(
-          `UPDATE jobs SET status = 'lost', updated_at = ?
-            WHERE id = ? AND status IN ('todo','doing')
-            RETURNING id`,
-        )
-        .all(now, job.id)) as any[];
-      if (updated.length === 0) continue;
-
-      await db
-        .prepare(
-          `INSERT INTO job_history (id, job_id, action, details, user_id, created_at)
-           VALUES (?, ?, 'lost', ?, NULL, ?)`,
-        )
-        .run(`jh-${crypto.randomUUID()}`, job.id, job.reason, now);
-      lostCount += 1;
+      if (await retireJob(db, job.id, job.reason, now)) lostCount += 1;
     }
 
     // A dead slate has no replacement list, so nothing will close its lists on

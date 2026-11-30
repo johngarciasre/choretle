@@ -97,6 +97,7 @@ export default function SlatesPage() {
   // Same-day duplicate warning (D24): shown inline, never blocks the save.
   const [slateConflicts, setSlateConflicts] = useState<SlateTaskConflict[]>([]);
   const [conflictsCheckedOn, setConflictsCheckedOn] = useState<string | null>(null);
+  const [reconcileFailed, setReconcileFailed] = useState(false);
   // What the save did to today's list (P6, §8): also inline, also a confirmation.
   const [slateReconcile, setSlateReconcile] = useState<ReconcileSummary | null>(null);
 
@@ -181,6 +182,7 @@ export default function SlatesPage() {
       setBuildingSlateId(slateId);
       setSlateConflicts([]);
       setConflictsCheckedOn(null);
+      setReconcileFailed(false);
       setSlateReconcile(null);
       setBuildingSlateExplicitTaskIds(data.explicitTaskIds || []);
       setBuildingSlateAutoIncludeTagIds(data.autoIncludeTagIds || []);
@@ -217,13 +219,20 @@ export default function SlatesPage() {
       const conflicts: SlateTaskConflict[] = Array.isArray(saved?.conflicts) ? saved.conflicts : [];
       setSlateConflicts(conflicts);
       setConflictsCheckedOn(saved?.checkedOn ?? null);
+      // `null` means today's list could not be converged. Nothing else closes
+      // that gap — the tick and "Generate now" never top up an existing list —
+      // so the save must not read as "and the day is current".
+      const failed = saved?.reconcile == null;
+      setReconcileFailed(failed);
 
       // The save already reached today's list (§8). Say what it changed, and keep
       // the builder open long enough to read it — a warning is not a reason to
       // throw the leader's work away, and neither is a confirmation.
       const summary: ReconcileSummary | null = saved?.reconcile ?? null;
       setSlateReconcile(summary);
-      if (conflicts.length === 0 && !reconciledSomething(summary)) setBuildingSlateId(null);
+      // Stay open when there is something to read: a warning, a confirmation, or
+      // the failure line (a closed panel is how "saved" silently meant "stale").
+      if (conflicts.length === 0 && !failed && !reconciledSomething(summary)) setBuildingSlateId(null);
       fetchTasks();
     } catch (err) {
       error({ err: String(err) }, "Save slate failed");
@@ -254,6 +263,7 @@ export default function SlatesPage() {
           }
           conflicts={slateConflicts}
           conflictsCheckedOn={conflictsCheckedOn}
+          reconcileFailed={reconcileFailed}
           reconcile={slateReconcile}
           onSave={handleSaveSlate}
           onCancel={() => { setBuildingSlateId(null); setSlateConflicts([]); setSlateReconcile(null); }}
@@ -467,6 +477,7 @@ function SlateBuilderPage({
   conflicts,
   conflictsCheckedOn,
   reconcile,
+  reconcileFailed,
   onToggleTask,
   onToggleTag,
   onSave,
@@ -478,6 +489,7 @@ function SlateBuilderPage({
   autoIncludeTagIds: string[];
   conflicts: SlateTaskConflict[];
   conflictsCheckedOn: string | null;
+  reconcileFailed: boolean;
   reconcile: ReconcileSummary | null;
   onToggleTask: (taskId: string) => void;
   onToggleTag: (tagId: string) => void;
@@ -595,6 +607,13 @@ function SlateBuilderPage({
         {/* Same-day duplicates (D24): a warning, not a block. Both slates still
             create their own chore; this only spares the leader discovering it
             from a helper who was handed the same job twice. */}
+        {reconcileFailed && (
+          <section aria-live="polite" className="rounded-xl border-2 border-coral/40 bg-coral/10 p-3 text-xs text-ink/80">
+            Saved, but <span className="font-bold">today&rsquo;s list could not be updated</span>.
+            Save again to retry — the next edit is what catches the day up.
+          </section>
+        )}
+
         {conflicts.length > 0 && (
           <section
             aria-live="polite"

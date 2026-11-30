@@ -474,3 +474,132 @@ describe("reconcile: what counts as touched (§8, and the comment decision)", ()
     expect((await jobRow(job.id)).assigned_to).toBe(claimer);
   });
 });
+
+/**
+ * The converge-insert path (§8 step 2) — the thing reconcile exists for.
+ *
+ * Every earlier case reaches "added" through `generateForSlateDay` creating the
+ * list. This one adds work to a slate whose list already exists, which is the
+ * most common thing a leader does after the morning tick, and the only path
+ * where reconcile writes a job from a plan it built itself.
+ */
+describe("reconcile tops up an existing list (§8 step 2)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("inserts the job for a task added after the list exists", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Trash", "Dishes"] });
+
+    // First save creates today's list with the first task only.
+    const first = await saveTasks(harness, slateId, [taskIds[0]]);
+    expect(first.reconcile).toEqual({ added: 1, updated: 0, removed: 0, lost: 0 });
+    expect(await todayJobs(slateId)).toHaveLength(1);
+
+    // Add the second task: the list already exists, so this is the top-up.
+    const second = await saveTasks(harness, slateId, [taskIds[0], taskIds[1]]);
+    expect(second.reconcile).toEqual({ added: 1, updated: 0, removed: 0, lost: 0 });
+
+    expect(await listCount(slateId)).toBe(1); // still one list, not two
+    const jobs = await todayJobs(slateId);
+    expect(jobs.map((j) => j.name).sort()).toEqual(["Dishes", "Trash"]);
+    expect(jobs.every((j) => j.status === "todo")).toBe(true);
+
+    // One `list_tasks` row per slate task, and the new one carries the points.
+    const listTasks = (await getDb()!
+      .prepare(`SELECT slate_task_id, points_override FROM list_tasks WHERE list_id = ?`)
+      .all(jobs[0].list_id)) as any[];
+    expect(listTasks).toHaveLength(2);
+    expect(listTasks.every((row) => row.points_override === 2)).toBe(true);
+
+    // Idempotent: saving the same set again adds nothing.
+    const third = await saveTasks(harness, slateId, [taskIds[0], taskIds[1]]);
+    expect(third.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+    expect(await todayJobs(slateId)).toHaveLength(2);
+  });
+
+  it("fans a newly added cast member into an existing `all`-mode list", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const bob = await addHouseholdMember(householdId, "child", "Bob");
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Own room"] });
+
+    await harness.invokeHandler("/api/slates/[slateId]", "PUT", {
+      name: "Own room",
+      frequency: "daily",
+      interval: 1,
+      assignmentMode: "all",
+    }, { slateId });
+    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: alice });
+    await saveTasks(harness, slateId, taskIds);
+    expect(await todayJobs(slateId)).toHaveLength(1);
+
+    // Adding a second person to the cast gives them their own copy, today.
+    const added = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: bob });
+    expect(added.body.reconcile).toEqual({ added: 1, updated: 0, removed: 0, lost: 0 });
+
+    const jobs = await todayJobs(slateId);
+    expect(jobs.map((j) => j.assigned_to).sort()).toEqual([alice, bob].sort());
+    expect(new Set(jobs.map((j) => j.generation_slot)).size).toBe(2);
+  });
+
+  it("reconciles the slate a rotation was moved OFF, not just the destination", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const bob = await addHouseholdMember(householdId, "child", "Bob");
+
+    const kitchen = await slateWithTasks(harness, { name: "Kitchen", taskNames: ["Bins"] });
+    const garden = await slateWithTasks(harness, { name: "Garden", taskNames: ["Weeds"] });
+
+    const rotation = await harness.invokeHandler("/api/rotations", "POST", {
+      slateId: kitchen.slateId,
+      userId: alice,
+    });
+    await saveTasks(harness, kitchen.slateId, kitchen.taskIds);
+    await saveTasks(harness, garden.slateId, garden.taskIds);
+
+    // Alice still owns today's Kitchen chore.
+    expect((await todayJobs(kitchen.slateId))[0].assigned_to).toBe(alice);
+
+    // The board's drag-and-drop posts `{ id, slateId }` to move her elsewhere.
+    await harness.invokeHandler("/api/rotations", "PUT", {
+      id: rotation.body.id,
+      slateId: garden.slateId,
+      userId: bob,
+    });
+
+    // The slate she left must not keep handing her today's chore.
+    const kitchenJobs = await todayJobs(kitchen.slateId);
+    expect(kitchenJobs).toHaveLength(1);
+    expect(kitchenJobs[0].assigned_to).toBeNull();
+  });
+
+  it("treats a pending review as touch, so the job is not reassigned or deleted", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+
+    await saveTasks(harness, slateId, taskIds);
+    const [job] = await todayJobs(slateId);
+
+    // A review is a person's record against this job (§8's "touched" list should
+    // include it; the row is what a leader reads before approving).
+    await getDb()!
+      .prepare(
+        `INSERT INTO reviews (id, job_id, household_id, status, notes, created_at, updated_at)
+         VALUES (?, ?, ?, 'pending', 'check the back gate too', ?, ?)`,
+      )
+      .run(`review-${crypto.randomUUID()}`, job.id, householdId, new Date().toISOString(), new Date().toISOString());
+
+    const saved = await saveTasks(harness, slateId, []);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 1 });
+    expect((await jobRow(job.id)).status).toBe("lost");
+    expect(alice).toBeTruthy();
+  });
+});

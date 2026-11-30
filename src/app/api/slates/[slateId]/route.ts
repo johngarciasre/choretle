@@ -74,7 +74,12 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
     const body = await request.json();
     const { name, description, roomLocation, frequency, interval, schedule, assignmentMode, defaultDueDateOffset, isActive } = body;
 
-    const scheduleStr = typeof schedule === "string" ? schedule : JSON.stringify(schedule);
+    // An omitted field keeps the stored value. `JSON.stringify(undefined)` is
+    // `undefined`, so a rename-only PUT used to null the schedule — silently
+    // turning a Tue/Fri slate into a legacy-frequency one that looks due today.
+    const scheduleStr = schedule === undefined
+      ? existing.schedule ?? null
+      : (typeof schedule === "string" ? schedule : JSON.stringify(schedule));
     // The column list is explicit: a field it does not name is silently dropped.
     // An absent mode keeps the slate's current one instead of resetting it.
     const mode = normaliseAssignmentMode(assignmentMode ?? existing.assignment_mode);

@@ -108,7 +108,11 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
         `INSERT INTO slate_tags (id, slate_id, tag_id) VALUES (?, ?, ?)`
       );
       for (const tagId of autoIncludeTagIds) {
-        insertTagStmt.run(`stag-${slateId}-${tagId}`, slateId, tagId);
+        // Awaited: reconcile below reads `slate_tags` through a different pooled
+        // connection, so an un-awaited insert could still be in flight when the
+        // task set is resolved — and a rejection here surfaced as an unhandled
+        // rejection rather than a failed save.
+        await insertTagStmt.run(`stag-${slateId}-${tagId}`, slateId, tagId);
       }
     }
 
