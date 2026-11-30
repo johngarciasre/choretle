@@ -5,8 +5,8 @@ import { error } from "@/lib/logger.server";
 import { verifyAuth } from "@/lib/auth";
 import { suspendTenant } from "@/db/tenant";
 import { getRotationSchedule, upcomingOccurrenceDates } from "@/lib/rotation";
-import { countListsBefore } from "@/lib/db/service";
-import { localDateOf } from "@/lib/schedule";
+import { countListsBefore, getHouseholdTimezone } from "@/lib/db/service";
+import { calendarDateOf, todayIn } from "@/lib/schedule";
 
 async function GET(request: NextRequest) {
   try {
@@ -24,7 +24,7 @@ async function GET(request: NextRequest) {
     if (!slates || slates.length === 0) return NextResponse.json({ assignments: [] });
 
     const schedule: any[] = [];
-    const today = new Date();
+    const householdTimezone = await getHouseholdTimezone(auth.householdId);
     for (const slate of slates) {
       const rotations = await rawDb.prepare(`SELECT * FROM rotations WHERE slate_id = ?`).all(slate.id) as any[];
       if (!rotations || rotations.length === 0) continue;
@@ -41,11 +41,19 @@ async function GET(request: NextRequest) {
       // The same occurrence-anchored counter the generator uses, so this
       // preview cannot disagree with the rotation board. It is a forecast, not
       // a commitment: a skipped generation would shift everything after it.
-      const thisDay = localDateOf(today, "UTC");
-      const occurrences = upcomingOccurrenceDates(slate, today, Math.max(1, Math.ceil(daysAhead / 7)));
+      // The household's local day, not UTC: the counter is counted from that
+      // day key and the projection is built from the same one.
+      const thisDay = todayIn(householdTimezone);
+      const occurrences = upcomingOccurrenceDates(
+        { ...slate, createdAt: slate.created_at },
+        calendarDateOf(thisDay),
+        Math.max(1, Math.ceil(daysAhead / 7)),
+      );
       const prior = await countListsBefore(slate.id, thisDay);
       const assignments = getRotationSchedule(normalized, slate.id, occurrences, prior).map((entry) => ({
-        date: localDateOf(entry.date, "UTC"),
+        date: entry.date.getFullYear() + "-" +
+          String(entry.date.getMonth() + 1).padStart(2, "0") + "-" +
+          String(entry.date.getDate()).padStart(2, "0"),
         userId: entry.userId,
       }));
 

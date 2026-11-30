@@ -26,8 +26,7 @@
  * generation. Nothing here reads a request, a session or a route.
  */
 import { withTx } from "@/db";
-import { getHouseholdTimezone } from "@/lib/db/service";
-import { startOfLocalDay } from "@/lib/schedule";
+import { addDaysToLocalDate, localDateOf, startOfLocalDay } from "@/lib/schedule";
 import { completeJob } from "@/lib/jobCompletion";
 
 /** Why a job was retired. Recorded verbatim in `job_history.details`. */
@@ -44,15 +43,12 @@ export interface RetirementResult {
 const OPEN_STATUSES = "'todo','doing','under_review'";
 
 /**
- * D5: a one-off chore expires **3 days after** its due date (or creation).
- *
- * The comparison is `<=` the start of the household's local today, not `<`:
- * "three days after a Tuesday due date" is Friday, and §7's prose sketch and
- * §13's "lost on day 4, not day 3" both mean it is gone on Friday, not
- * Saturday. A chore dated midnight is therefore retired on the morning of day
- * four.
+ * D5: a one-off chore expires **3 days after** its due date (or creation), as
+ * day keys — due day + 3 <= the household's local today. "Three days after a
+ * Tuesday" is Friday, so a Tuesday chore is gone on Friday morning, not
+ * Saturday (§13: "lost on day 4, not day 3").
  */
-const ONE_OFF_GRACE = "3 days";
+const ONE_OFF_GRACE_DAYS = 3;
 
 /** Human-readable history detail for an auto-approval, naming its cause. */
 export const AUTO_APPROVAL_DETAILS: Record<RetirementReason, string> = {
@@ -82,8 +78,11 @@ export async function markLostJobs(
   householdId: string,
   localDate: string,
 ): Promise<RetirementResult> {
-  const timezone = await getHouseholdTimezone(householdId);
-  const dayStart = startOfLocalDay(localDate, timezone).toISOString();
+  // Lists are stamped with their day's UTC midnight, so "not later than today"
+  // is a plain instant comparison against tomorrow's UTC midnight. Bounding the
+  // successor lookup is defence in depth: a list for a future day (bad data, or
+  // a caller that bypassed the generation guard) must never retire today's work.
+  const nextDayStart = startOfLocalDay(addDaysToLocalDate(localDate, 1), "UTC").toISOString();
 
   const { retirable, lost } = await withTx(async (db) => {
     // Everything that belongs to a slate: superseded by a newer list, or owned
@@ -107,24 +106,33 @@ export async function markLostJobs(
                 SELECT 1 FROM lists newer
                  WHERE newer.slate_id = l.slate_id
                    AND newer.start_date > l.start_date
+                   AND newer.start_date < ?
               )
             )`,
       )
-      .all(householdId)) as any[];
+      .all(householdId, nextDayStart)) as any[];
 
     // One-off chores live in a single long-lived hidden list, so their expiry is
     // their own clock rather than a successor list.
-    const oneOff = (await db
+    // Compared as day keys, not instants: a job's due date is stored as UTC
+    // midnight of the day the picker showed, so its UTC day key *is* its due
+    // day. Subtracting instants would put the window on a different day in any
+    // zone east of UTC (Tokyo's local midnight is 15:00Z the day before).
+    const oneOffCandidates = (await db
       .prepare(
-        `SELECT j.id, j.status
+        `SELECT j.id, j.status, coalesce(j.due_date, j.created_at) AS due_at
            FROM jobs j
            JOIN lists l ON l.id = j.list_id
           WHERE l.household_id = ?
             AND l.period = 'one-off'
-            AND j.status IN (${OPEN_STATUSES})
-            AND coalesce(j.due_date, j.created_at) + interval '${ONE_OFF_GRACE}' <= ?`,
+            AND j.status IN (${OPEN_STATUSES})`,
       )
-      .all(householdId, dayStart)) as any[];
+      .all(householdId)) as any[];
+
+    const oneOff = oneOffCandidates.filter((row) => {
+      const dueDay = localDateOf(new Date(row.due_at), "UTC");
+      return addDaysToLocalDate(dueDay, ONE_OFF_GRACE_DAYS) <= localDate;
+    });
 
     const byId = new Map<string, RetirableJob>();
     for (const row of scheduled) {
@@ -136,12 +144,6 @@ export async function markLostJobs(
       if (byId.has(row.id)) continue;
       byId.set(row.id, { id: row.id, status: row.status, reason: "stale" });
     }
-
-    const deadSlates = new Set<string>(
-      scheduled
-        .filter((row) => row.reason === "slate_inactive")
-        .map((row) => row.slate_id as string),
-    );
 
     let lostCount = 0;
     const now = new Date().toISOString();
@@ -173,18 +175,21 @@ export async function markLostJobs(
     }
 
     // A dead slate has no replacement list, so nothing will close its lists on
-    // the normal path (D14). Leaving them "active" is what makes a month-old
-    // list count as today on the dashboard and the kiosk.
-    if (deadSlates.size > 0) {
-      const ids = [...deadSlates];
-      const placeholders = ids.map(() => "?").join(",");
-      await db
-        .prepare(
-          `UPDATE lists SET status = 'closed'
-            WHERE household_id = ? AND status = 'active' AND slate_id IN (${placeholders})`,
-        )
-        .run(householdId, ...ids);
-    }
+    // the normal path (D14). Driven from `lists`, not from the open jobs above:
+    // a deactivated slate whose last list is fully completed contributes no open
+    // jobs, and would otherwise stay "active" — counting as current on the
+    // dashboard and the kiosk forever. The one-off hidden list is excluded
+    // because its `slate_id` is a synthetic key with no slate row behind it.
+    await db
+      .prepare(
+        `UPDATE lists SET status = 'closed'
+          WHERE household_id = ?
+            AND status = 'active'
+            AND period <> 'one-off'
+            AND slate_id IS NOT NULL
+            AND slate_id NOT IN (SELECT id FROM slates WHERE is_active = 1)`,
+      )
+      .run(householdId);
 
     return { retirable: [...byId.values()], lost: lostCount };
   });

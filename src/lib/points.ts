@@ -1,6 +1,6 @@
 // ─── Pure Functions: Point Calculation & Slate Generation ─────────────
 
-import { shouldGenerateOnDate } from "./schedule";
+import { calendarDateOf, shouldGenerateOnDate } from "./schedule";
 
 interface Subtask {
   completedAt?: string | Date | null;
@@ -63,15 +63,6 @@ function dayNumber(localDate: string): number {
 }
 
 /**
- * A schedule is evaluated by weekday and month day, so it only needs a Date
- * whose calendar fields are the key's calendar fields. Local midnight does that
- * whatever timezone the process runs in.
- */
-function localDateAsDate(localDate: string): Date {
-  return new Date(`${localDate}T00:00:00`);
-}
-
-/**
  * Check if a slate should generate a list for a given local day.
  *
  * @param localDate the household's day, `YYYY-MM-DD` (see `todayIn`)
@@ -103,7 +94,7 @@ export function shouldGenerateList(slate: Slate, localDate: string): boolean {
   if (slate.schedule) {
     try {
       const schedule = JSON.parse(slate.schedule);
-      return shouldGenerateOnDate(schedule, localDateAsDate(localDate));
+      return shouldGenerateOnDate(schedule, calendarDateOf(localDate));
     } catch {
       // Fall through to legacy logic
     }

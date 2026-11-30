@@ -14,8 +14,9 @@
 import { getDb, withTx } from "@/db";
 import { countListsBefore, getListBySlateAndExactDate, getHouseholdTimezone, getSlateById, getRotationsBySlate, resolveSlateTaskSet } from "@/lib/db/service";
 import { shouldGenerateList } from "./points";
-import { shouldGenerateOnDate, startOfLocalDay, todayIn } from "./schedule";
+import { calendarDateOf, shouldGenerateOnDate, startOfLocalDay, todayIn } from "./schedule";
 import { getRotationForDate } from "./rotation";
+import { error as logError, warn as logWarn } from "./logger.server";
 
 // ─── Types ──────────────────────────────────────────────────────────
 
@@ -130,12 +131,19 @@ export function planSlateJobs(
   return planned;
 }
 
-/** Per-task schedules filter a slate's task set for one day. */
-export function tasksForDay(slateTasks: any[], targetDate: Date): any[] {
+/**
+ * Per-task schedules filter a slate's task set for one day.
+ *
+ * `day` must carry the day key's **calendar fields** (see `calendarDateOf`), not
+ * the day's UTC midnight: `shouldGenerateOnDate` reads `getDay()`, which is
+ * process-local, so a UTC-midnight instant asks about the wrong weekday on any
+ * host west of UTC.
+ */
+export function tasksForDay(slateTasks: any[], day: Date): any[] {
   return slateTasks.filter((st: any) => {
     if (!st.taskSchedule) return true; // No task schedule — the slate decides
     try {
-      return shouldGenerateOnDate(JSON.parse(st.taskSchedule), targetDate);
+      return shouldGenerateOnDate(JSON.parse(st.taskSchedule), day);
     } catch {
       return true; // Invalid schedule — fall through to the slate
     }
@@ -191,7 +199,7 @@ export async function generateForSlateDay(
 
   // Plan the whole set before creating anything: a slate whose every task is
   // filtered out for this day leaves no empty list behind.
-  const dueTasks = tasksForDay(slateTasks, targetDate);
+  const dueTasks = tasksForDay(slateTasks, calendarDateOf(localDate));
   if (dueTasks.length === 0) return EMPTY;
 
   const rotations = normalizeRotations(await getRotationsBySlate(slateId), slateId);
@@ -311,7 +319,17 @@ export async function autoGenerateJobs(
 ): Promise<GeneratedJob[]> {
   const { getSlatesByHousehold } = await import("@/lib/db/service");
 
-  const day = localDate || todayIn(await getHouseholdTimezone(householdId));
+  const householdToday = todayIn(await getHouseholdTimezone(householdId));
+  const day = localDate || householdToday;
+
+  // D8: generation targets the household's current local day, plus past
+  // catch-up. A future day is not merely pointless — creating tomorrow's list
+  // closes today's (D14) and would retire today's unfinished work, mid-day.
+  if (day > householdToday) {
+    logWarn({ day, householdToday }, "[autoGen] refusing to generate for a future day");
+    return [];
+  }
+
   const rawSlates = await getSlatesByHousehold(householdId);
 
   if (!rawSlates || rawSlates.length === 0) return [];
@@ -334,7 +352,7 @@ export async function autoGenerateJobs(
       const result = await generateForSlateDay(slate.id, householdId, day);
       allJobs.push(...result.created);
     } catch (err) {
-      console.error(`[autoGen] Error generating for slate ${slate.id}:`, String(err));
+      logError({ err: String(err), slateId: slate.id }, "[autoGen] generation failed for a slate");
       throw err; // Re-throw so the route handler catches it with full stack
     }
   }

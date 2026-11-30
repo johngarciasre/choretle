@@ -163,6 +163,19 @@ export function addDaysToLocalDate(localDate: string, days: number): string {
   return new Date(Date.UTC(year, month - 1, day) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
+/**
+ * A `Date` whose **calendar fields** are the day key's, at local midnight.
+ *
+ * This is what schedule predicates must be given: they read `getDay()` and
+ * `getDate()`, which are process-local fields. Handing them the day's UTC
+ * midnight instead makes Tuesday look like Monday on any host west of UTC, and
+ * the bug is invisible on a UTC host.
+ */
+export function calendarDateOf(localDate: string): Date {
+  const [year, month, day] = parseLocalDate(localDate);
+  return new Date(year, month - 1, day);
+}
+
 // ─── Defaults & Helpers ──────────────────────────────────────────────
 
 export function defaultSchedule(type: Schedule["type"] = "weekly"): Schedule {

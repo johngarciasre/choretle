@@ -4,6 +4,7 @@ import { useState, useCallback } from "react";
 import Link from "next/link";
 import { Badge } from "@/components/ui";
 import { Star, Clock, CheckCircle2, PlayCircle } from "lucide-react";
+import { statusStyle } from "@/lib/statusColor";
 
 interface KanbanJob {
   id: string;
@@ -157,8 +158,8 @@ function KanbanCard({ job, columnKey, onDragStart, onMove }: KanbanCardProps) {
       onDragStart={() => onDragStart()}
       className={`rounded-xl p-4 cursor-grab active:cursor-grab transition-shadow ${
         columnKey === "todo" ? "bg-white shadow-[0_2px_8px_rgba(0,0,0,0.05)] hover:shadow-md" : ""
-      } ${columnKey === "doing" ? "bg-grape/10 ring-1 ring-grape/30" : ""} ${
-        columnKey === "done" ? "bg-teal/10 opacity-80" : ""
+      } ${columnKey === "doing" ? "bg-orange-50 ring-1 ring-orange-300" : ""} ${
+        columnKey === "done" ? "bg-coral/10 opacity-80" : ""
       }`}
     >
       <div className="flex items-center gap-2 mb-1">
@@ -181,11 +182,13 @@ function KanbanCard({ job, columnKey, onDragStart, onMove }: KanbanCardProps) {
       )}
 
       {job.status === "under_review" && (
-        <span className="block mt-1 text-xs font-bold text-sunny">Awaiting review</span>
+        <span className={`block mt-1 text-xs font-bold ${statusStyle("under_review").text}`}>
+          {statusStyle("under_review").label}
+        </span>
       )}
 
       {columnKey === "done" && job.points > 0 && (
-        <div className="flex items-center gap-1 mt-2 text-teal font-bold text-sm">
+        <div className={`flex items-center gap-1 mt-2 font-bold text-sm ${statusStyle("done").text}`}>
           <CheckCircle2 size={12} /> +{job.points} pts
         </div>
       )}

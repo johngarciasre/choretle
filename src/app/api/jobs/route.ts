@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { verifyAuth, canAuthor } from "@/lib/auth";
 import { canTransition } from "@/lib/jobStatus";
+import { completeJob } from "@/lib/jobCompletion";
 
 /** A list is only usable when it belongs to the caller's household. */
 async function listBelongsToHousehold(rawDb: any, listId: string, householdId: string): Promise<boolean> {
@@ -182,6 +183,17 @@ async function PUT(request: NextRequest) {
         { error: `Invalid status change from "${job.status}" to "${body.status}"` },
         { status: 400 },
       );
+    }
+
+    // `done` goes through the one payout path, or a chore could be finished
+    // here with no `completed_at`, no history and no points — and then be
+    // unpayable forever, because completeJob refuses an already-done job.
+    if (body.status === "done") {
+      const completed = await completeJob(body.id, auth.userId);
+      if (!completed.job) {
+        return NextResponse.json({ error: "Job not found" }, { status: 404 });
+      }
+      return NextResponse.json(completed.job);
     }
 
     await rawDb.prepare(`UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?`)

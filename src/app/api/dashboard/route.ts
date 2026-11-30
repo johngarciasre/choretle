@@ -87,7 +87,7 @@ async function GET(request: NextRequest) {
         JOIN tasks t ON t.id = st.task_id
         WHERE j.list_id IN (SELECT id FROM lists WHERE household_id = ?)
           AND j.assigned_to = ?
-          AND j.status != 'done'
+          AND j.status NOT IN ('done', 'lost')
           AND t.verify_required = 1
         ORDER BY j.updated_at DESC
       `).all(householdId, userId) as any[];

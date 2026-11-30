@@ -3,8 +3,7 @@
 import { useEffect, useState } from "react";
 import { PageShell, PageHeader, Card, Badge, StatCard, EmptyState, PageLoader, TagPill } from "@/components/ui";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
-
-type JobStatus = "todo" | "doing" | "done";
+import { isJobStatus, type JobStatus } from "@/lib/statusColor";
 
 interface JobRow {
   id: string;
@@ -27,6 +26,8 @@ interface TaskStat {
   taskName?: string;
   totalJobs?: number;
   completedJobs?: number;
+  lost?: number;
+  lostJobs?: number;
   completionRate?: number;
 }
 
@@ -36,6 +37,7 @@ interface MemberStat {
   totalPoints?: number;
   totalJobs?: number;
   doneJobs?: number;
+  lostJobs?: number;
 }
 
 interface WallboardRow {
@@ -88,9 +90,13 @@ function isDone(job: JobRow): boolean {
   return job.status ? job.status === "done" : !!jobCompletedAt(job);
 }
 
-/** {done, doing, todo} badges only exist for those three workflow states. */
-function badgeStatus(status?: string): JobStatus {
-  return status === "done" || status === "doing" ? status : "todo";
+/**
+ * The status pill always comes from the D12 map. This used to collapse every
+ * non-`done`/`doing` status to the green "todo" pill, so a `lost` chore read as
+ * still-to-do on the daily report — the one place a household would believe it.
+ */
+function statusOf(job: JobRow): JobStatus {
+  return isJobStatus(job.status) ? job.status : "todo";
 }
 
 function formatDay(value?: string | null): string {
@@ -263,9 +269,13 @@ export default function ReportsPage() {
                               {type === "done" && jobCompletedAt(job) ? ` · ${formatDay(jobCompletedAt(job))}` : ""}
                             </span>
                           </div>
-                          <Badge status={type === "done" ? "done" : badgeStatus(job.status)}>
-                            {type === "done" ? `+${job.points ?? 0} pts` : job.status === "done" ? `+${job.points ?? 0} pts` : `${job.points ?? 0} pts`}
-                          </Badge>
+                          {type === "done" ? (
+                            <Badge status="points">+{job.points ?? 0} pts</Badge>
+                          ) : (
+                            <Badge status={statusOf(job)}>
+                              {`${job.points ?? 0} pts`}
+                            </Badge>
+                          )}
                         </Card>
                       ))}
                     </ul>
@@ -287,14 +297,21 @@ export default function ReportsPage() {
                       {taskStats.map((s) => {
                         const total = s.totalJobs ?? s.total ?? 0;
                         const done = s.completedJobs ?? s.done ?? 0;
-                        const rate = s.completionRate ?? (total > 0 ? Math.round((done / total) * 100) : 0);
+                        const lost = s.lostJobs ?? s.lost ?? 0;
+                        // `lost` is closed work, not unfinished work: the rate is
+                        // over live jobs, or a chore that expired reads as a
+                        // failure forever. The API sends `completionRate` for the
+                        // range tab; the per-task tab computes it here.
+                        const live = Math.max(total - lost, 0);
+                        const rate = s.completionRate ?? (live > 0 ? Math.round((done / live) * 100) : 0);
                         return (
                           <div key={s.taskId} className="space-y-1.5">
                             <div className="flex items-baseline justify-between gap-3">
                               <span className="truncate text-sm font-bold text-ink">{s.taskName || s.name}</span>
                               <span className="shrink-0 flex items-baseline gap-2 text-sm tabular-nums">
                                 <span className="text-ink/60">
-                                  {done}/{total}
+                                  {done}/{live}
+                                  {lost > 0 ? ` · ${lost} lost` : ""}
                                 </span>
                                 <span className="font-bold text-ink">{rate}%</span>
                               </span>
@@ -354,7 +371,9 @@ export default function ReportsPage() {
                           <div className="min-w-0">
                             <span className="font-bold text-ink">{member.name}</span>
                             <span className="ml-2 text-ink/60 text-sm">
-                              {member.doneJobs ?? 0}/{member.totalJobs ?? 0} chores done
+                              {member.doneJobs ?? 0}/
+                              {Math.max((member.totalJobs ?? 0) - (member.lostJobs ?? 0), 0)} chores done
+                              {(member.lostJobs ?? 0) > 0 ? ` · ${member.lostJobs} lost` : ""}
                             </span>
                           </div>
                           <Badge status="points">{member.totalPoints ?? 0} pts</Badge>

@@ -4,6 +4,8 @@ import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { verifyAuth } from "@/lib/auth";
 import { suspendTenant } from "@/db/tenant";
+import { getHouseholdTimezone } from "@/lib/db/service";
+import { addDaysToLocalDate, startOfLocalDay, todayIn } from "@/lib/schedule";
 
 /** Jobs joined to their slate task and task. jobs.slate_task_id is a slate_tasks id. */
 const JOB_SELECT = `
@@ -78,17 +80,24 @@ async function GET(request: NextRequest) {
 
     switch (type) {
       case "daily": {
-        const targetDate = date || new Date().toISOString().split("T")[0];
-        // lists.start_date holds a full timestamp and end_date is never set, so
-        // compare on the date part. One-off chores share a single long-lived
-        // hidden list, so they belong to the day their job was created.
+        // The household's local day, not the UTC one: a New York evening would
+        // otherwise ask for tomorrow's report and get nothing.
+        const targetDate = date || todayIn(await getHouseholdTimezone(householdId));
+        // A list's day is stored as that day's UTC midnight, so compare instants
+        // computed in TypeScript — `start_date::date` would fold in the DB
+        // session's timezone and disagree with the value the writer stored. One-off
+        // chores share a single long-lived hidden list, so they belong to the day
+        // their job was created: a half-open [dayStart, nextDayStart) window.
+        const dayStart = startOfLocalDay(targetDate, "UTC").toISOString();
+        const nextDayStart = startOfLocalDay(addDaysToLocalDate(targetDate, 1), "UTC").toISOString();
         const jobs = await rawDb.prepare(
           `${JOB_SELECT} WHERE j.list_id IN (
              SELECT l.id FROM lists l
              WHERE l.household_id = ?
-               AND (l.start_date::date = ?::date OR (l.period = 'one-off' AND j.created_at::date = ?::date))
+               AND ((l.start_date >= ? AND l.start_date < ?)
+                    OR (l.period = 'one-off' AND j.created_at >= ? AND j.created_at < ?))
            ) ORDER BY j.created_at DESC`
-        ).all(householdId, targetDate, targetDate) as any[];
+        ).all(householdId, dayStart, nextDayStart, dayStart, nextDayStart) as any[];
 
         const users = await rawDb.prepare(`SELECT u.id, u.name FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.household_id = ?`).all(householdId) as any[];
         return NextResponse.json({ type: "daily", date: targetDate, jobs: jobs || [], users: users || [] });

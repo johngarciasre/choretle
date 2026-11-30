@@ -62,11 +62,12 @@ export async function completeJob(
             completed_at = coalesce(completed_at, ?),
             reviewed_at = CASE WHEN verify_required = 1 AND reviewed_at IS NULL THEN ? ELSE reviewed_at END,
             updated_at = ?
-      WHERE id = ? AND status <> 'done'
+      WHERE id = ? AND status IN ('todo', 'doing', 'under_review')
       RETURNING *`,
   ).get(now, now, now, jobId) as any;
 
-  // Lost the race: another writer completed it first and already paid out.
+  // Lost the race, or the job was retired out from under us: `lost` is
+  // terminal (D4/D9) and pays nothing, so it must not reach the payout below.
   if (!updated) {
     const current = await db.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
     return { job: current ?? before, firstCompletion: false, pointsAwarded: 0 };

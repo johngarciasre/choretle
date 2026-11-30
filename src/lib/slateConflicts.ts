@@ -19,7 +19,7 @@
 import { getDb } from "@/db";
 import { getSlateById, getSlatesByHousehold, resolveSlateTaskSet } from "@/lib/db/service";
 import { shouldGenerateList } from "@/lib/points";
-import { addDaysToLocalDate, startOfLocalDay } from "@/lib/schedule";
+import { addDaysToLocalDate, calendarDateOf } from "@/lib/schedule";
 import { tasksForDay } from "@/lib/slateAutoGen";
 
 export interface SlateTaskConflict {
@@ -98,8 +98,8 @@ export async function detectSlateTaskConflicts(
   const day = nextOccurrenceOn(edited, todayKey);
   if (!day) return { day: null, conflicts: [] };
 
-  const dayStart = startOfLocalDay(day, "UTC");
-  const mine = tasksForDay(await resolveSlateTaskSet(slateId), dayStart);
+  const dayFields = calendarDateOf(day);
+  const mine = tasksForDay(await resolveSlateTaskSet(slateId), dayFields);
   if (mine.length === 0) return { day, conflicts: [] };
 
   const others = (await getSlatesByHousehold(householdId))
@@ -116,7 +116,7 @@ export async function detectSlateTaskConflicts(
     const viaTagSlates: string[] = [];
 
     for (const other of others as any[]) {
-      const theirs = tasksForDay(await resolveSlateTaskSet(other.id), dayStart);
+      const theirs = tasksForDay(await resolveSlateTaskSet(other.id), dayFields);
       const match = theirs.find((t: any) => t.taskId === task.taskId);
       if (!match) continue;
       slateNames.push(other.name);

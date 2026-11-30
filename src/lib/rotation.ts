@@ -39,7 +39,11 @@ export interface SlateCadence {
   schedule?: string | null;
   frequency?: string;
   interval?: number;
+  /** The legacy cadence aligns on this, exactly as `shouldGenerateList` does. */
+  createdAt?: string | Date | null;
 }
+
+const DAY_MS = 1000 * 60 * 60 * 24;
 
 export interface WeekdayPatternEntry {
   /** 0 = Sunday … 6 = Saturday. */
@@ -67,11 +71,27 @@ const PROJECTION_WEEKS = 8;
 
 // ─── The counter ─────────────────────────────────────────────────────
 
-/** The cast: active rotation rows for a slate, in cycle order. */
+/**
+ * The cast: active rotation rows for a slate, in cycle order, **one row per
+ * person**.
+ *
+ * Two rows for the same person are legal in the database (nothing rejects
+ * them), but they must not change the cast length: the generator dedupes by
+ * user id, and a preview that did not would divide the same occurrence count by
+ * a different number and name a different owner. Deduping here means every
+ * consumer — generator, board, padlock — divides by the same cast.
+ */
 export function activeRotations(rotations: Rotation[], slateId: string): Rotation[] {
+  const seen = new Set<string>();
   return rotations
     .filter((r) => r.slateId === slateId && r.isActive)
-    .sort((a, b) => a.order - b.order);
+    .sort((a, b) => a.order - b.order)
+    .filter((r) => {
+      const key = r.userId || r.id;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 /**
@@ -196,14 +216,32 @@ export function upcomingOccurrenceDates(
     return dates;
   }
 
+  // Legacy cadence: the generator aligns on `createdAt` (`shouldGenerateList`),
+  // so project with that same rule — otherwise the first forecast occurrence is
+  // a day the slate never generates on, and the padlock describes a pattern that
+  // will not happen. Rows arrive raw from the DB, hence the snake_case fallback.
   const period = Math.max(1, getFrequencyDays(cadence.frequency || "weekly", cadence.interval || 1));
+  const createdAt = cadence.createdAt ?? (cadence as any).created_at ?? null;
+  const createdDay = createdAt ? localDayNumberOf(new Date(createdAt)) : null;
+
   const dates: Date[] = [];
-  for (let offset = 0; offset <= horizon; offset += period) {
+  for (let offset = 0; offset <= horizon; offset += 1) {
     const date = new Date(start);
     date.setDate(date.getDate() + offset);
-    dates.push(date);
+    if (createdDay === null) {
+      // No anchor to align on: fall back to "every `period` days from here".
+      if (offset % period === 0) dates.push(date);
+      continue;
+    }
+    const diffDays = localDayNumberOf(date) - createdDay;
+    if (diffDays >= 0 && diffDays % period === 0) dates.push(date);
   }
   return dates;
+}
+
+/** Whole days since the epoch, from a Date's **local** calendar fields. */
+function localDayNumberOf(date: Date): number {
+  return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS);
 }
 
 function parseSchedule(raw: string | null | undefined): Schedule | null {
