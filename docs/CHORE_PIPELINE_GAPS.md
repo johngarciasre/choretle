@@ -1,211 +1,206 @@
-# Open Questions — Chore Creation & Assignment Pipeline
+# Chore Pipeline Gaps — Status
 
-**Status:** discussion doc, nothing here is decided
-**Written:** Nov 29, 2026
-**Audience:** whoever owns the chore pipeline next (product + code)
+**Status:** rewritten for generation **P8** (Nov 30, 2026). This document reports
+what the code does now, not what it was missing.
 
-This document exists because an audit of the chore workflows found five places where the
-behaviour does not match what the UI, the docs, or the schema imply. Each item below explains
-the situation in plain terms and lays out the realistic options with their trade-offs. None of
-it is a bug report against a spec — the spec is what we're missing.
+**Originally written:** Nov 29, 2026, as an audit of an app in which nothing
+created chores.
 
-### Already fixed
+**Plan of record:** `/home/fezzik/.opencode/plan/generation-trigger.md`. Its header
+puts notifications, teams, swap meet, slate archival, foreign keys and the
+role→authority vocabulary sweep **out of scope**, and that is exactly the boundary
+of what is still open here.
 
-The tag bug is resolved, listed here so the picture is complete: the task create/edit screens
-sent the tag list as `tags` while `POST /api/tasks` only read `tagIds`, so tags chosen in the UI
-were silently discarded. Both screens now send `tagIds` (`src/app/tasks/new/page.tsx`,
-`src/app/tasks/[taskId]/page.tsx`). The collection `PUT /api/tasks` handler is still strict about
-`tagIds` while `/api/tasks/[taskId]` accepts either spelling — a small inconsistency worth
-collapsing if we touch that code again.
+## How to read this
 
----
+The original audit found five gaps. Two of them — #1 "nothing triggers generation"
+and #2 "generation under-reports" — are closed and are described below as they
+behave today. The other three, plus the cross-cutting schema note, are **not**
+fixed and were never in the plan's scope; they are kept here, honestly labelled,
+so nobody has to rediscover them.
 
-## 1. Nothing ever triggers job generation
-
-**What the app implies:** a family creates tasks, groups them into slates, assigns people on the
-rotation board, and chores show up on everyone's board according to the schedule. The dashboard
-empty state says as much: *"Create tasks and slates, then generate a list to get started."*
-(`src/app/dashboard/page.tsx:273`).
-
-**What actually happens:** generation is a manual API call. `POST /api/schedules/generate`
-(parent-only) is the sole entry point into `autoGenerateJobs()` (`src/lib/slateAutoGen.ts`).
-Nothing in `src/app` or `src/components` calls it. The only callers in the repo are
-`scripts/simulate-week.ts:268` and the integration tests. There is no cron in
-`db/migrations`, no scheduler config in `next.config.ts`, no startup hook.
-
-**Why it matters:** this is the core loop of the product. A family that completes setup perfectly
-gets an empty board and no explanation. Everything downstream — rotations, streaks, points,
-reports, leaderboards — is starved because no `lists` or `jobs` rows exist. It is the difference
-between a working app and a demo.
-
-**Options:**
-
-| Option | How it works | Pros | Cons |
-|---|---|---|---|
-| **A. Lazy generation on read** | On `/api/dashboard` and `/api/jobs/kanban`, call `autoGenerateJobs(household, today)` before reading | No infrastructure, correct even after downtime, per-household | A `GET` performs writes; adds latency; concurrent requests can double-generate because the check-then-insert in `generateJobsFromSlate` is not atomic |
-| **B. External cron** | systemd timer / k8s CronJob / hosted scheduler POSTs the endpoint nightly with a service credential | Writes stay off the request path; one place to monitor | Needs a deploy target and a service-token auth path that does not exist yet; a missed run means an empty morning |
-| **C. Catch-up on login** | Generate for every day since the last generated list (bounded, e.g. 14 days) | Handles outages honestly — no silent gaps | Back-filling can resurrect stale assignments; needs a "how far back" policy |
-| **D. "Generate now" button** | Dashboard button calling the existing endpoint | Five-minute fix, makes the feature testable by hand | Puts the burden on the parent every single day |
-
-**Recommendation:** A + D together. Lazy generation makes the app correct without new
-infrastructure; the button makes it debuggable. Add B later if we want chores waiting at 6am
-without the first reader paying the cost.
-
-**Prerequisite regardless of choice:** `lists` has no unique constraint on `(slate_id, start_date)`
-and the pipeline has no foreign keys (see the cross-cutting note at the end). Concurrent
-generation for the same slate/day can currently produce duplicate lists. Add the unique index and
-switch the insert to `ON CONFLICT DO NOTHING` + re-select *before* relying on any automatic
-trigger.
-
-**Decision needed:** do we owe users chores they didn't ask for, or a button they must press?
+For the operational picture — what runs when, and how to make chores appear on a
+fresh database — read [CHORE_GENERATION.md](CHORE_GENERATION.md) instead. This
+file is the list of what is still missing.
 
 ---
 
-## 2. Generation under-reports what it created
+## Closed ✅
 
-**What the app implies:** `POST /api/schedules/generate` returns `{ jobs, count }`, so the caller
-can show "12 chores generated".
+### 1. Nothing ever triggers job generation — closed
 
-**What actually happens:** when a slate has no rotations configured, `generateJobsFromSlate`
-does create the jobs — unassigned, status `todo`, which is exactly what the open-grab pool wants —
-but then `return []` (`src/lib/slateAutoGen.ts:151`). `count` is `0` even though rows were
-inserted.
+The old complaint: `POST /api/schedules/generate` was the only entry point, no UI
+called it, and a family that set everything up correctly got an empty board
+forever.
 
-**Why it matters:** anything that logs, reports, or tests on `count` is lying. It masked the
-absence of a trigger in item 1, and it will mask failures later ("generated 0 — nothing to do"
-when actually jobs appeared or silently did not).
+What runs now:
 
-**Options:**
-
-| Option | Effect |
-|---|---|
-| **Return the created jobs** | Push `toGeneratedJob(job, targetDate)` in the no-rotation branch too, with `assignedTo` undefined. Small, honest, no schema change (**recommended**) |
-| Return a richer summary | Split into `{ assigned, unassigned }` so callers can distinguish the two paths; useful if the UI ever shows a diff before applying |
-| Leave it | Cheapest, but the count stays untrustworthy |
-
-**Decision needed:** should the response describe *work assigned* or *work created*? They are
-different numbers on rotation-less slates, and downstream tooling needs to know which one it holds.
-
----
-
-## 3. Teams exist but participate in nothing
-
-**What the app implies:** household settings include a `teams_enabled` flag, `/api/teams` offers
-create/assign/toggle, and the family page surfaces teams. The obvious reading is "chores can be
-assigned to a team."
-
-**What actually happens:** `teams` and `team_members` (`db/migrations/001_init.sql:100-108`) hold
-a name, a logo and a membership list. `rotation.ts` and `slateAutoGen.ts` never read them.
-Assignment is always exactly one `user_id` per rotation row. Teams are a roster with a UI.
-
-**Why it matters:** every team control in the app promises a mechanism that does not exist. That
-is worse than a missing feature — a parent will set up "Kids" and expect work to land there.
-
-**Options:**
-
-| Option | Effort | Consequence |
+| Trigger | Entry point | Scope |
 |---|---|---|
-| **A. Delete teams** | Low | Removes tables, route, flag and UI; the app gets smaller and stops lying. Loses any future team-rotation plan |
-| **B. Keep, label honestly** | Low | Rename to "groups" or "labels", document that they are organisational only. Cheap but permanently explains itself |
-| **C. Assign slates to teams** | Medium–high | Rotations gain an optional `team_id`; a slate is owned by a team, and the cycle runs across team members. Needs a rules decision: does the whole team share one job, or does each member get a copy? |
-| **D. Team sub-rotation** | High | A slate rotates across teams *and* across members within a team (weekly team, daily person). Powerful, genuinely hard to reason about in the UI |
+| Startup + every 15 minutes | `src/instrumentation.ts` → `runTick` | Every household with a due day, one `run_units` row each |
+| "Generate now" (dashboard) | `POST /api/schedules/tick` | The caller's household; leaders only |
+| Internal / CronJob | `POST /api/internal/tick` | Any household; shared secret, refuses when the secret is unset |
+| A slate or rotation edit | Slate and rotation routes → `reconcileSlateToday` | Today's list for the edited slate, inside the same request |
 
-**Recommendation:** decide whether team-based fairness is a product goal before building
-anything. If yes, do C and define the "one shared job vs. one job each" rule first — that
-decision ripples into points, streaks and the kanban. If no, do A; carrying a dead abstraction
-costs more than deleting it.
+Supporting pieces the original document asked for:
 
-**Decision needed:** is a team an assignment target, or just a profile grouping?
+- **The `lists` uniqueness prerequisite is in place.** `idx_lists_slate_start` is
+  a unique index on `(slate_id, (start_date at time zone 'UTC')::date)`, and
+  generation inserts with `ON CONFLICT DO NOTHING` then treats the lost race as
+  "another writer owns this day". Two ticks cannot both create the same list.
+- **The claim protocol is leased.** `run_units` is claimed with
+  `FOR UPDATE SKIP LOCKED` and a 10-minute lease; a crashed unit is reclaimed and
+  retried at most three times before it is recorded as failed. A failed unit for
+  the *current* day is revived by the next tick, so one bad run does not cost the
+  household the rest of the day.
+- **Runs are recorded.** `scheduler_runs` carries counts and any error, and the
+  leader dashboard shows the last run. A timer that dies is visible rather than
+  silent.
 
----
+Two options from the original table were **not** taken, on purpose:
 
-## 4. Deleting a slate orphans everything it produced
+- **Lazy generation on read (option A) is not implemented.** A `GET` does not
+  write. It would add a write path to every dashboard load, need its own locking,
+  and pay generation latency in the reader's request. The tick plus the button
+  covers the same ground.
+- **External cron (option B) exists but is not wired up.** `POST
+  /api/internal/tick` is the endpoint a CronJob would call; nothing in
+  `deploy/` schedules it today.
 
-**What the app implies:** the slates list has a hover-to-delete trash icon. Deleting a slate
-reads as "this chore bundle is gone."
+Known limitation, restated because it is easy to over-read: the `SKIP LOCKED`
+claim has **no real concurrency test**. PGlite serialises statements, so the test
+would pass without the clause. The protocol rests on the SQL being the documented
+idiom and on the in-process re-entrancy guard in `instrumentation.ts`.
 
-**What actually happens:** `DELETE /api/slates/[slateId]` removes `slate_tasks`, `slate_tags`,
-`rotations` and the slate row (`src/app/api/slates/[slateId]/route.ts:107-111`). Generated
-`lists` and their `jobs` survive — they reference the slate only by a loose `slate_id` string with
-no foreign key. Old jobs keep showing on people's boards, in reports and in points totals, but
-cannot be traced back to anything and cannot be regenerated.
+### 2. Generation under-reports what it created — closed
 
-**Why it matters:** reports, leaderboards and streaks are built on completed jobs. There is a real
-conflict between "delete my slate" and "my kids' points history stays true." Today we get the
-worst version: the slate vanishes, the audit trail half remains.
+The old complaint: the no-rotation branch inserted jobs and then `return []`, so
+`count` lied about a slate that created work.
 
-**Options:**
+`generateForSlateDay` now returns `{ created, existing, unassigned }`, where
+`created` includes unassigned pool jobs with `assignedTo` undefined. Every count
+in the system is built on that: `scheduler_runs.jobs_created`, the numbers
+"Generate now" prints, and the summary reconcile returns to the slate builder.
+`src/__tests__/generation.test.ts` pins the pool case specifically.
 
-| Option | Behaviour | Risk |
-|---|---|---|
-| **A. Archive / soft delete** | Add `deleted_at` (or reuse `is_active`); stop generating, keep history, hide from slates UI | Lowest risk, needs a filter in every slate query (**recommended**) |
-| **B. Block deletion when jobs exist** | `409` with "archive this slate instead" | Simple and honest, but a dead end for a parent who really wants it gone |
-| **C. Cascade delete** | Remove lists, jobs, comments, history, and reverse awarded points | Destroys history and silently changes people's scores — do not do this without a loud confirmation and a points reconciliation |
-| **D. Delete future, keep past** | Delete lists/jobs with `status != 'done'`, keep completed ones | Good compromise, more code; leaves the same orphan problem in miniature |
+### What else arrived with those two
 
-**Recommendation:** A, plus a confirmation that states plainly how many jobs already exist. Add
-D's rule only if a family actually complains about clutter.
+Not part of the original audit, but it changes the answers below, so it is worth
+stating once:
 
-**Decision needed:** is a slate template or a template *and* the record of what it caused?
-
----
-
-## 5. Slate sharing has no way to receive a shared slate
-
-**What the app implies:** Swap Meet offers a share dialog — pick a household id, select slates,
-send. The page reports "Slate(s) shared successfully!"
-
-**What actually happens:** `POST /api/swap-meet` inserts rows into `swap_meet` with
-`status = 'pending'` (`src/app/api/swap-meet/route.ts:86`). `GET /api/household/swap-meet` lists
-them. There is no `PUT`/`PATCH`, no accept action, and nothing that copies a slate's tasks across
-households. The requesting family receives nothing, ever. (The other Swap Meet feature — swapping
-two rotation entries between members — does work; it is the cross-household half that is inert.)
-
-**Why it matters:** multi-household sharing is part of the product thesis. Shipping a control that
-claims success and delivers nothing is the failure mode most likely to burn a user.
-
-**Options:**
-
-| Option | Effect |
-|---|---|
-| **A. Implement accept/copy** | A receiving parent accepts a pending entry; server deep-copies `slates` + `slate_tasks` + `slate_tags` into the requesting household as a new slate with a `copied_from` marker. Tasks must be copied too (they are household-scoped), so tag auto-include rules need their own copy/map decision |
-| **B. Template library instead of household-to-household** | Publish slates to a shared catalogue, any household imports one. Sidesteps trust/permission questions between two families and is a better growth story |
-| **C. Remove the share UI, keep rotation swaps** | Honest, zero effort. The page becomes "swap my chores" only |
-| **D. Keep as a request log** | Leave the rows, label it "request sent — awaiting the other family", and treat acceptance as a future feature. Only honest if the UI stops implying delivery |
-
-**Recommendation:** C now if nobody is working on sharing this quarter; B if sharing is on the
-roadmap, because accepting slates directly from an arbitrary household id requires a trust model
-(what stops someone guessing an id and pulling a stranger's chores?) that a public template
-catalogue avoids entirely.
-
-**Decision needed:** is cross-household sharing real, or is it a placeholder we should remove?
+- **Reconcile on edit** (§8/D7): the slate builder's save now converges *today's*
+  list in the same request and says what changed.
+- **Retirement** (§7): open work a slate has moved past becomes `lost`
+  (`superseded`), one-off chores expire after three days (`stale`), a deactivated
+  or deleted slate's work is retired as `slate_inactive`, and unreviewed
+  `under_review` work is auto-approved. Points move through exactly one function,
+  `completeJob()`, so nothing pays twice.
+- **The day boundary** (§3): `todayIn` / `localDateOf` / `startOfLocalDay` are the
+  only source of "which day is it", in the household's timezone; no `::date`
+  casts remain in the scheduling paths.
+- **Slates honour their own schedule**, so a Tue/Fri chore is a Tue/Fri slate, and
+  a slate whose tasks are all filtered out for a day leaves no empty list.
+- **Assignment modes**: `rotate`, `all` (every cast member gets their own copy)
+  and `pool` (unassigned, first to claim).
+- **Occurrence-anchored rotation**: the counter advances per generated occurrence,
+  counted from the slate's earlier lists, so three people on a Tue/Fri slate no
+  longer get one person on both days.
+- **Backlog split server-side** on all four surfaces, with colour-only counts.
+- **No completion rate for a restricted session**; `restricted_board_scope` gates
+  how much of the household's board a restricted session can read, and reads widen
+  while writes stay personal.
 
 ---
 
-## Cross-cutting: the schema trusts the application completely
+## Still open ❌
 
-None of `lists`, `list_tasks`, `jobs`, `job_history`, `swap_meet` or `slate_tasks` declare foreign
-keys, and `lists` has no unique constraint on `(slate_id, start_date)`. Today's correctness rests
-entirely on application-level `WHERE household_id = ?` checks and on a read-then-write existence
-check in `generateJobsFromSlate`.
+### 3. Teams exist but participate in nothing
 
-That is load-bearing for items 1 and 4 above, and for anything concurrent. Two prerequisites
-before automation goes in:
+Unchanged, and out of scope by the plan. `teams` and `team_members` hold a name, a
+logo and a member list; nothing in the pipeline reads them. Assignment is always
+exactly one `user_id` per rotation row, and `slates.assignment_mode` distributes to
+a **cast of people**, never to a team.
 
-1. `unique (slate_id, start_date)` on `lists`, with generation using `ON CONFLICT DO NOTHING` then
-   re-select.
-2. Decide deliberately what happens to jobs when a slate or a task disappears, and encode that in
-   the schema (FK with `ON DELETE SET NULL` / `RESTRICT`) rather than in prose.
+Every team control still promises a mechanism that does not exist. The original
+options stand: delete teams, relabel them as an organisational grouping, or make
+them an assignment target (which needs a "one shared job vs one job each" rule
+first — the modes added since make that rule easier to express, not decided).
+
+### 4. Deleting a slate orphans everything it produced — partly mitigated
+
+What has changed: the damage is no longer permanent or invisible. On the next
+tick, `markLostJobs` retires any open job whose slate row is gone (reason
+`slate_inactive`, with a `job_history` row) and closes those lists, so deleted
+work stops counting as current on the dashboard, the kiosk and the reports. That
+is a status, not a deletion: `done` jobs keep their points, which is the point.
+
+What has not changed, and is out of scope by the plan:
+
+- there is still **no foreign key** from `lists` / `jobs` to `slates`;
+- there is still **no archive or soft delete**, no `deleted_at`, and the slates
+  list still deletes immediately with no confirmation and no count of the work
+  that exists;
+- `DELETE /api/slates/[slateId]` still removes the slate's tasks, tags and
+  rotations, so completed history can no longer be traced back to the slate that
+  produced it.
+
+### 5. Slate sharing has no way to receive a shared slate
+
+Unchanged, and out of scope by the plan. `POST /api/swap-meet` records a
+`pending` row; there is no accept action and nothing copies a slate across
+households, so the requesting family still receives nothing. The rotation-swap
+half of Swap Meet does work.
+
+### Cross-cutting: the schema still trusts the application (half closed)
+
+- **Uniqueness: done.** One list per slate per UTC-folded day, enforced by the
+  index rather than by a read-then-write check.
+- **Foreign keys: still absent.** `lists`, `list_tasks`, `jobs`, `job_history`,
+  `swap_meet` and `slate_tasks` declare none, and neither do the scheduler's own
+  `run_units` / `scheduler_runs`. Correctness rests on `WHERE household_id = ?`
+  and on routes re-checking ownership (`reconcileSlateToday` re-reads the slate and
+  compares household ids; the kanban and dashboard queries are tenant-scoped).
+
+So the second half of the original prerequisite — "decide deliberately what
+happens to jobs when a slate or a task disappears, and encode it in the schema" —
+is encoded in **behaviour** (retirement and reconcile, with recorded reasons)
+rather than in DDL. That is a documented trade-off, not an oversight, but it means
+a hand-written `DELETE` against the database can still orphan work.
 
 ---
+
+## Deferred on purpose
+
+Two items were found during the generation work and deliberately left alone; both
+are cheap, neither is scheduled:
+
+1. **`POST /api/schedules/generate` now duplicates `POST /api/schedules/tick`.**
+   It generates for a household without creating a run unit or a run record.
+   The integration tests use it; no UI does. Deleting it means rewriting those
+   tests to drive the tick, which is the right end state.
+2. **The kiosk wallboard still rolls over on the UTC day boundary.** Its query
+   compares `created_at::date = now()::date`, which is the same class of bug the
+   scheduling paths no longer have. The wallboard is outside the scheduling paths,
+   so P2 did not touch it.
+
+## How to check these claims
+
+- `npm run seed`, then "Generate now" — see
+  [CHORE_GENERATION.md](CHORE_GENERATION.md).
+- Tests: `src/__tests__/generation.test.ts` (converge, pool counts),
+  `tick.test.ts` (plan/claim/lease/run record), `reconcile.test.ts` (edit-in-place),
+  `retirement.test.ts` (`lost`, auto-approval, dead slate), `p7-backlog.test.ts`
+  (the four backlog surfaces, restricted scope), `generation-schema.test.ts`
+  (indexes and constraints).
+- Docs: `docs/CHORE_GENERATION.md` for the runtime picture.
 
 ## Summary of decisions needed
 
-| # | Question | Recommendation |
+| # | Question | Status |
 |---|---|---|
-| 1 | Auto-generate chores, or ask the parent to press a button? | Both: lazy on read + a manual button; add cron after |
-| 2 | Does the generation response count assigned work or created work? | Created — return all jobs, `assignedTo` null when unassigned |
-| 3 | Is a team an assignment target or a profile grouping? | Answer this before building either; delete if it's only a grouping |
-| 4 | Is a slate a template or a record of work done? | Template — archive rather than cascade-delete |
-| 5 | Is cross-household sharing real? | Remove the share dialog now, or build a template catalogue instead |
-| — | Do we add FKs and the uniqueness constraint? | Yes, before any automatic generation |
+| 1 | Auto-generate chores, or ask the leader to press a button? | **Answered** — a timer plus a button. No lazy generation on read |
+| 2 | Does the generation response count assigned work or created work? | **Answered** — created, unassigned included (`unassigned` is reported separately) |
+| 3 | Is a team an assignment target or a profile grouping? | Open. Out of scope by the plan; delete or relabel until it is one |
+| 4 | Is a slate a template or a record of work done? | Open. Open work is retired, but there is no archive and no foreign key |
+| 5 | Is cross-household sharing real? | Open. Still records requests and delivers nothing |
+| — | Do we add foreign keys? | Open. Uniqueness was added; keys were not |

@@ -1,24 +1,64 @@
 #!/usr/bin/env node
 /**
- * Demo seed for the v2 (Postgres, household) schema.
+ * Demo seed for the household schema.
  *
  *   DATABASE_URL=postgres://... AUTH_MODE=dev npm run seed
+ *   PGLITE_PATH=./data/pglite AUTH_MODE=dev npm run seed    # embedded, no container
+ *
+ * `.env.local` is read like the app reads it, but a value given on the command
+ * line always wins; a `PGLITE_PATH=...` on the command line also selects the
+ * embedded driver even when `.env.local` carries a `DATABASE_URL`.
  *
  * Idempotent: each demo household is deleted and rebuilt, so re-running is safe
- * and anything you created by hand survives.
+ * and anything you created by hand survives. The rebuild deletes the household's
+ * chores too — most of those tables carry no foreign key, so a plain household
+ * delete would leave the old slates and jobs behind.
+ *
+ * What a seeded household gets, so the scheduler has something to do:
+ *
+ *   - people, with a PIN every time and a dev-mode email for the 13-and-over
+ *   - tasks
+ *   - three slates: a **daily** slate that pre-builds today's list (so reports,
+ *     points and the review queue are not empty), a **Tue/Fri** slate, and an
+ *     `all`-mode slate that gives every cast member their own copy
+ *   - a rotation for each slate
+ *
+ * The Tue/Fri and `all` slates have no list, which is the point: press
+ * "Generate now" (or let the scheduler run) and their chores appear. See
+ * docs/CHORE_GENERATION.md.
  *
  * Ages drive auth, per the product rule: 13 and over have an email identity,
  * children under 13 are PIN-only and carry no email at all.
  */
+import fs from "node:fs";
+import path from "node:path";
 import { randomBytes, randomUUID, pbkdf2Sync } from "node:crypto";
-import pg from "pg";
+import dotenv from "dotenv";
 
-const connectionString = process.env.DATABASE_URL;
-if (!connectionString) {
-  console.error("DATABASE_URL is required");
+// Read `.env.local` the way the app and the suite do, but *without* writing it
+// into `process.env`: an explicit `PGLITE_PATH=... npm run seed` must win over a
+// `DATABASE_URL` sitting in the file, and vice versa. Per-variable precedence is
+// the shell first, then the file.
+const fileEnv = dotenv.config({ path: ".env.local", processEnv: {}, quiet: true }).parsed ?? {};
+const env = (key) => process.env[key] ?? fileEnv[key];
+
+const databaseUrl = env("DATABASE_URL");
+const pglitePath = env("PGLITE_PATH");
+
+// A PGLITE_PATH typed on the command line selects the embedded driver, because
+// that is the one a human just asked for; otherwise a configured DATABASE_URL
+// means Postgres, and no database at all means no seed.
+const useEmbedded = Boolean(process.env.PGLITE_PATH) || !databaseUrl;
+
+if (useEmbedded && !pglitePath) {
+  console.error(
+    "[seed] No database configured.\n" +
+      "       Set DATABASE_URL (docker compose up -d postgres) or\n" +
+      "       PGLITE_PATH=./data/pglite to seed an embedded Postgres file.",
+  );
   process.exit(1);
 }
-if (process.env.AUTH_MODE !== "dev" && !process.argv.includes("--force")) {
+if (env("AUTH_MODE") !== "dev" && !process.argv.includes("--force")) {
   console.error("Refusing to seed outside dev mode. Pass --force if you mean it.");
   process.exit(1);
 }
@@ -44,6 +84,20 @@ function pinFor(name) {
   for (const ch of name) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
   return Array.from({ length: 4 }, (_, i) => PIN_EMOJI_IDS[(seed + i * 7) % PIN_EMOJI_IDS.length]);
 }
+
+// ─── Demo data ──────────────────────────────────────────────────────
+//
+// Task names are unique per household; slate task lists reference them by name
+// and the seed fails loudly on a typo instead of generating a slate with a task
+// set that is quietly smaller than it looks.
+//
+// `slates[0]` is the "today" slate: it is the one whose list is pre-built, so
+// index 0 is load-bearing. The rest are left empty for the scheduler.
+//
+// `schedule` is the JSON the slate editor writes (see src/lib/schedule.ts);
+// `daysOfWeek` is 0 = Sunday. Tuesday is 2, Friday is 5.
+const TUE_FRI = { type: "weekly", daysOfWeek: [2, 5], interval: 1 };
+const MON_WED_FRI = { type: "weekly", daysOfWeek: [1, 3, 5], interval: 1 };
 
 const HOUSEHOLDS = [
   {
@@ -71,6 +125,32 @@ const HOUSEHOLDS = [
       ["Walk the dog", 4, false],
       ["Clean your room", 10, true],
     ],
+    slates: [
+      {
+        name: "Today's chores",
+        description: "The everyday reset, one person a day.",
+        frequency: "daily",
+        mode: "rotate",
+        cast: ["Greg Brady", "Marcia Brady", "Peter Brady"],
+        tasks: ["Set the table", "Clear the dishes", "Mow the lawn"],
+      },
+      {
+        name: "Bins & yard",
+        description: "Twice a week, before the truck comes.",
+        schedule: TUE_FRI,
+        mode: "rotate",
+        cast: ["Greg Brady", "Marcia Brady", "Peter Brady", "Jan Brady"],
+        tasks: ["Take out the trash"],
+      },
+      {
+        name: "Everyone's own room",
+        description: "Each person tidies their own.",
+        schedule: MON_WED_FRI,
+        mode: "all",
+        cast: ["Greg Brady", "Marcia Brady", "Peter Brady", "Jan Brady"],
+        tasks: ["Clean your room"],
+      },
+    ],
   },
   {
     slug: "partridge",
@@ -93,6 +173,32 @@ const HOUSEHOLDS = [
       ["Practice your instrument", 10, false],
       ["Pack your lunch", 4, false],
     ],
+    slates: [
+      {
+        name: "Today's chores",
+        description: "Kitchen basics, one person a day.",
+        frequency: "daily",
+        mode: "rotate",
+        cast: ["Keith Partridge", "Laurie Partridge", "Danny Partridge"],
+        tasks: ["Load the dishwasher", "Feed the cat"],
+      },
+      {
+        name: "Music practice",
+        description: "Twice a week, and the band is watching.",
+        schedule: TUE_FRI,
+        mode: "rotate",
+        cast: ["Keith Partridge", "Laurie Partridge", "Danny Partridge", "Tracy Partridge"],
+        tasks: ["Practice your instrument"],
+      },
+      {
+        name: "Everyone's lunch",
+        description: "Each person packs their own.",
+        schedule: MON_WED_FRI,
+        mode: "all",
+        cast: ["Keith Partridge", "Laurie Partridge", "Danny Partridge", "Tracy Partridge"],
+        tasks: ["Pack your lunch"],
+      },
+    ],
   },
   {
     slug: "bower",
@@ -113,6 +219,32 @@ const HOUSEHOLDS = [
       ["Water the plants", 4, false],
       ["Put away your toys", 3, false],
     ],
+    slates: [
+      {
+        name: "Today's chores",
+        description: "The evening reset.",
+        frequency: "daily",
+        mode: "rotate",
+        cast: ["Samantha Micelli", "Jonathan Bower"],
+        tasks: ["Set the table", "Tidy the living room"],
+      },
+      {
+        name: "Plants",
+        description: "Twice a week, or they droop.",
+        schedule: TUE_FRI,
+        mode: "rotate",
+        cast: ["Samantha Micelli", "Jonathan Bower"],
+        tasks: ["Water the plants"],
+      },
+      {
+        name: "Everyone's own things",
+        description: "Each person puts their own away.",
+        schedule: MON_WED_FRI,
+        mode: "all",
+        cast: ["Samantha Micelli", "Jonathan Bower"],
+        tasks: ["Put away your toys"],
+      },
+    ],
   },
   {
     slug: "micelli",
@@ -127,29 +259,330 @@ const HOUSEHOLDS = [
     tasks: [
       ["Make your bed", 3, false],
       ["Take out the recycling", 5, false],
+      ["Tidy your room", 4, false],
+    ],
+    slates: [
+      {
+        name: "Today's chores",
+        description: "Two people, one household, every day.",
+        frequency: "daily",
+        mode: "rotate",
+        cast: ["Samantha Micelli"],
+        tasks: ["Take out the recycling"],
+      },
+      {
+        name: "Bed making",
+        description: "Twice a week.",
+        schedule: TUE_FRI,
+        mode: "rotate",
+        cast: ["Samantha Micelli"],
+        tasks: ["Make your bed"],
+      },
+      {
+        name: "Everyone's own room",
+        description: "Each person tidies their own.",
+        schedule: MON_WED_FRI,
+        mode: "all",
+        cast: ["Samantha Micelli"],
+        tasks: ["Tidy your room"],
+      },
     ],
   },
 ];
 
-const pool = new pg.Pool({ connectionString, max: 1 });
-const client = await pool.connect();
+// ─── Database ───────────────────────────────────────────────────────
+
+/**
+ * One query shape over either driver: `pg` for a real Postgres, PGlite when
+ * `PGLITE_PATH` is set, so a dev laptop without Docker can still seed. Both
+ * return `{ rows }`, which is all this script reads. `exec` is separate because
+ * PGlite only runs multi-statement SQL (the migrations) through it.
+ */
+async function connect() {
+  if (!useEmbedded) {
+    const mod = await import("pg");
+    const pg = mod.default ?? mod;
+    const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
+    const client = await pool.connect();
+    return {
+      // Never print the password half of the URL.
+      label: databaseUrl.replace(/\/\/[^@/]*@/, "//***@"),
+      query: (sql, params = []) => client.query(sql, params),
+      exec: (sql) => client.query(sql),
+      close: async () => {
+        client.release();
+        await pool.end();
+      },
+    };
+  }
+
+  const { PGlite } = await import("@electric-sql/pglite");
+  const client = new PGlite(pglitePath);
+  await client.waitReady;
+  return {
+    label: `pglite:${pglitePath}`,
+    query: (sql, params = []) => client.query(sql, params),
+    exec: (sql) => client.exec(sql),
+    close: () => client.close(),
+  };
+}
+
+/**
+ * Apply migrations the way `npm run db:migrate` does — a fresh PGlite file has
+ * no tables, and a half-migrated Postgres should fail here rather than three
+ * statements later with "relation households does not exist".
+ */
+async function ensureSchema(db) {
+  const dir = path.join(process.cwd(), "db", "migrations");
+  const files = fs
+    .readdirSync(dir)
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
+
+  await db.exec(
+    "create table if not exists schema_migrations (version text primary key, applied_at timestamptz not null default now())",
+  );
+
+  let applied = 0;
+  for (const file of files) {
+    const { rows } = await db.query("select 1 from schema_migrations where version = $1", [file]);
+    if (rows.length > 0) continue;
+    const sql = fs.readFileSync(path.join(dir, file), "utf8");
+    await db.exec(
+      `begin;\n${sql}\ninsert into schema_migrations (version) values ('${file.replace(/'/g, "''")}');\ncommit;`,
+    );
+    console.log(`[seed] applied migration ${file}`);
+    applied += 1;
+  }
+  if (applied === 0) console.log(`[seed] schema up to date (${files.length} migrations)`);
+}
+
+function todayIn(timezone) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const part = (type) => parts.find((p) => p.type === type).value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+/** A list's day is stored as that day's UTC midnight — see `startOfLocalDay(key, "UTC")`. */
+function utcMidnightOf(dayKey) {
+  return `${dayKey}T00:00:00.000Z`;
+}
 
 const now = () => new Date().toISOString();
 const newId = (prefix) => `${prefix}-${randomUUID()}`;
-
-async function q(sql, params = []) {
-  return client.query(sql, params);
-}
+const slugify = (value) =>
+  value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
 
 function ageToYear(age) {
   return new Date().getUTCFullYear() - age;
 }
 
-async function seedHousehold(config) {
-  await q(`delete from households where slug = $1`, [config.slug]);
-  await q(`delete from users where id like $1`, [`seed-${config.slug}-%`]);
+// ─── Seeding ────────────────────────────────────────────────────────
 
+let q;
+
+/**
+ * Remove everything the last run left behind for this household.
+ *
+ * Only `memberships`, `household_links`, `sessions` and `auth_identities` carry
+ * foreign keys; `slates`, `lists`, `jobs`, `tasks` and their joins do not, so
+ * deleting the `households` row alone would leave the previous run's chores in
+ * place and the demo would show two of everything.
+ */
+async function deleteHouseholdData(householdId) {
+  const jobScope = "select id from jobs where list_id in (select id from lists where household_id = $1)";
+  const listScope = "select id from lists where household_id = $1";
+  const slateScope = "select id from slates where household_id = $1";
+
+  const statements = [
+    `delete from job_history where job_id in (${jobScope})`,
+    `delete from comments where job_id in (${jobScope})`,
+    `delete from job_subtasks where job_id in (${jobScope})`,
+    `delete from reviews where household_id = $1`,
+    `delete from photos where household_id = $1`,
+    `delete from list_tasks where list_id in (${listScope})`,
+    `delete from jobs where list_id in (${listScope})`,
+    `delete from lists where household_id = $1`,
+    `delete from swap_meet where slate_id in (${slateScope})`,
+    `delete from rotations where slate_id in (${slateScope})`,
+    `delete from slate_tags where slate_id in (${slateScope})`,
+    `delete from slate_tasks where slate_id in (${slateScope})`,
+    `delete from slates where household_id = $1`,
+    `delete from task_tags where task_id in (select id from tasks where household_id = $1)`,
+    `delete from subtasks where household_id = $1`,
+    `delete from tasks where household_id = $1`,
+    // The scheduler plans one unit per household per local day. A leftover
+    // `done` unit would make the next run report a clean no-op for today.
+    `delete from run_units where household_id = $1`,
+  ];
+
+  for (const sql of statements) await q(sql, [householdId]);
+}
+
+/**
+ * One slate and its cast. Task ids and slate-task ids are deterministic
+ * (`stask-<slate>-<task>`, the shape the API writes), so a demo bug is
+ * reproducible across re-seeds and reconcile/retirement key on the same ids a
+ * real household would have.
+ */
+async function seedSlate(config, slateConfig, householdId, tasksByName, peopleByName) {
+  const slateId = `seed-${config.slug}-slate-${slugify(slateConfig.name)}`;
+
+  await q(
+    `insert into slates (id, household_id, name, description, frequency, interval, schedule,
+                         assignment_mode, is_active, created_at, updated_at)
+     values ($1, $2, $3, $4, $5, 1, $6, $7, 1, $8, $8)`,
+    [
+      slateId,
+      householdId,
+      slateConfig.name,
+      slateConfig.description ?? null,
+      slateConfig.frequency ?? "weekly",
+      slateConfig.schedule ? JSON.stringify(slateConfig.schedule) : null,
+      slateConfig.mode ?? "rotate",
+      now(),
+    ],
+  );
+
+  const slateTasks = [];
+  for (const [index, taskName] of slateConfig.tasks.entries()) {
+    const task = tasksByName.get(taskName);
+    if (!task) {
+      throw new Error(
+        `slate "${slateConfig.name}" in household "${config.slug}" references unknown task "${taskName}"`,
+      );
+    }
+    const slateTaskId = `stask-${slateId}-${task.taskId}`;
+    await q(
+      `insert into slate_tasks (id, slate_id, task_id, points_override, "order")
+       values ($1, $2, $3, NULL, $4)`,
+      [slateTaskId, slateId, task.taskId, index],
+    );
+    slateTasks.push({ ...task, slateTaskId });
+  }
+
+  const cast = slateConfig.cast.map((name) => {
+    const person = peopleByName.get(name);
+    if (!person) {
+      throw new Error(
+        `slate "${slateConfig.name}" in household "${config.slug}" references unknown person "${name}"`,
+      );
+    }
+    return person;
+  });
+
+  for (const [order, person] of cast.entries()) {
+    await q(
+      `insert into rotations (id, slate_id, user_id, "order", holds_for, is_active)
+       values ($1, $2, $3, $4, 1, 1)`,
+      [newId("rot"), slateId, person.userId, order],
+    );
+  }
+
+  return { slateId, slateTasks, cast, mode: slateConfig.mode ?? "rotate", name: slateConfig.name };
+}
+
+/**
+ * Pre-build today's list for the first slate, the way generation would.
+ *
+ * This is what keeps reports, points totals and the review queue non-empty on a
+ * fresh database; the other two slates are left list-less on purpose so the
+ * scheduler's work is visible (press "Generate now" and they appear).
+ */
+async function seedTodaysList(householdId, slate, localDay, people) {
+  const listId = newId("list");
+  const dayInstant = utcMidnightOf(localDay);
+
+  await q(
+    `insert into lists (id, slate_id, household_id, name, start_date, end_date, period, status, created_at)
+     values ($1, $2, $3, $4, $5, NULL, 'day', 'active', $6)`,
+    [listId, slate.slateId, householdId, `List - ${localDay}`, dayInstant, now()],
+  );
+
+  // `rotate` gives one owner for the whole list; that owner is also the
+  // generation slot, which is what stops the next converge inserting duplicates.
+  const owner = slate.mode === "rotate" ? slate.cast[0] : null;
+  const jobs = [];
+
+  // The first chore is finished, and a verify-required one is waiting on a
+  // leader so the review queue is not empty; everything else is still open.
+  const reviewIndex = slate.slateTasks.findIndex((task, index) => index > 0 && task.verifyRequired);
+
+  for (const [index, task] of slate.slateTasks.entries()) {
+    const slot = slate.mode === "all" ? slate.cast[index % slate.cast.length].userId : owner?.userId;
+    const assignedTo = slate.mode === "pool" ? null : slot;
+    const status = index === 0 ? "done" : index === reviewIndex ? "under_review" : "todo";
+    const jobId = newId("job");
+
+    await q(
+      `insert into list_tasks (id, list_id, slate_task_id, points_override) values ($1, $2, $3, NULL)`,
+      [newId("ltask"), listId, task.slateTaskId],
+    );
+    await q(
+      `insert into jobs (id, list_id, slate_task_id, assigned_to, name, description, points, status,
+                         verify_required, due_date, completed_at, generation_slot, created_at, updated_at)
+       values ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $12)`,
+      [
+        jobId,
+        listId,
+        task.slateTaskId,
+        assignedTo,
+        task.name,
+        task.points,
+        status,
+        task.verifyRequired ? 1 : 0,
+        dayInstant,
+        status === "done" ? now() : null,
+        slot ?? "pool",
+        now(),
+      ],
+    );
+
+    // Only states a person actually moved the job into get a history row. A
+    // `todo` job with a history row counts as "touched" to reconcile-on-edit,
+    // which is not what a freshly generated chore looks like.
+    if (status === "done") {
+      await q(
+        `insert into job_history (id, job_id, action, details, user_id, created_at)
+         values ($1, $2, 'completed', NULL, $3, $4)`,
+        [newId("jh"), jobId, assignedTo, now()],
+      );
+    }
+    if (status === "under_review") {
+      await q(
+        `insert into job_history (id, job_id, action, details, user_id, created_at)
+         values ($1, $2, 'submitted', NULL, $3, $4)`,
+        [newId("jh"), jobId, assignedTo, now()],
+      );
+      const reviewer = people.find((person) => person.role === "parent");
+      await q(
+        `insert into reviews (id, job_id, household_id, reviewer_id, status, notes, created_at, updated_at)
+         values ($1, $2, $3, $4, 'pending', NULL, $5, $5)`,
+        [newId("review"), jobId, householdId, reviewer?.userId ?? null, now()],
+      );
+    }
+
+    jobs.push({ id: jobId, status, name: task.name });
+  }
+
+  return { listId, jobs };
+}
+
+async function seedHousehold(config) {
   const householdId = `seed-${config.slug}`;
+
+  await deleteHouseholdData(householdId);
+  await q(`delete from households where id = $1`, [householdId]);
+  await q(`delete from users where id like $1`, [`${householdId}-%`]);
+
   await q(
     `insert into households (id, name, slug, timezone, week_start_day, teams_enabled, created_at, updated_at)
      values ($1, $2, $3, $4, $5, false, $6, $6)`,
@@ -158,7 +591,7 @@ async function seedHousehold(config) {
 
   const people = [];
   for (const person of config.people) {
-    const userId = `seed-${config.slug}-${person.name.toLowerCase().replace(/[^a-z]+/g, "-")}`;
+    const userId = `${householdId}-${slugify(person.name)}`;
     const email = person.age >= 13 ? `${person.name.split(" ")[0].toLowerCase()}@${config.domain}` : null;
     await q(
       `insert into users (id, email, name, birth_year, pin_hash, pin_set_at, created_at, updated_at)
@@ -180,92 +613,53 @@ async function seedHousehold(config) {
     people.push({ ...person, userId, email });
   }
 
-  // A slate with its tasks, so generation and rotations have something real.
-  const slateId = newId("slate");
-  await q(
-    `insert into slates (id, household_id, name, description, frequency, interval, is_active, created_at, updated_at)
-     values ($1, $2, $3, $4, 'weekly', 1, 1, $5, $5)`,
-    [slateId, householdId, "Weekly chores", "Everyone pitches in.", now()],
-  );
+  const peopleByName = new Map(people.map((person) => [person.name, person]));
 
-  const kids = people.filter((person) => person.role === "child");
-
-  // One list per slate per day (a unique index enforces it), so today's jobs all
-  // hang off the same list.
-  const listId = newId("list");
-  await q(
-    `insert into lists (id, slate_id, household_id, name, start_date, end_date, period, status, created_at)
-     values ($1, $2, $3, $4, $5, NULL, 'day', 'active', $5)`,
-    [listId, slateId, householdId, "Today's chores", now()],
-  );
-
-  for (const [index, [name, points, verifyRequired]] of config.tasks.entries()) {
-    const taskId = newId("task");
+  const tasksByName = new Map();
+  for (const [name, points, verifyRequired] of config.tasks) {
+    const taskId = `${householdId}-task-${slugify(name)}`;
     await q(
       `insert into tasks (id, household_id, name, description, points, archtype, is_active, verify_required, created_at, updated_at)
        values ($1, $2, $3, NULL, $4, 'job', 1, $5, $6, $6)`,
       [taskId, householdId, name, points, verifyRequired ? 1 : 0, now()],
     );
-    const slateTaskId = newId("st");
-    await q(
-      `insert into slate_tasks (id, slate_id, task_id, points_override, "order") values ($1, $2, $3, NULL, $4)`,
-      [slateTaskId, slateId, taskId, index],
-    );
-    const assignee = kids[index % kids.length];
-    const jobId = newId("job");
-    const done = index % 3 === 2;
-    await q(
-      `insert into jobs (id, list_id, slate_task_id, assigned_to, name, description, points, status, verify_required,
-                         completed_at, created_at, updated_at)
-       values ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $10)`,
-      [
-        jobId,
-        listId,
-        slateTaskId,
-        assignee.userId,
-        name,
-        points,
-        done ? "done" : "todo",
-        verifyRequired ? 1 : 0,
-        done ? now() : null,
-        now(),
-      ],
-    );
-    await q(
-      `insert into job_history (id, job_id, action, details, user_id, created_at)
-       values ($1, $2, $3, $4, $5, $6)`,
-      [newId("jh"), jobId, done ? "completed" : "created", name, assignee.userId, now()],
-    );
+    tasksByName.set(name, { taskId, name, points, verifyRequired });
   }
 
-  // One chore waiting on a grown-up, so the review screen is not empty.
-  const reviewer = people.find((person) => person.role === "parent");
-  const pending = await q(
-    `select j.id from jobs j join lists l on l.id = j.list_id
-      where l.household_id = $1 and j.verify_required = 1 limit 1`,
-    [householdId],
-  );
-  if (pending.rows[0] && reviewer) {
-    await q(
-      `insert into reviews (id, job_id, household_id, reviewer_id, status, notes, created_at, updated_at)
-       values ($1, $2, $3, $4, 'pending', NULL, $5, $5)`,
-      [newId("review"), pending.rows[0].id, householdId, reviewer.userId, now()],
-    );
+  const localDay = todayIn(config.timezone);
+  const slates = [];
+  for (const slateConfig of config.slates) {
+    slates.push(await seedSlate(config, slateConfig, householdId, tasksByName, peopleByName));
   }
 
-  return people;
+  await seedTodaysList(householdId, slates[0], localDay, people);
+
+  return { people, slates, localDay };
 }
 
+// ─── Run ────────────────────────────────────────────────────────────
+
+let db;
+
 try {
+  db = await connect();
+  q = db.query;
+
+  console.log(`[seed] ${db.label}`);
+  await ensureSchema(db);
+
   const seeded = {};
   for (const config of HOUSEHOLDS) {
     seeded[config.slug] = await seedHousehold(config);
-    console.log(`[seed] ${config.name}: ${seeded[config.slug].length} people`);
+    const { people, slates, localDay } = seeded[config.slug];
+    console.log(
+      `[seed] ${config.name}: ${people.length} people, ${slates.length} slates, today = ${localDay}`,
+    );
   }
 
   // Cross-household reporting demo: a two-sided link between Bower and Micelli.
-  const angela = seeded.bower.find((person) => person.name === "Angela Bower");
-  const tony = seeded.micelli.find((person) => person.name === "Tony Micelli");
+  const angela = seeded.bower.people.find((person) => person.name === "Angela Bower");
+  const tony = seeded.micelli.people.find((person) => person.name === "Tony Micelli");
   await q(`delete from household_links where household_id in ('seed-bower','seed-micelli')`);
   await q(
     `insert into household_links (id, household_id, linked_household_id, requested_by, approved_by, status, created_at, updated_at)
@@ -276,19 +670,32 @@ try {
 
   console.log("\nSign in with any password (dev mode):");
   for (const config of HOUSEHOLDS) {
-    const emails = seeded[config.slug].filter((person) => person.email).map((person) => person.email);
+    const emails = seeded[config.slug].people.filter((person) => person.email).map((person) => person.email);
     console.log(`  ${config.name}: ${emails.join(", ")}`);
   }
   console.log("\nUnder-13 members sign in from the tablet profile picker with their emoji PIN:");
   for (const config of HOUSEHOLDS) {
-    for (const person of seeded[config.slug].filter((p) => !p.email)) {
+    for (const person of seeded[config.slug].people.filter((p) => !p.email)) {
       console.log(`  ${person.name}: ${pinFor(person.name).join(" ")}`);
     }
   }
+
+  console.log("\nEach household has three slates:");
+  for (const slate of seeded.brady.slates) {
+    const shape =
+      slate.mode === "all" ? "everyone gets a copy" : "one person per turn";
+    console.log(`  ${slate.name} (${slate.mode}: ${shape})`);
+  }
+  console.log(
+    "\nThe daily slate already has today's list. The Tue/Fri and 'all' slates have none —\n" +
+      "press \"Generate now\" on the dashboard, or start the app with SCHEDULER_ENABLED=1\n" +
+      "and wait for the next tick, and their chores appear. See docs/CHORE_GENERATION.md.",
+  );
 } catch (err) {
+  // A connection failure lands here too: a stack trace over a refused connection
+  // tells the reader nothing that the driver's own message does not.
   console.error("[seed] failed:", err instanceof Error ? err.message : err);
   process.exitCode = 1;
 } finally {
-  client.release();
-  await pool.end();
+  await db?.close();
 }

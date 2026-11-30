@@ -12,8 +12,9 @@ This is the recommended setup flow for a brand-new family:
 4. **Create Tags** — Go to **Family** → **Tags** section. Create descriptive tags like "Kitchen", "Cleaning", "Chores" to categorize tasks.
 5. **Build Slates** — Navigate to **Slates**. Click the **+** button to create a slate (a chore template, e.g., "Kitchen Cleaning"). Then click **Configure Tasks & Tags** on the new slate to pick which specific tasks belong in it. You can also set auto-include rules based on tags.
 6. **Set Up Rotations** — Go to **Rotations**. Drag and drop family members onto slate columns to assign who does which chore each day. The rotation board ensures fair distribution.
-7. **Start Doing Chores** — As a child/member, go to **Jobs** to see your assigned chores. Click into a job and move it through the workflow: **Todo → Doing → Done**. Points are automatically awarded on completion.
-8. **Check Progress** — Visit **Reports** for daily/done/task/member breakdowns of completed work and points. View **Swap Meet** to share slates with other families.
+7. **Chores Appear On Their Own** — Once a slate is due, the scheduler creates today's list and its chores: at startup and every 15 minutes with `SCHEDULER_ENABLED=1`, or immediately when a leader presses **Generate now**. Saving a slate or rotation edit reconciles *today's* list in the same request, so the change is on the board at once. Full details: [How Chores Appear](CHORE_GENERATION.md).
+8. **Start Doing Chores** — As a child/member, go to **Jobs** to see your assigned chores. Click into a job and move it through the workflow: **Todo → Doing → Done**. Points are automatically awarded on completion.
+9. **Check Progress** — Visit **Reports** for daily/done/task/member breakdowns of completed work and points. View **Swap Meet** to share slates with other families.
 
 ## Authentication & Navigation
 
@@ -42,4 +43,5 @@ This is the recommended setup flow for a brand-new family:
 
 | Document | Description |
 |------|-------------|
-| [Chore Pipeline Gaps](CHORE_PIPELINE_GAPS.md) | Open questions on generation triggers, teams, slate deletion and cross-household sharing |
+| [How Chores Appear](CHORE_GENERATION.md) | The scheduler, "Generate now", reconcile-on-edit, and how to see it work on a fresh database |
+| [Chore Pipeline Gaps](CHORE_PIPELINE_GAPS.md) | Status of the chore pipeline: what was fixed (generation triggers, honest counts) and what is still open (teams, slate deletion, cross-household sharing, foreign keys) |
