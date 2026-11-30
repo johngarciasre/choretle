@@ -24,6 +24,11 @@ export interface SlateWithRotations {
   roomLocation?: string;
   frequency: string;
   interval: number;
+  /** `rotate` (one owner per occurrence), `all` (a copy each), `pool` (unassigned). */
+  assignmentMode?: string;
+  schedule?: string | null;
+  /** Forward projection of the weekday pattern, or null when nothing rotates. */
+  weekdayPattern?: { fixed: boolean; pattern: Array<{ weekday: number; userId: string }> } | null;
   assignments: UserRotation[];
 }
 

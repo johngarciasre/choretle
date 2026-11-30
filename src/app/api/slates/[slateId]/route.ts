@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { verifyAuth, canAuthor } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
+import { normaliseAssignmentMode } from "@/lib/slateMode";
 
 async function ownedSlate(rawDb: any, slateId: string, householdId: string): Promise<any> {
   return await rawDb.prepare(`SELECT * FROM slates WHERE id = ? AND household_id = ?`).get(slateId, householdId);
@@ -17,6 +18,8 @@ function normalize(slate: any) {
     frequency: slate.frequency,
     interval: slate.interval,
     schedule: slate.schedule,
+    assignmentMode: slate.assignment_mode || "rotate",
+    defaultDueDateOffset: slate.default_due_date_offset ?? 0,
     isActive: slate.is_active === 1 || slate.is_active === true,
   };
 }
@@ -62,18 +65,25 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
     }
 
     const slateId = (await params).slateId;
-    if (!await ownedSlate(rawDb, slateId, auth.householdId)) {
+    const existing = await ownedSlate(rawDb, slateId, auth.householdId);
+    if (!existing) {
       return NextResponse.json({ error: "Slate not found" }, { status: 404 });
     }
 
     const body = await request.json();
-    const { name, description, roomLocation, frequency, interval, schedule, defaultDueDateOffset, isActive } = body;
+    const { name, description, roomLocation, frequency, interval, schedule, assignmentMode, defaultDueDateOffset, isActive } = body;
 
     const scheduleStr = typeof schedule === "string" ? schedule : JSON.stringify(schedule);
+    // The column list is explicit: a field it does not name is silently dropped.
+    // An absent mode keeps the slate's current one instead of resetting it.
+    const mode = normaliseAssignmentMode(assignmentMode ?? existing.assignment_mode);
+    // Same for the due-date offset: an omitted field used to reach the driver as
+    // `undefined` and fail the whole update with a 500.
+    const dueOffset = defaultDueDateOffset ?? existing.default_due_date_offset ?? 0;
 
     await rawDb.prepare(
-      `UPDATE slates SET name = ?, description = ?, room_location = ?, frequency = ?, interval = ?, schedule = ?, default_due_date_offset = ?, is_active = ? WHERE id = ? AND household_id = ?`
-    ).run(name, description || null, roomLocation || null, frequency, interval, scheduleStr || null, defaultDueDateOffset, (isActive !== false) ? 1 : 0, slateId, auth.householdId);
+      `UPDATE slates SET name = ?, description = ?, room_location = ?, frequency = ?, interval = ?, schedule = ?, assignment_mode = ?, default_due_date_offset = ?, is_active = ? WHERE id = ? AND household_id = ?`
+    ).run(name, description || null, roomLocation || null, frequency, interval, scheduleStr || null, mode, dueOffset, (isActive !== false) ? 1 : 0, slateId, auth.householdId);
 
     const updated = await ownedSlate(rawDb, slateId, auth.householdId);
     return NextResponse.json(normalize(updated));

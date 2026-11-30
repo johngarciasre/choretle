@@ -3,6 +3,27 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { verifyAuth, canAuthor } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
+import { getHouseholdTimezone } from "@/lib/db/service";
+import { todayIn } from "@/lib/schedule";
+import { detectSlateTaskConflicts, type SlateTaskConflict } from "@/lib/slateConflicts";
+
+/**
+ * Same-day duplicates warn, never block (D24). Detection is additive: a broken
+ * detector must not turn a leader's save into a 500.
+ */
+async function conflictsOrNone(
+  householdId: string,
+  slateId: string,
+): Promise<{ checkedOn: string | null; conflicts: SlateTaskConflict[] }> {
+  try {
+    const today = todayIn(await getHouseholdTimezone(householdId));
+    const { day, conflicts } = await detectSlateTaskConflicts(householdId, slateId, today);
+    return { checkedOn: day, conflicts };
+  } catch (err) {
+    error({ err: String(err) }, "Slate conflict detection failed");
+    return { checkedOn: null, conflicts: [] };
+  }
+}
 
 async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId: string }> }) {
   try {
@@ -90,7 +111,10 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
       }
     }
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({
+      success: true,
+      ...(await conflictsOrNone(auth.householdId, slateId)),
+    });
   } catch (err) {
     const errMsg = String(err);
     error({ err: errMsg }, "Slate tasks PUT failed");

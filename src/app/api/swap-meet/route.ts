@@ -4,6 +4,9 @@ import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { verifyAuth } from "@/lib/auth";
 import { suspendTenant } from "@/db/tenant";
+import { getRotationSchedule, upcomingOccurrenceDates } from "@/lib/rotation";
+import { countListsBefore } from "@/lib/db/service";
+import { localDateOf } from "@/lib/schedule";
 
 async function GET(request: NextRequest) {
   try {
@@ -25,7 +28,27 @@ async function GET(request: NextRequest) {
     for (const slate of slates) {
       const rotations = await rawDb.prepare(`SELECT * FROM rotations WHERE slate_id = ?`).all(slate.id) as any[];
       if (!rotations || rotations.length === 0) continue;
-      const assignments = calculateUpcomingAssignments(rotations, today, daysAhead);
+
+      const normalized = rotations.map((r: any) => ({
+        id: r.id,
+        slateId: r.slate_id,
+        userId: r.user_id,
+        order: r.order,
+        holdsFor: r.holds_for,
+        isActive: Boolean(r.is_active),
+      }));
+
+      // The same occurrence-anchored counter the generator uses, so this
+      // preview cannot disagree with the rotation board. It is a forecast, not
+      // a commitment: a skipped generation would shift everything after it.
+      const thisDay = localDateOf(today, "UTC");
+      const occurrences = upcomingOccurrenceDates(slate, today, Math.max(1, Math.ceil(daysAhead / 7)));
+      const prior = await countListsBefore(slate.id, thisDay);
+      const assignments = getRotationSchedule(normalized, slate.id, occurrences, prior).map((entry) => ({
+        date: localDateOf(entry.date, "UTC"),
+        userId: entry.userId,
+      }));
+
       schedule.push({ slateId: slate.id, slateName: slate.name, frequency: slate.frequency,
         interval: slate.interval || 1, assignments });
     }
@@ -95,26 +118,6 @@ async function POST(request: NextRequest) {
     error({ err: String(err), stack: (err as Error).stack }, "Swap meet POST failed");
     return NextResponse.json({ error: "Failed to create swap meet entry" }, { status: 500 });
   }
-}
-
-function calculateUpcomingAssignments(rotations: any[], startDate: Date, daysAhead: number): any[] {
-  if (!rotations || rotations.length === 0) return [];
-  const assignments: any[] = [];
-  for (const rotation of rotations) {
-    let currentDate = new Date(startDate);
-    let dateStr = currentDate.toISOString().split("T")[0];
-    const endDate = new Date(startDate);
-    endDate.setDate(endDate.getDate() + daysAhead);
-    while (dateStr <= endDate.toISOString().split("T")[0]) {
-      assignments.push({ date: dateStr, userId: rotation.user_id ?? rotation.userId, isCurrent: false,
-        rotationId: rotation.id, order: rotation.order });
-      const next = new Date(currentDate);
-      next.setDate(next.getDate() + (rotation.holds_for || 1));
-      currentDate = next;
-      dateStr = currentDate.toISOString().split("T")[0];
-    }
-  }
-  return assignments.sort((a: any, b: any) => a.date.localeCompare(b.date));
 }
 
 const GET_impl = withTenant(GET);

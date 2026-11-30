@@ -3,6 +3,27 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { verifyAuth, canAuthor } from "@/lib/auth";
+import { getHouseholdTimezone } from "@/lib/db/service";
+import { todayIn } from "@/lib/schedule";
+import { detectSlateTaskConflicts, type SlateTaskConflict } from "@/lib/slateConflicts";
+
+/**
+ * Same-day duplicates warn, never block (D24). Tag auto-include is exactly the
+ * duplicate nobody authored, so the warning names the tag.
+ */
+async function conflictsOrNone(
+  householdId: string,
+  slateId: string,
+): Promise<{ checkedOn: string | null; conflicts: SlateTaskConflict[] }> {
+  try {
+    const today = todayIn(await getHouseholdTimezone(householdId));
+    const { day, conflicts } = await detectSlateTaskConflicts(householdId, slateId, today);
+    return { checkedOn: day, conflicts };
+  } catch (err) {
+    error({ err: String(err) }, "Slate conflict detection failed");
+    return { checkedOn: null, conflicts: [] };
+  }
+}
 
 async function ownedSlate(rawDb: any, slateId: string, householdId: string): Promise<any> {
   return await rawDb.prepare(`SELECT id FROM slates WHERE id = ? AND household_id = ?`).get(slateId, householdId);
@@ -69,7 +90,10 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
     const tags = await rawDb.prepare(
       `SELECT t.* FROM tags t INNER JOIN slate_tags st ON t.id = st.tag_id WHERE st.slate_id = ?`
     ).all(slateId) as any[];
-    return NextResponse.json(tags || []);
+    return NextResponse.json({
+      tags: tags || [],
+      ...(await conflictsOrNone(auth.householdId, slateId)),
+    });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Slate tags PUT failed");
     return NextResponse.json({ error: "Failed to update slate tags" }, { status: 500 });

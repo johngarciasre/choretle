@@ -5,8 +5,10 @@ import Link from "next/link";
 import { PageShell, PageHeader, EmptyState, PageLoader, Card, Badge } from "@/components/ui";
 import { TagPill, Button } from "@/components/ui";
 import { ScheduleEditor } from "@/components/ScheduleEditor";
-import { Trash2, Plus, X } from "lucide-react";
+import { Trash2, Plus, X, AlertTriangle } from "lucide-react";
 import { error } from "@/lib/logger";
+import { ASSIGNMENT_MODES, normaliseAssignmentMode, type AssignmentMode } from "@/lib/slateMode";
+import type { SlateTaskConflict } from "@/lib/slateConflicts";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
 interface Task {
@@ -40,6 +42,7 @@ interface Slate {
   frequency: string;
   interval: number;
   isActive: boolean;
+  assignmentMode?: AssignmentMode;
   taskCount?: number;
 }
 
@@ -83,12 +86,16 @@ export default function SlatesPage() {
 
   const [newSlateName, setNewSlateName] = useState("");
   const [newSlateSchedule, setNewSlateSchedule] = useState<Schedule | null>(null);
+  const [newSlateMode, setNewSlateMode] = useState<AssignmentMode>("rotate");
 
   const [buildingSlateId, setBuildingSlateId] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
 
   const [buildingSlateExplicitTaskIds, setBuildingSlateExplicitTaskIds] = useState<string[]>([]);
   const [buildingSlateAutoIncludeTagIds, setBuildingSlateAutoIncludeTagIds] = useState<string[]>([]);
+  // Same-day duplicate warning (D24): shown inline, never blocks the save.
+  const [slateConflicts, setSlateConflicts] = useState<SlateTaskConflict[]>([]);
+  const [conflictsCheckedOn, setConflictsCheckedOn] = useState<string | null>(null);
 
   // Slate builder search/filter state
 
@@ -121,7 +128,11 @@ export default function SlatesPage() {
       const res = await fetch(`/api/slates?householdId=${fid}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newSlateName, schedule: newSlateSchedule }),
+        body: JSON.stringify({
+          name: newSlateName,
+          schedule: newSlateSchedule,
+          assignmentMode: newSlateMode,
+        }),
         credentials: "include",
       });
 
@@ -130,6 +141,7 @@ export default function SlatesPage() {
       const data = await res.json();
       setSlates(prev => [...prev, data]);
       setNewSlateName("");
+      setNewSlateMode("rotate");
     } catch (err) {
       error({ err: err }, "Create slate failed");
       alert("Failed to create slate");
@@ -164,6 +176,8 @@ export default function SlatesPage() {
       const data = await res.json();
 
       setBuildingSlateId(slateId);
+      setSlateConflicts([]);
+      setConflictsCheckedOn(null);
       setBuildingSlateExplicitTaskIds(data.explicitTaskIds || []);
       setBuildingSlateAutoIncludeTagIds(data.autoIncludeTagIds || []);
     } catch (err) {
@@ -195,7 +209,14 @@ export default function SlatesPage() {
         return;
       }
 
-      setBuildingSlateId(null);
+      const saved = await res.json().catch(() => ({}));
+      const conflicts: SlateTaskConflict[] = Array.isArray(saved?.conflicts) ? saved.conflicts : [];
+      setSlateConflicts(conflicts);
+      setConflictsCheckedOn(saved?.checkedOn ?? null);
+
+      // The save already happened; a warning is not a reason to throw the
+      // leader's work away. Stay open so they can read it, then close.
+      if (conflicts.length === 0) setBuildingSlateId(null);
       fetchTasks();
     } catch (err) {
       error({ err: String(err) }, "Save slate failed");
@@ -224,8 +245,10 @@ export default function SlatesPage() {
               prev.includes(tagId) ? prev.filter(id => id !== tagId) : [...prev, tagId]
             )
           }
+          conflicts={slateConflicts}
+          conflictsCheckedOn={conflictsCheckedOn}
           onSave={handleSaveSlate}
-          onCancel={() => setBuildingSlateId(null)}
+          onCancel={() => { setBuildingSlateId(null); setSlateConflicts([]); }}
         />
       </PageShell>
     );
@@ -289,6 +312,9 @@ export default function SlatesPage() {
                   <div className="flex items-center gap-2">
                     <Badge status="neutral" className="text-xs px-2 py-0.5">{slate.frequency}</Badge>
                     <Badge status="points" className="text-xs px-2 py-0.5">Every {slate.interval} day{slate.interval > 1 ? "s" : ""}</Badge>
+                    <Badge status="neutral" className="text-xs px-2 py-0.5">
+                      {ASSIGNMENT_MODES.find(m => m.value === normaliseAssignmentMode(slate.assignmentMode))?.label}
+                    </Badge>
                   </div>
                   <Button variant="primary" onClick={() => handleStartBuilding(slate.id)}>
                     Configure Tasks &amp; Tags
@@ -347,6 +373,36 @@ export default function SlatesPage() {
               className="pt-2"
             />
 
+            {/* How the slate hands out its work (D19). One mode per slate. */}
+            <fieldset className="pt-2">
+              <legend className="block text-sm font-bold text-ink mb-1">Who does it?</legend>
+              <div className="space-y-2">
+                {ASSIGNMENT_MODES.map((mode) => (
+                  <label
+                    key={mode.value}
+                    className={`flex items-start gap-2 p-2.5 rounded-xl border-2 cursor-pointer transition ${
+                      newSlateMode === mode.value
+                        ? "border-grape bg-grape/5"
+                        : "border-ink/10 hover:border-grape/40"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="slate-assignment-mode"
+                      value={mode.value}
+                      checked={newSlateMode === mode.value}
+                      onChange={() => setNewSlateMode(mode.value)}
+                      className="mt-1 accent-grape"
+                    />
+                    <span>
+                      <span className="block text-sm font-bold text-ink">{mode.label}</span>
+                      <span className="block text-xs text-ink/60">{mode.description}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
             <div className="flex gap-3 pt-2">
               <Button variant="primary" onClick={() => { handleCreateSlate(); setShowCreateModal(false); }} className="flex-1 justify-center">
                 Create Slate
@@ -364,11 +420,21 @@ export default function SlatesPage() {
   );
 }
 
+/** "Tuesday" from a `YYYY-MM-DD` key, without trusting the browser's timezone. */
+function weekdayNameOf(localDate: string | null): string | null {
+  if (!localDate) return null;
+  const parsed = new Date(`${localDate}T12:00:00`);
+  if (isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleDateString(undefined, { weekday: "long" });
+}
+
 function SlateBuilderPage({
   tasks,
   tags,
   explicitTaskIds,
   autoIncludeTagIds,
+  conflicts,
+  conflictsCheckedOn,
   onToggleTask,
   onToggleTag,
   onSave,
@@ -378,6 +444,8 @@ function SlateBuilderPage({
   tags: Tag[];
   explicitTaskIds: string[];
   autoIncludeTagIds: string[];
+  conflicts: SlateTaskConflict[];
+  conflictsCheckedOn: string | null;
   onToggleTask: (taskId: string) => void;
   onToggleTag: (tagId: string) => void;
   onSave: () => void;
@@ -464,8 +532,39 @@ function SlateBuilderPage({
     );
   }
 
+  const conflictDay = weekdayNameOf(conflictsCheckedOn);
+
   return (
     <Card accent="coral" className="space-y-8 p-6">
+        {/* Same-day duplicates (D24): a warning, not a block. Both slates still
+            create their own chore; this only spares the leader discovering it
+            from a helper who was handed the same job twice. */}
+        {conflicts.length > 0 && (
+          <section
+            aria-live="polite"
+            className="rounded-xl border-2 border-sunny bg-sunny/15 p-4 space-y-2"
+          >
+            <h2 className="text-sm font-bold text-ink flex items-center gap-2">
+              <AlertTriangle size={16} aria-hidden="true" />
+              Saved — with a heads-up
+              {conflictDay ? ` for ${conflictDay}` : ""}
+            </h2>
+            <ul className="space-y-1.5">
+              {conflicts.map((conflict) => (
+                <li key={conflict.taskId} className="text-xs text-ink/80">
+                  <span className="font-bold">{conflict.taskName}</span>
+                  {conflict.viaTag ? ` (pulled in by the ${conflict.viaTag} tag)` : ""} is also in{" "}
+                  <span className="font-bold">{conflict.slateNames.join(", ")}</span>, which also runs
+                  {conflictDay ? ` ${conflictDay}` : " that day"} — each slate will create its own chore.
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-ink/60">
+              Nothing was removed. If you only want one copy, take the task out of one of the slates.
+            </p>
+          </section>
+        )}
+
         {/* Search Bar */}
         <section>
           <input
@@ -604,10 +703,10 @@ function SlateBuilderPage({
         {/* Action Buttons */}
         <section className="flex gap-4 pt-4 border-t border-ink/10">
           <Button variant="primary" onClick={onSave}>
-            Save Slate Configuration
+            {conflicts.length > 0 ? "Save Again" : "Save Slate Configuration"}
           </Button>
           <Button variant="ghost" onClick={onCancel}>
-            Cancel
+            {conflicts.length > 0 ? "Done" : "Cancel"}
           </Button>
         </section>
     </Card>

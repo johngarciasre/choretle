@@ -129,6 +129,40 @@ export function startOfLocalDay(localDate: string, timezone: string): Date {
   return new Date(guess);
 }
 
+// ─── Week numbering ──────────────────────────────────────────────────
+
+const DAY_MS = 1000 * 60 * 60 * 24;
+
+/**
+ * Which Monday-to-Sunday week a calendar date falls in, counted from a fixed
+ * epoch (the Monday of the week that starts 1969-12-29).
+ *
+ * "Every N weeks" is measured from here, never from Jan 1 of the year in
+ * question: resetting the counter every January makes `interval > 1` skip or
+ * repeat a week at the year boundary, and `Math.round(ms / week)` is not even
+ * aligned to a week edge. The date's own calendar fields are used, so this
+ * agrees with the weekday maths everywhere else in this file.
+ */
+export function weekIndexOfDate(date: Date): number {
+  const dayNumber = Math.floor(
+    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS,
+  );
+  // 1970-01-01 is a Thursday; +3 moves the week boundary to Monday.
+  return Math.floor((dayNumber + 3) / 7);
+}
+
+/**
+ * Add whole days to a day key.
+ *
+ * Key arithmetic, not instant arithmetic: a `YYYY-MM-DD` key names a calendar
+ * day in some wall clock, and adding a day to it never crosses a DST gap the
+ * way `+ 24h` on an instant does. The household's timezone is not needed here.
+ */
+export function addDaysToLocalDate(localDate: string, days: number): string {
+  const [year, month, day] = parseLocalDate(localDate);
+  return new Date(Date.UTC(year, month - 1, day) + days * DAY_MS).toISOString().slice(0, 10);
+}
+
 // ─── Defaults & Helpers ──────────────────────────────────────────────
 
 export function defaultSchedule(type: Schedule["type"] = "weekly"): Schedule {
@@ -340,14 +374,12 @@ export function shouldGenerateOnDate(schedule: Schedule | null, date: Date): boo
   switch (schedule.type) {
     case "weekly": {
       const days = schedule.daysOfWeek || [1];
-      const interval = schedule.interval || 1;
+      const interval = Math.max(1, schedule.interval || 1);
       if (!days.includes(date.getDay())) return false;
-      // Check interval alignment: the date must be a multiple of interval weeks from a reference point
-      // Use Jan 1 of the same year as reference
-      const startOfYear = new Date(date.getFullYear(), 0, 1);
-      const diffMs = date.getTime() - startOfYear.getTime();
-      const diffWeeks = Math.round(diffMs / (7 * 24 * 60 * 60 * 1000));
-      return diffWeeks % interval === 0;
+      // Interval alignment: the date must fall in a week that is a multiple of
+      // `interval` away from the fixed epoch. Consecutive weeks therefore
+      // differ by exactly one, including across a year boundary.
+      return weekIndexOfDate(date) % interval === 0;
     }
 
     case "monthly-day": {

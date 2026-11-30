@@ -1,10 +1,19 @@
 "use client";
 
 import { useState, useCallback } from "react";
-import { Save, Clock, Users, PanelsLeftRight } from "lucide-react";
+import { Save, Clock, Users, PanelsLeftRight, Lock, Unlock, Hand, X } from "lucide-react";
 import type { UserRotation, SlateWithRotations, RotationAssignment } from "./AssignmentCard";
 import AssignmentCard from "./AssignmentCard";
 import { getAvatarEmoji } from "@/lib/avatar";
+import { describeWeekdayPattern, type WeekdayPatternEntry } from "@/lib/rotation";
+import type { AssignmentMode } from "@/lib/slateMode";
+
+/** Short form of the mode, for the board's meta row. */
+const MODE_LABELS: Record<AssignmentMode, string> = {
+  rotate: "One at a time, rotating",
+  all: "Everyone gets a copy",
+  pool: "First to claim",
+};
 
 interface RotationBoardProps {
   householdName: string;
@@ -279,6 +288,21 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
           <div className="space-y-4">
             {slates.map((slate, slateIndex) => {
               const accent = accentStyles[slateIndex % accentStyles.length];
+              const mode: AssignmentMode =
+                slate.assignmentMode === "all" || slate.assignmentMode === "pool"
+                  ? slate.assignmentMode
+                  : "rotate";
+              const modeLabel = MODE_LABELS[mode];
+              // The forecast is computed server-side from the same occurrence
+              // counter generation uses. Null means nothing rotates, so no icon.
+              const patternInfo = slate.weekdayPattern ?? null;
+              const patternLabel =
+                patternInfo && patternInfo.fixed
+                  ? describeWeekdayPattern(
+                      patternInfo.pattern as WeekdayPatternEntry[],
+                      (userId) => slate.assignments.find((a) => a.userId === userId)?.userName ?? "",
+                    )
+                  : "The weekday pattern varies — people move between days.";
               return (
                 <div
                   key={slate.id}
@@ -304,6 +328,19 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
                           {slate.roomLocation}
                         </span>
                       )}
+                      {/* D18: gray, always visible, information rather than status.
+                          Present only when something rotates and the pattern is
+                          known; the words live in title/aria-label. */}
+                      {patternLabel && patternInfo && (
+                        <span
+                          className="text-ink/40"
+                          title={patternLabel}
+                          aria-label={patternLabel}
+                          role="img"
+                        >
+                          {patternInfo.fixed ? <Lock size={14} /> : <Unlock size={14} />}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -312,10 +349,15 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
                     <span className={`text-xs px-2 py-0.5 rounded-full capitalize font-bold border ${accent.badge}`}>
                       {slate.frequency}
                     </span>
-                    <span className="text-xs flex items-center gap-1 text-ink/60">
-                      <Clock size={12} />
-                      Every {slate.interval} day{slate.interval > 1 ? "s" : ""}
+                    <span className="text-xs text-ink/60 font-bold">
+                      {modeLabel}
                     </span>
+                    {mode !== "pool" && (
+                      <span className="text-xs flex items-center gap-1 text-ink/60">
+                        <Clock size={12} />
+                        Every {slate.interval} day{slate.interval > 1 ? "s" : ""}
+                      </span>
+                    )}
 
                     {/* Drop zone hint */}
                     {slate.assignments.length === 0 && !dragOverSlate && (
@@ -325,20 +367,69 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
                     )}
                   </div>
 
-                  {/* Assignments */}
+                  {/* Assignment body. Which control makes sense is the mode's
+                      business: `rotate` has turns to describe, `all` is a flat
+                      cast where order and holds mean nothing, and `pool` has no
+                      owner at all. */}
                   <div className="space-y-2">
-                    {slate.assignments.map((assignment) => (
-                      <AssignmentCard
-                        key={assignment.id ?? `${assignment.userId}-${slate.id}`}
-                        assignment={assignment}
-                        onDragStart={handleDragStart}
-                        onDragEnd={() => setDraggedUserId(null)}
-                        onEditInterval={(holdsFor: number) => {
-                          handleEditInterval(slate.id, assignment.userId, holdsFor);
-                        }}
-                        onRemove={() => handleRemoveAssignment(assignment.id, assignment.userId, slate.id)}
-                      />
-                    ))}
+                    {mode === "rotate" &&
+                      slate.assignments.map((assignment) => (
+                        <AssignmentCard
+                          key={assignment.id ?? `${assignment.userId}-${slate.id}`}
+                          assignment={assignment}
+                          onDragStart={handleDragStart}
+                          onDragEnd={() => setDraggedUserId(null)}
+                          onEditInterval={(holdsFor: number) => {
+                            handleEditInterval(slate.id, assignment.userId, holdsFor);
+                          }}
+                          onRemove={() => handleRemoveAssignment(assignment.id, assignment.userId, slate.id)}
+                        />
+                      ))}
+
+                    {mode === "all" && slate.assignments.length > 0 && (
+                      <>
+                        <p className="text-xs text-ink/50">
+                          Everyone below gets their own copy — no turns, no order.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {slate.assignments.map((assignment) => (
+                            <span
+                              key={assignment.id ?? `${assignment.userId}-${slate.id}`}
+                              draggable
+                              onDragStart={(e) => handleDragStart(e, assignment.userId)}
+                              onDragEnd={() => setDraggedUserId(null)}
+                              className="inline-flex items-center gap-2 pl-1.5 pr-1 py-1 rounded-full bg-white border-2 border-ink/10 text-sm font-bold text-ink cursor-grab active:cursor-grabbing"
+                            >
+                              {assignment.userAvatarUrl ? (
+                                <img
+                                  src={assignment.userAvatarUrl}
+                                  alt=""
+                                  className="w-6 h-6 rounded-full object-cover object-top"
+                                  draggable={false}
+                                />
+                              ) : (
+                                <span aria-hidden="true">{getAvatarEmoji(assignment.userId).emoji}</span>
+                              )}
+                              {assignment.userName || "Unnamed"}
+                              <button
+                                onClick={() => handleRemoveAssignment(assignment.id, assignment.userId, slate.id)}
+                                aria-label={`Remove ${assignment.userName || "this person"} from ${slate.name}`}
+                                className="text-ink/30 hover:text-coral transition"
+                              >
+                                <X size={12} />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </>
+                    )}
+
+                    {mode === "pool" && (
+                      <p className="text-sm text-ink/60 flex items-center gap-2">
+                        <Hand size={14} aria-hidden="true" />
+                        One unassigned job — whoever claims it keeps it. No rotation to cast.
+                      </p>
+                    )}
 
                     {/* Empty drop zone indicator */}
                     {slate.assignments.length === 0 && (

@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { verifyAuth, canAuthor } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
+import { normaliseAssignmentMode } from "@/lib/slateMode";
 
 async function GET(request: NextRequest) {
   try {
@@ -41,6 +42,7 @@ async function GET(request: NextRequest) {
       frequency: s.frequency,
       interval: s.interval,
       schedule: s.schedule,
+      assignmentMode: s.assignment_mode || "rotate",
       isActive: s.is_active === 1 || s.is_active === true,
       taskCount: s.taskCount || 0,
     }));
@@ -64,7 +66,7 @@ async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { name, description, roomLocation, frequency, interval, schedule, defaultDueDateOffset, isActive } = body;
+    const { name, description, roomLocation, frequency, interval, schedule, assignmentMode, defaultDueDateOffset, isActive } = body;
 
     const householdId = auth.householdId;
     if (!householdId) {
@@ -82,10 +84,16 @@ async function POST(request: NextRequest) {
 
     const slateId = crypto.randomUUID();
 
+    // Three ways a slate hands out work: one owner per occurrence (`rotate`),
+    // everyone gets a copy (`all`), or one unassigned grab (`pool`). The
+    // migration's check constraint is the real validation; this keeps a typo
+    // from becoming a rejected write with a 500 behind it.
+    const mode = normaliseAssignmentMode(assignmentMode);
+
     // Use raw SQL to avoid Drizzle ORM issues with boolean/int conversion
     const scheduleStr = typeof schedule === "string" ? schedule : JSON.stringify(schedule);
     const stmt = await rawDb.prepare(
-      `INSERT INTO slates (id, name, household_id, description, room_location, frequency, interval, schedule, default_due_date_offset, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO slates (id, name, household_id, description, room_location, frequency, interval, schedule, assignment_mode, default_due_date_offset, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
 
     stmt.run(
@@ -97,6 +105,7 @@ async function POST(request: NextRequest) {
       frequency || "weekly",
       interval || 1,
       scheduleStr || null,
+      mode,
       defaultDueDateOffset || 0,
       (isActive !== false) ? 1 : 0,
     );

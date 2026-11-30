@@ -228,18 +228,6 @@ export async function getSlateById(id: string) {
   return res || null;
 }
 
-export async function createSlate(data: any) {
-  const rawDb = await ensureDb();
-  if (!rawDb) return null;
-  const now = nowISO();
-  const id = `slate-${crypto.randomUUID()}`;
-  await rawDb.prepare(
-    `INSERT INTO slates (id, household_id, name, description, room_location, frequency, interval, default_due_date_offset, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, 'weekly', 1, 0, 1, ?, ?)`
-  ).run(id, data.household_id, data.name, data.description || null, now, now);
-  const res = await rawDb.prepare(`SELECT * FROM slates WHERE id = ?`).get(id) as any;
-  return res || null;
-}
-
 export async function updateSlate(id: string, data: Partial<any>) {
   const rawDb = await ensureDb();
   if (!rawDb) return null;
@@ -423,6 +411,23 @@ export async function getListBySlateAndExactDate(slateId: string, localDate: str
   return res || null;
 }
 
+/**
+ * How many of the slate's occurrences already exist before `localDate`.
+ *
+ * This is the rotation counter (D16). It is derived from the lists themselves —
+ * the ledger — rather than kept in a cursor, so a missed or repeated run cannot
+ * leave the rotation out of step with the work that was actually created.
+ */
+export async function countListsBefore(slateId: string, localDate: string): Promise<number> {
+  const rawDb = await ensureDb();
+  if (!rawDb) return 0;
+  const dayStart = startOfLocalDay(localDate, "UTC").toISOString();
+  const row = await rawDb.prepare(
+    `SELECT count(*)::int AS n FROM lists WHERE slate_id = ? AND start_date < ?`
+  ).get(slateId, dayStart) as any;
+  return row?.n ?? 0;
+}
+
 export async function getRotationsBySlate(slateId: string) {
   const rawDb = await ensureDb();
   if (!rawDb) return [];
@@ -471,14 +476,24 @@ export async function resolveSlateTaskSet(slateId: string) {
   // If no explicit tasks and no tags, return empty
   if ((explicitTasksResult?.length || 0) === 0 && tagIdList.length === 0) return [];
 
-  // Fetch tag-matched tasks
-  const tagMatchedTasks: Array<{ taskId: string; taskName: string; points: number }> = [];
+  // Fetch tag-matched tasks. The rows are snake_case, so normalise them here —
+  // reading `task_id` as `taskId` further down inserted a null `task_id` and
+  // broke every slate that used tag auto-include.
+  const tagMatchedTasks: Array<{ taskId: string; taskName: string; points: number; taskSchedule: string | null }> = [];
   if (tagIdList.length > 0) {
     const placeholders = tagIdList.map(() => "?").join(",");
     const matched = await rawDb.prepare(
-      `SELECT DISTINCT t.id as task_id, t.name as task_name, t.points FROM tasks t INNER JOIN task_tags tt ON t.id = tt.task_id WHERE tt.tag_id IN (${placeholders})`
+      `SELECT DISTINCT t.id as task_id, t.name as task_name, t.points, t.schedule as task_schedule FROM tasks t INNER JOIN task_tags tt ON t.id = tt.task_id WHERE tt.tag_id IN (${placeholders})`
     ).all(...tagIdList) as any[];
-    if (matched) tagMatchedTasks.push(...matched);
+    for (const row of matched || []) {
+      if (!row?.task_id) continue;
+      tagMatchedTasks.push({
+        taskId: row.task_id,
+        taskName: row.task_name,
+        points: row.points ?? 0,
+        taskSchedule: row.task_schedule ?? null,
+      });
+    }
   }
 
   // Dedupe by taskId: explicit rows take priority over tag-matched
@@ -516,7 +531,7 @@ export async function resolveSlateTaskSet(slateId: string) {
       pointsOverride: task.points,
       order: 0,
       isExplicit: false,
-      taskSchedule: null,
+      taskSchedule: task.taskSchedule,
     });
   }
 

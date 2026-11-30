@@ -12,7 +12,7 @@
  * top-up and uses the same conflict key.
  */
 import { getDb, withTx } from "@/db";
-import { getListBySlateAndExactDate, getHouseholdTimezone, getSlateById, getRotationsBySlate, resolveSlateTaskSet } from "@/lib/db/service";
+import { countListsBefore, getListBySlateAndExactDate, getHouseholdTimezone, getSlateById, getRotationsBySlate, resolveSlateTaskSet } from "@/lib/db/service";
 import { shouldGenerateList } from "./points";
 import { shouldGenerateOnDate, startOfLocalDay, todayIn } from "./schedule";
 import { getRotationForDate } from "./rotation";
@@ -89,19 +89,23 @@ function castOf(rotations: ReturnType<typeof normalizeRotations>): string[] {
  *
  * `rotate` with no rotation rows behaves as `pool`, which is exactly what the
  * app did before the modes existed, so no slate changed behavior.
+ *
+ * The owner in `rotate` comes from the occurrence counter (D16): the caller
+ * counts the slate's earlier lists and passes the count in, so the assignment
+ * is a function of occurrences, not of calendar days.
  */
 export function planSlateJobs(
   slate: any,
   slateTasks: any[],
   rotations: ReturnType<typeof normalizeRotations>,
-  targetDate: Date,
+  priorOccurrences: number = 0,
 ): PlannedJob[] {
   const mode = slate?.assignment_mode === "all" || slate?.assignment_mode === "pool"
     ? slate.assignment_mode
     : "rotate";
   const cast = castOf(rotations);
   const owner = mode === "rotate" && cast.length > 0
-    ? getRotationForDate(rotations, slate.id, targetDate)
+    ? getRotationForDate(rotations, slate.id, priorOccurrences)
     : null;
 
   const planned: PlannedJob[] = [];
@@ -127,7 +131,7 @@ export function planSlateJobs(
 }
 
 /** Per-task schedules filter a slate's task set for one day. */
-function tasksForDay(slateTasks: any[], targetDate: Date): any[] {
+export function tasksForDay(slateTasks: any[], targetDate: Date): any[] {
   return slateTasks.filter((st: any) => {
     if (!st.taskSchedule) return true; // No task schedule — the slate decides
     try {
@@ -164,6 +168,24 @@ export async function generateForSlateDay(
   }
 
   const slate = await getSlateById(slateId);
+  if (!slate) return EMPTY;
+
+  // A slate is the unit of recurrence (D15): its own `schedule` decides whether
+  // this day is an occurrence, falling back to `frequency`/`interval` when it
+  // has none. Checked here as well as in the sweep so that every caller —
+  // including P5's per-slate catch-up — gets the same answer.
+  const due = shouldGenerateList(
+    {
+      isActive: Boolean(slate.is_active ?? slate.isActive),
+      createdAt: slate.created_at ?? slate.createdAt,
+      frequency: slate.frequency,
+      interval: slate.interval,
+      schedule: slate.schedule,
+    },
+    localDate,
+  );
+  if (!due) return EMPTY;
+
   const slateTasks = await resolveSlateTaskSet(slateId);
   if (!slateTasks || slateTasks.length === 0) return EMPTY;
 
@@ -173,7 +195,11 @@ export async function generateForSlateDay(
   if (dueTasks.length === 0) return EMPTY;
 
   const rotations = normalizeRotations(await getRotationsBySlate(slateId), slateId);
-  const planned = planSlateJobs(slate, dueTasks, rotations, targetDate);
+  // Occurrence-anchored rotation (D16): the counter is the number of this
+  // slate's lists that already exist before this day. Derived from rows, never
+  // stored, so it cannot drift away from the lists it counts.
+  const priorOccurrences = await countListsBefore(slateId, localDate);
+  const planned = planSlateJobs(slate, dueTasks, rotations, priorOccurrences);
   if (planned.length === 0) return EMPTY;
 
   const created = await withTx(async (db) => {

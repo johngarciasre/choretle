@@ -3,6 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { verifyAuth, canAuthor } from "@/lib/auth";
+import { countListsBefore } from "@/lib/db/service";
+import { todayIn } from "@/lib/schedule";
+import { detectFixedWeekdays, upcomingOccurrenceDates } from "@/lib/rotation";
 
 async function GET(request: NextRequest) {
   try {
@@ -64,13 +67,51 @@ async function GET(request: NextRequest) {
       return { ...slate, assignments: uniqueAssignments };
     });
 
+    // The gray fixed/rotating indicator (D18). Computed here, from the same
+    // occurrence counter generation uses, so the icon cannot claim a pattern the
+    // generator will not produce. A slate with no rotation rows, or one in `all`
+    // / `pool` mode, has nothing rotating to describe → null, and no icon.
+    const timezone = household?.timezone || "UTC";
+    const todayKey = todayIn(timezone);
+    const todayDate = new Date(`${todayKey}T00:00:00`); // calendar fields = the key's
+    const slatedPatterns = await Promise.all(
+      (householdSlates || []).map(async (slate: any) => {
+        const mode = slate.assignment_mode === "all" || slate.assignment_mode === "pool"
+          ? slate.assignment_mode
+          : "rotate";
+        const rotationsForSlate = enrichedRotations.filter((r: any) => r.slateId === slate.id);
+        if (mode !== "rotate" || rotationsForSlate.length === 0) return [slate.id, null] as const;
+
+        const normalized = rotationsForSlate.map((r: any) => ({
+          id: r.id,
+          slateId: r.slateId,
+          userId: r.userId,
+          order: r.order,
+          holdsFor: r.holdsFor,
+          isActive: r.isActive,
+        }));
+        const occurrences = upcomingOccurrenceDates(slate, todayDate, 8);
+        const prior = await countListsBefore(slate.id, todayKey);
+        return [slate.id, detectFixedWeekdays(normalized, slate.id, occurrences, prior)] as const;
+      }),
+    );
+    const patternBySlate = new Map(slatedPatterns);
+
+    const slatesForBoard = slatesWithRotations.map((slate: any) => ({
+      ...slate,
+      assignmentMode: slate.assignment_mode || "rotate",
+      schedule: slate.schedule ?? null,
+      createdAt: slate.created_at ?? null,
+      weekdayPattern: patternBySlate.get(slate.id) ?? null,
+    }));
+
     // Get all users in the household with normalized field names
     const allUsers = (users as any[]).map((u: any) => ({
       ...u, userId: u.id, userName: u.name, userAvatarUrl: u.avatar_url || u.avatarUrl,
       userPointsTotal: u.points_total || u.pointsTotal || 0, userRole: u.role || "child",
     }));
 
-    return NextResponse.json({ household, users: allUsers, slates: slatesWithRotations });
+    return NextResponse.json({ household, users: allUsers, slates: slatesForBoard });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Rotations GET failed");
     return NextResponse.json({ error: "Failed to fetch rotations" }, { status: 500 });
