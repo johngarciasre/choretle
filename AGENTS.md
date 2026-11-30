@@ -46,14 +46,14 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 - **Dev Mode FamilyId Propagation**: All client-side pages now fetch familyId from `/api/auth/me` and pass it as a query parameter to API routes. Previously, several pages (`tasks/[taskId]`, `jobs/[jobId]`, `profile/[id]`, `reports`, `rotations`, `slates`) called APIs without familyId, which would fail in dev mode since middleware headers aren't set.
 
 ### Active 🚧
-- **Chore generation, phases P2–P8**: the design is `/home/fezzik/.opencode/plan/generation-trigger.md`. P0 and P1 are committed on `feat/generation-p0-p1`; **P2 (day boundary: `todayIn` / local-date keys) is next and has not been started**. Do not skip ahead to P3+ features.
+- **Chore generation, phases P2–P8**: the design is `/home/fezzik/.opencode/plan/generation-trigger.md`. P0 and P1 are merged to `main` (`73c9a64`); **P2 (day boundary: `todayIn` / local-date keys) is next and has not been started**. Branch per session group (`feat/day-boundary` for P2). Do not skip ahead to P3+ features.
 
 ### Blocked ❌
 - "(none)"
 
 ## Next Steps (Active)
 1. **Implement P2 of `/home/fezzik/.opencode/plan/generation-trigger.md`**: thread the household timezone through generation (`todayIn`, local-date keys, no `::date` casts in scheduling queries). Then P3…P8 in order, one commit per phase.
-2. **Merge `feat/generation-p0-p1` to `main`** once reviewed (`npx vitest run`, `npm run build` green).
+2. **Keep `main` and `production` apart**: `main` carries the P0+P1 work; `production` has not been pushed and needs explicit permission before it is.
 
 ## Next Steps (Future)
 1. **Supabase Deployment**: Set up a Supabase project for auth and configure the credentials (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`). The data layer stays SQLite until a shared database replaces it.
