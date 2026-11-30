@@ -49,7 +49,7 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 - **Dev Mode FamilyId Propagation**: All client-side pages now fetch familyId from `/api/auth/me` and pass it as a query parameter to API routes. Previously, several pages (`tasks/[taskId]`, `jobs/[jobId]`, `profile/[id]`, `reports`, `rotations`, `slates`) called APIs without familyId, which would fail in dev mode since middleware headers aren't set.
 
 ### Active 🚧
-- **Chore generation: P0–P8 complete.** The design is `/home/fezzik/.opencode/plan/generation-trigger.md`; the checklist is fully ticked. **All of it is merged to `main` (`07c6b83`) and not yet pushed** — P0–P5 at `8c62cde`, P6 (reconcile), P7 (backlog/scope) and P8 (docs) after it. Nothing in the plan is left; the remaining work is its out-of-scope list (notifications, teams, swap meet, foreign keys, the role→authority sweep) plus two deferred items: `/api/schedules/generate` duplicates `/api/schedules/tick`, and the kiosk wallboard rolls over on the UTC day.
+- **Chore generation: P0–P8 complete, merged and pushed.** The design is `/home/fezzik/.opencode/plan/generation-trigger.md`; the checklist is fully ticked. `main` is at `e2384b8` and **pushed to `origin/main`** (fast-forward from `b741d25`, 27 commits, 30 Nov 2026). Nothing in the plan is left. **No work is in flight** — the next session starts from a clean `main`.
 - **Chore generation P5 — the tick** (`src/lib/tick.ts`, `src/instrumentation.ts`): `runTick(now)` plans one `run_units` row per household per local day, claims with `for update skip locked` and a 10-minute lease (3 attempts, 5-minute backoff carried on `lease_expires_at`), and records counts plus any error on `scheduler_runs`. `runHouseholdDay(householdId, localDate, now)` is the single per-unit implementation (generation → per-slate catch-up → retirement) and isolates each phase, so a failing slate cannot skip auto-approval. A `failed` unit is revived while its day is current. Triggers: `instrumentation.ts` startup + 15 minutes behind `SCHEDULER_ENABLED=1` with an in-process re-entrancy guard, `POST /api/internal/tick` (shared secret, no tenant scope) and `POST /api/schedules/tick` (leader, own household). `db/migrations/004_scheduler_rls.sql` brings `run_units`/`scheduler_runs` into the tenant contract.
 - **P4 landed** (`feat/retirement-lost`): `src/lib/retirement.ts` → `markLostJobs(householdId, localDate)` (superseded / `slate_inactive` / one-off `stale`; `under_review` auto-approves through `completeJob()`); `lost: []` in `jobStatus.ts`; lists close inside `generateForSlateDay`'s transaction (D14) and a dead slate's lists close from `lists`; kanban excludes lost, the dashboard excludes it from the percentage, reports carry it as its own column on all three tables; D12 colour map in `src/lib/statusColor.ts` with `Badge`, the reports pill and the kanban folded in.
 - **Chore Generation P6 — reconcile on edit** (`src/lib/reconcile.ts`): `reconcileSlateToday(slateId, householdId)` creates today's list if the slate is due and there is none, tops up an existing list with generation's own `(list_id, slate_task_id, generation_slot)` conflict key (the one intended top-up, D21), updates `assigned_to`/`points`/`name` only on `UNTOUCHED` rows (no `job_history`, comments, photos or reviews), deletes an untouched job whose task was removed and marks a touched one `lost` (`removed_from_slate`), and never touches `done`/`under_review`/`lost`. Wired into the slate PUT, the tasks/tags PUTs and both rotation routes, returning `{ added, updated, removed, lost }` for the builder's inline summary. Not in the edit's transaction — idempotence is the guarantee, and an edit is the only thing that converges a stale day (the tick and "Generate now" never top up).
@@ -61,13 +61,67 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 - "(none)"
 
 ## Next Steps (Active)
-1. **Push `main`**: 26 commits ahead of `origin/main`, all local, needs an explicit go-ahead. The phase branches (`feat/day-boundary`, `feat/recurrence-modes`, `feat/retirement-lost`, `fix/review-p3-p4`, `feat/generation-tick`, `feat/reconcile-backlog-docs`) are fully contained in `main` and safe to delete once the push lands. **Never** push `production` without permission; it is untouched.
-2. **Next feature work, in priority order**: notifications and the auto-approval digest (P4/P5 built the seams: `job_history` rows plus `run_units` counts); then the `memberships.role` → leader/helper authority sweep (D26), which the new code already avoids depending on.
+1. **Nothing is in flight.** `main` is pushed, the phase branches are merged. Delete the merged branches when convenient: `feat/day-boundary`, `feat/recurrence-modes`, `feat/retirement-lost`, `fix/review-p3-p4`, `feat/generation-tick`, `feat/reconcile-backlog-docs`.
+2. **`production` needs a decision before anyone uses it.** Local `production` is **69 commits behind `origin/production`** and carries one commit origin does not (`5262590`, "Merge pull request #1"). It is a stale branch, not a deployable one. Do not build from it or push to it without working out which side is real. **Never** push `production` without permission.
+3. **Next feature work, in priority order**: the auto-approval digest (seams already in place, see "Known gaps"), then the `memberships.role` → leader/helper authority sweep (D26), which every module added since P2 already avoids depending on.
 
 ## Next Steps (Future)
 1. **Supabase Deployment**: Set up a Supabase project for auth and configure the credentials (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`). The data layer stays SQLite until a shared database replaces it.
 2. **Email Verification & Magic Links**: Enable email confirmation flows in Supabase dashboard as desired.
 3. **Feature Expansion**: Add more views/reports or integrations based on user feedback.
+
+## Known Gaps (unverified or deliberately deferred)
+
+Things to know **before planning the next phase**. Nothing here is a regression in shipped
+behaviour — it is either untested, or a decision someone made and wrote down.
+
+### Unverified on this machine — prove or fix these first
+
+- **The tick's claim protocol has no real concurrency test.** PGlite is a single serialised
+  connection, so the "two ticks take different units" case in `src/__tests__/tick.test.ts` would
+  **pass even with `FOR UPDATE SKIP LOCKED` deleted**. Mutual exclusion rests on the SQL being the
+  documented Postgres idiom, not on evidence. Honest options: two `pg` connections behind a flag, or a
+  test asserting the emitted SQL contains the locking clause.
+- **The seed script's `pg` branch was never executed** — only its PGlite path
+  (`PGLITE_PATH=... node scripts/seed.mjs`). No Postgres server was available.
+- **`next build` emits three Turbopack warnings** because `src/instrumentation.ts` is compiled into both
+  the node and edge graphs and the edge graph can statically reach `@/db` → `node:fs`. `register()`
+  returns before evaluating the import. Attempts to hide the specifier risk the tick silently never
+  loading; leave the noise.
+
+### Deliberately deferred, with the reason
+
+- **No leader-facing way to set `restricted_board_scope`.** The API
+  (`PUT /api/household/[householdId]`) accepts `restrictedBoardScope`, leader-only and validated, but
+  there is no control in `HouseholdPage.tsx`. A household cannot switch to a shared board from the UI.
+- **`/api/schedules/generate` duplicates `/api/schedules/tick`.** No UI calls it; several tests do.
+  It also accepts an arbitrary body `date` (the tick ignores any body date), so the two endpoints mean
+  subtly different things. Pick one and move the tests.
+- **The kiosk wallboard rolls over on the UTC day** (`created_at::date = now()::date`), so it flips at
+  16:00 in New York. Pre-existing, outside the scheduling paths P2 cleaned up.
+- **`GET /api/jobs?listId=`** returns every job in the list with no `isRestrictedSession` gate, where
+  the detail route has one. Pre-existing; now inconsistent with the `'own'` promise P7 made.
+- **Screenshots** were listed under P8 and were not delivered: the repo has no capture tooling, and
+  `docs/quick-start/` predates the scheduler. `docs/CHORE_GENERATION.md` says so rather than linking
+  images that do not exist.
+- **Tag removal from a slate is inert.** `resolveSlateTaskSet` materialises a `slate_tasks` row for
+  every tag-matched task with no source marker, and the tags PUT does not delete them, so removing a
+  tag leaves its tasks explicit — and the builder posts them straight back. Inherited from P1. A fix
+  needs a marker (`slate_tasks.is_explicit`) or a cleanup pass, and it changes the builder contract.
+
+### The next two pieces of work, and the seams already built for them
+
+- **Auto-approval digest.** `markLostJobs()` already auto-approves `under_review` work through
+  `completeJob()` (D11) and writes a `job_history` row with `action = 'auto_approved'` and a reason;
+  `run_units`/`scheduler_runs` already carry `jobs_auto_done` counts per household per day. A digest is
+  "read those rows and deliver them" — nothing new needs inventing in this codebase. Open questions are
+  §15's: every leader or the household, and are helpers included.
+- **`memberships.role` → leader/helper authority sweep (D26).** Every module added since P2 tests
+  authority through `canAuthor()` and visibility through `isRestrictedSession()`; the new route
+  handlers contain no `role === "child"` / `"parent"` branches. That means the sweep is mostly
+  *deleting* old reads, not re-plumbing new ones. The deferred surface is enumerated in the plan's §2:
+  the check constraints on `memberships.role` and `sessions.kind`, the Parent/Child toggle in
+  `HouseholdPage.tsx`, the role redirect in `auth/signin/page.tsx`, and `docs/KID_AUTH_SPEC.md`.
 
 ## Relevant Files
 - `src/db/drizzle.ts`: Lazy SQLite initialization, schema creation and runtime migrations
