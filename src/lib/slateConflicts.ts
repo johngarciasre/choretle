@@ -113,22 +113,25 @@ export async function detectSlateTaskConflicts(
 
   for (const task of mine) {
     const slateNames: string[] = [];
-    const viaTagSlates: string[] = [];
+    const duplicateSlateIds: string[] = [];
 
     for (const other of others as any[]) {
       const theirs = tasksForDay(await resolveSlateTaskSet(other.id), dayFields);
       const match = theirs.find((t: any) => t.taskId === task.taskId);
       if (!match) continue;
       slateNames.push(other.name);
-      if (match.isExplicit === false) viaTagSlates.push(other.id);
+      duplicateSlateIds.push(other.id);
     }
 
     if (slateNames.length === 0) continue;
 
-    // A tag is the interesting case: nobody authored that duplicate.
+    // A tag is the interesting case: nobody authored that duplicate. Ask the
+    // slates' actual tag configuration rather than `isExplicit`: resolving a
+    // tag-matched task materialises a `slate_tasks` row (so `jobs.slate_task_id`
+    // can always be joined), and every later call sees that row as explicit.
+    // The tag itself is still on `slate_tags`, and that is the durable answer.
     let viaTag: string | undefined;
-    const tagSources = [...viaTagSlates, ...(task.isExplicit === false ? [slateId] : [])];
-    for (const source of tagSources) {
+    for (const source of [...duplicateSlateIds, slateId]) {
       const names = await tagNamesIncludingTask(source, task.taskId);
       if (names.length > 0) {
         viaTag = names[0];

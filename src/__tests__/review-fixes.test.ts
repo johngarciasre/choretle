@@ -123,8 +123,12 @@ describe("a lost job is terminal, including for payout", () => {
     const { householdId, userId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWith(harness, { name: "Daily" }, ["Wash car"]);
     await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    // Casting reconciles *today*, recreating today's list; this case builds its
+    // own day, so start from no list and generate for a day that is still ahead.
+    await clearGeneratedLists(slateId);
+    const day = addDaysToLocalDate(todayIn("America/New_York"), 1);
 
-    const created = await generateForSlateDay(slateId, householdId, TUE);
+    const created = await generateForSlateDay(slateId, householdId, day);
     const jobId = created.created[0].id;
 
     await getDb()!.prepare(`UPDATE jobs SET status = 'lost' WHERE id = ?`).run(jobId);
@@ -187,8 +191,12 @@ describe("a dead slate's completed list still closes", () => {
     const { householdId, userId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWith(harness, { name: "Doomed" }, ["Trash"]);
     await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    // Casting reconciles *today*, recreating today's list; this case builds its
+    // own day, so start from no list and generate for a day that is still ahead.
+    await clearGeneratedLists(slateId);
+    const day = addDaysToLocalDate(todayIn("America/New_York"), 1);
 
-    const created = await generateForSlateDay(slateId, householdId, TUE);
+    const created = await generateForSlateDay(slateId, householdId, day);
     const jobId = created.created[0].id;
     await completeJob(jobId, userId); // fully completed: no open job to report
     expect(await jobStatus(jobId)).toBe("done");
@@ -196,7 +204,7 @@ describe("a dead slate's completed list still closes", () => {
     const removed = await harness.invokeHandler("/api/slates/[slateId]", "DELETE", {}, { slateId });
     expect([200, 204]).toContain(removed.status);
 
-    await markLostJobs(householdId, WED);
+    await markLostJobs(householdId, addDaysToLocalDate(day, 1));
 
     const list = (await getDb()!
       .prepare(`SELECT status FROM lists WHERE slate_id = ?`)
