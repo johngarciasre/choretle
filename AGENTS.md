@@ -62,7 +62,7 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 
 ## Next Steps (Active)
 1. **Nothing is in flight.** `main` is pushed, the phase branches are merged. Delete the merged branches when convenient: `feat/day-boundary`, `feat/recurrence-modes`, `feat/retirement-lost`, `fix/review-p3-p4`, `feat/generation-tick`, `feat/reconcile-backlog-docs`.
-2. **`production` needs a decision before anyone uses it.** Local `production` is **69 commits behind `origin/production`** and carries one commit origin does not (`5262590`, "Merge pull request #1"). It is a stale branch, not a deployable one. Do not build from it or push to it without working out which side is real. **Never** push `production` without permission.
+2. **`production` is synced** — local and `origin/production` are both at `de86dba`. It had drifted 69 commits behind plus one content-identical duplicate merge (`5262590`), whose parents had already landed remotely; the local branch was reset to origin, which discarded no work. `production` is now a normal branch to build from, but it is **well behind `main`** (it does not contain any of the chore-generation work, which lives on `main` only). Promote to `production` deliberately: **never** push there without explicit permission.
 3. **Next feature work, in priority order**: the auto-approval digest (seams already in place, see "Known gaps"), then the `memberships.role` → leader/helper authority sweep (D26), which every module added since P2 already avoids depending on.
 
 ## Next Steps (Future)
