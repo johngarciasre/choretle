@@ -50,7 +50,8 @@ next-env.d.ts
 .opencode/
 opencode.json
 .choretle*.sqlite
-QWEN.md
+# QWEN.md is tracked on purpose: it is a one-line @AGENTS.md include, the same
+# pattern as CLAUDE.md, so every agent-facing entry point resolves to one source.
 .choretle-dev.sqlite*
 
 # supabase CLI (local dev state, not actively used)
