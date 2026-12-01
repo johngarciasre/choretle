@@ -2,19 +2,24 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
-**As of 30 Nov 2026:** chore generation **P0–P8 is complete**, merged and pushed. `main` is at
-`07c6b83`-onward on `origin`. **No work is in flight** — start from a clean `main`.
+**As of 1 Dec 2026:** ownership, takeovers and the review queue **P0 is complete and reviewed on
+`feat/reviews-queue`**, not merged and not pushed. `main` is still `2d965df`, and its suite is red on
+today's date (3 fixture failures); the branch's two baseline commits fix that and anchor the week
+fixtures. **P1 is next; P2–P5 are not started.**
 
-- Design and settled decisions (D1–D27): `/home/fezzik/.opencode/plan/generation-trigger.md`.
+- Design and settled decisions for the new work (O1–O11): `/home/fezzik/.opencode/plan/ownership-reviews.md`.
+  Session handoff, P1 brief and the open decisions: `docs/agents/ownership-reviews-handoff.md`.
+- Generation design (D1–D27): `/home/fezzik/.opencode/plan/generation-trigger.md`.
   Its checklist is fully ticked and its §0 records what each phase actually landed.
 - What is unverified or deferred: `docs/agents/gaps.md`.
 - What to do next: `docs/agents/next.md`.
 
 ## Test suite
 
-**486 passing tests across 42 files**, green in six timezones (pinned `America/Los_Angeles`, plus
-`UTC`, `Asia/Tokyo`, `Australia/Sydney`, `America/New_York`, `Europe/Berlin`). `npm run build` clean
-apart from three known Turbopack warnings (see gaps).
+**487 tests on `fix/main-red-baseline`; 514 across 44 files on `feat/reviews-queue`.** Both green in
+the pinned `America/Los_Angeles` and in `Asia/Tokyo`. `main` itself is still at `2d965df` and its
+suite is red on 1 Dec 2026 until the baseline branch lands. `npm run build` clean apart from three
+known Turbopack warnings (see gaps).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
 rotation, scoring, transitions, streaks, the day boundary, backlog split).

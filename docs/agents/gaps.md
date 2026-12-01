@@ -16,6 +16,21 @@ is either unproven, or a decision someone made and wrote down.
   node and edge graphs, and the edge graph can statically reach `@/db` → `node:fs`. `register()`
   returns before evaluating the import, so it is noise. Attempts to hide the specifier risk the tick
   silently never loading — leave it.
+- **`updateJobStatus()` can mark a job `done` without paying it.** `src/lib/db/service.ts:377-408`
+  writes `done`/`completed_at` with no payout or history. No callers today, but it bypasses
+  `completeJob()` and is a loaded gun for O2. Delete it or route it through `completeJob`.
+- **Migration 005's partial unique index can fail on a long-lived database.** The legacy
+  `POST /api/reviews` allowed stacked pending rows for one job; `create unique index` aborts the
+  migration transaction on such a database. Pre-flight duplicates before applying to any dev/demo DB.
+  Fresh PGlite/CI is fine.
+- **Three test helpers compute "today" from the UTC slice** (`generation.test.ts:14`,
+  `integration/e2e.test.ts:7`, `integration/reports.test.ts:9`). Between 00:00 and 05:00 UTC the UTC
+  day is already tomorrow in the fixture household (`America/New_York`). Not touched by the
+  ownership-reviews baseline fix; use `todayIn(...)` when those files are next edited.
+- **The ownership-reviews plan contradicts itself in two places** — §9 vs §5 (`job_history` already
+  makes a decided takeover "touched") and §8's retirement premise (`markLostJobs` never reads
+  reviews). Both are written up, with the options, in
+  `docs/agents/ownership-reviews-handoff.md`; decide before P2/P4.
 
 ## Deliberately deferred, with the reason
 
