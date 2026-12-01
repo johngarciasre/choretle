@@ -2,10 +2,14 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
-**As of 1 Dec 2026:** ownership, takeovers and the review queue **P0 is complete and reviewed on
-`feat/reviews-queue`**, not merged and not pushed. `main` is still `2d965df`, and its suite is red on
-today's date (3 fixture failures); the branch's two baseline commits fix that and anchor the week
-fixtures. **P1 is next; P2–P5 are not started.**
+**As of 1 Dec 2026:** ownership, takeovers and the review queue **P0 and P1 are complete and
+reviewed on `feat/reviews-queue`**, not merged and not pushed. `main` is still `2d965df`, and its
+suite is red on today's date (3 fixture failures); the branch's two baseline commits fix that and
+anchor the week fixtures. **P2 is next; P2–P5 are not started.** P1 ships completion reviews:
+submitting creates one pending row, decisions go through `applyReview`, withdrawal cancels, and
+`POST /api/reviews` is gone. The human has ruled that §6's direct-completion leader path stands; the
+self-approval bypass through `PUT /api/jobs {done}` is a recorded P2/P5 open item, not silently
+fixed — see `docs/agents/ownership-reviews-handoff.md` decisions 4–5.
 
 - Design and settled decisions for the new work (O1–O11): `/home/fezzik/.opencode/plan/ownership-reviews.md`.
   Session handoff, P1 brief and the open decisions: `docs/agents/ownership-reviews-handoff.md`.
@@ -16,7 +20,7 @@ fixtures. **P1 is next; P2–P5 are not started.**
 
 ## Test suite
 
-**487 tests on `fix/main-red-baseline`; 514 across 44 files on `feat/reviews-queue`.** Both green in
+**487 tests on `fix/main-red-baseline`; 534 across 45 files on `feat/reviews-queue`.** Both green in
 the pinned `America/Los_Angeles` and in `Asia/Tokyo`. `main` itself is still at `2d965df` and its
 suite is red on 1 Dec 2026 until the baseline branch lands. `npm run build` clean apart from three
 known Turbopack warnings (see gaps).
