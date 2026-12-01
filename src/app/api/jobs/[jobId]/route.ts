@@ -207,6 +207,22 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
       ).run(`jh-${crypto.randomUUID()}`, jobId, `status_${job.status}_to_${status}`, `Status changed from ${job.status} to ${status}`, authResult.userId, now);
     }
 
+    // Submitting work puts one completion review in the queue (P1, §6). The
+    // transition has already passed `canTransition`, so `under_review` means
+    // `doing -> under_review`. `verify_required` is deliberately not consulted:
+    // a submission is reviewable whether or not the task demands it.
+    //
+    // `ON CONFLICT DO NOTHING` keeps the partial unique index
+    // (`idx_reviews_pending_kind`) from turning a submit that succeeded above
+    // into a 500 — the status UPDATE has no guard of its own.
+    if (status === "under_review") {
+      await rawDb.prepare(
+        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'completion', ?, 'pending', ?, ?)
+         ON CONFLICT DO NOTHING`
+      ).run(`rev-${crypto.randomUUID()}`, jobList.household_id, jobId, authResult.userId, now, now);
+    }
+
     return NextResponse.json({
       success: true,
       job: serializeJob(updatedJob),

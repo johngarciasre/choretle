@@ -94,6 +94,14 @@ async function writeHistory(
   actorId: string | null,
   now: string,
 ): Promise<void> {
+  // `job_history` is RLS-scoped *through* the job, so a row for a job that no
+  // longer exists cannot be inserted. Reviews carry no foreign key (§4), and a
+  // submitted job can be deleted (`DELETE /api/jobs`) while its completion
+  // review is still pending; deciding that leftover row must still resolve the
+  // review rather than fail the whole decision as a 500. A decision with no job
+  // to audit lives on the review row alone.
+  const job = await db.prepare(`SELECT 1 FROM jobs WHERE id = ?`).get(jobId);
+  if (!job) return;
   await db
     .prepare(
       `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
