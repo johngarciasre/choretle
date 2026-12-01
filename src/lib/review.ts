@@ -1,0 +1,302 @@
+/**
+ * The single writer for a review decision.
+ *
+ * A review is a **proposed state change awaiting a decision**, not "a
+ * completion" (O1). Everything a decision does — approving work, sending it
+ * back, moving a job to another owner, refusing a stale request — happens here,
+ * and nowhere else (O2). Two copies of "award points once" is how a leaderboard
+ * stops being trusted.
+ *
+ * Two invariants this file exists to hold:
+ *
+ *   1. **Decide the row before applying the effect.** The guarded
+ *      `UPDATE ... WHERE status = 'pending'` is the race guard for a leader and
+ *      an owner deciding at the same moment: one wins, the other gets
+ *      `applied: false`. It also stops `completeJob()`'s O7 cleanup from
+ *      re-entering this function through its own completion row — the row is
+ *      already decided by the time the effect runs.
+ *   2. **Re-assert the precondition at decision time.** A takeover approval
+ *      checks the job's status, its current owner and the target's membership in
+ *      the *same* statement that moves `assigned_to`. A stale request resolves
+ *      (`expired`); it never moves work.
+ *
+ * `job_history` format for an effect, chosen once and used everywhere in this
+ * file:
+ *
+ *     review <kind> <decision> (source: <source>)[: <reason>]
+ *
+ * e.g. `review takeover approved (source: leader)` or, with a note,
+ * `review completion rejected (source: leader): not actually done`.
+ * The actor goes in `job_history.user_id` (`null` for the tick). Completion
+ * approval delegates to `completeJob()`, which owns its own `job_history` row;
+ * this file passes the same string as its `reason`, so the source still lands in
+ * `details` without a second, duplicate row. The action there is `completeJob`'s
+ * own (`status_under_review_to_done` / `auto_approved`).
+ *
+ * Sequential on purpose: this codebase has no nested transactions
+ * (`withTx` cannot be entered twice on PGlite), so the review write, the job
+ * write and the history row are three independent statements. The guarded
+ * UPDATE is what makes that safe.
+ */
+import { getDb } from "@/db";
+import { completeJob } from "@/lib/jobCompletion";
+
+export type ReviewKind = "completion" | "takeover";
+
+/** The four outcomes a decision can record. `expired` is system-only. */
+export type ReviewDecision = "approved" | "rejected" | "cancelled" | "expired";
+
+/** Who is entitled to this decision. Recorded; the caller checks the authority. */
+export type ReviewSource = "leader" | "owner" | "requester" | "system";
+
+export interface ApplyReviewOptions {
+  /** Session user; null for the tick. */
+  actorId: string | null;
+  /** Who is entitled to this decision — recorded, and checked by the caller. */
+  source: ReviewSource;
+  /** Free text from the decider, appended to the history detail. */
+  reason?: string;
+}
+
+export interface ApplyReviewResult {
+  /** The review row after the decision, or `null` when no such row exists. */
+  review: any | null;
+  /**
+   * True only for the call that actually decided a pending row. Callers map
+   * `false` to `409`: somebody else (or an earlier click) got there first.
+   */
+  applied: boolean;
+  /**
+   * The job whose `status` or `assigned_to` this decision actually changed, or
+   * `null` when the decision only touched the review row (a rejection of a
+   * takeover, a completion approval on an already-done job, a stale approval
+   * that expired instead of moving work).
+   */
+  changedJobId: string | null;
+}
+
+/** The one history-detail format for a review effect (see the header). */
+export function reviewDetails(
+  kind: ReviewKind,
+  decision: ReviewDecision,
+  source: ReviewSource,
+  reason?: string,
+): string {
+  const base = `review ${kind} ${decision} (source: ${source})`;
+  return reason ? `${base}: ${reason}` : base;
+}
+
+async function writeHistory(
+  db: any,
+  jobId: string,
+  action: string,
+  details: string,
+  actorId: string | null,
+  now: string,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(`jh-${crypto.randomUUID()}`, jobId, action, details, actorId, now);
+}
+
+/**
+ * Apply one decision to one review.
+ *
+ * The effect table (§5) is the whole behaviour:
+ *
+ * | kind       | decision              | effect                                          |
+ * |------------|-----------------------|-------------------------------------------------|
+ * | completion | approved              | `completeJob(jobId, { actorId })`               |
+ * | completion | rejected              | job `under_review → doing`, `review_rejected`   |
+ * | completion | cancelled             | the same, `review_withdrawn`                    |
+ * | completion | expired               | not used — completion reviews do not expire (O6)|
+ * | takeover   | approved              | compare-and-set move, or the row expires        |
+ * | takeover   | rejected              | no move, `takeover_rejected`                    |
+ * | takeover   | cancelled             | no move, `takeover_withdrawn`                   |
+ * | takeover   | expired               | no move, `takeover_expired`                     |
+ *
+ * @param reviewId the review to decide.
+ * @param decision the outcome the caller has already been authorised to record.
+ * @param options actor and source, recorded in the row and in history.
+ * @throws when asked to record `expired` on a `completion` review. That
+ *   combination is not a supported outcome (O6 keeps completion defaulting to
+ *   trust); throwing is clearer than writing a status the rest of the app never
+ *   reads. It is refused **before** the row is touched, so nothing is left half
+ *   written.
+ */
+export async function applyReview(
+  reviewId: string,
+  decision: ReviewDecision,
+  options: ApplyReviewOptions,
+): Promise<ApplyReviewResult> {
+  const db = getDb();
+  if (!db) return { review: null, applied: false, changedJobId: null };
+
+  // Refuse the unsupported combination before mutating anything. `kind` is
+  // immutable for the life of a row, so this read cannot go stale in a way that
+  // matters.
+  const known = (await db
+    .prepare(`SELECT kind FROM reviews WHERE id = ?`)
+    .get(reviewId)) as any;
+  if (!known) return { review: null, applied: false, changedJobId: null };
+  if (known.kind === "completion" && decision === "expired") {
+    throw new Error(
+      "applyReview: completion reviews do not expire (O6) — approve, reject or withdraw instead",
+    );
+  }
+
+  const now = new Date().toISOString();
+
+  // ── The race guard ────────────────────────────────────────────────────────
+  // One winner. The effect below runs only for the caller that flipped the row
+  // out of `pending`, and any second caller gets `applied: false` (a 409).
+  const review = (await db
+    .prepare(
+      `UPDATE reviews
+          SET status = ?, decided_at = ?, decision_source = ?, reviewer_id = ?, updated_at = ?
+        WHERE id = ? AND status = 'pending'
+        RETURNING *`,
+    )
+    .get(decision, now, options.source, options.actorId, now, reviewId)) as any;
+  if (!review) return { review: null, applied: false, changedJobId: null };
+
+  const kind: ReviewKind = review.kind;
+  const details = reviewDetails(kind, decision, options.source, options.reason);
+  const jobId: string = review.job_id;
+
+  // ── completion ────────────────────────────────────────────────────────────
+  if (kind === "completion") {
+    if (decision === "approved") {
+      // Never reimplement the payout: `completeJob` is the one implementation of
+      // "done", and its own O7 cleanup resolves any remaining pending item on
+      // this job. The row above is already decided, so that cleanup cannot
+      // re-enter this branch for it — and the nested call early-returns on the
+      // now-`done` job.
+      const completed = await completeJob(jobId, {
+        actorId: options.actorId,
+        reason: details,
+      });
+      return {
+        review,
+        applied: true,
+        changedJobId: completed.firstCompletion ? jobId : null,
+      };
+    }
+
+    // rejected / cancelled: the work goes back to the board, nothing is paid.
+    // `expired` was refused above.
+    const action = decision === "rejected" ? "review_rejected" : "review_withdrawn";
+    const updated = await db
+      .prepare(
+        `UPDATE jobs SET status = 'doing', updated_at = ?
+          WHERE id = ? AND status = 'under_review'
+          RETURNING id`,
+      )
+      .get(now, jobId) as any;
+    await writeHistory(db, jobId, action, details, options.actorId, now);
+    return { review, applied: true, changedJobId: updated ? jobId : null };
+  }
+
+  // ── takeover ──────────────────────────────────────────────────────────────
+  if (decision !== "approved") {
+    const action =
+      decision === "rejected"
+        ? "takeover_rejected"
+        : decision === "cancelled"
+          ? "takeover_withdrawn"
+          : "takeover_expired";
+    await writeHistory(db, jobId, action, details, options.actorId, now);
+    return { review, applied: true, changedJobId: null };
+  }
+
+  // Approval is a compare-and-set. The job must still be open, still owned by
+  // the person the request named, and the target must still be a member of the
+  // review's household. All three checks live in the statement that moves
+  // `assigned_to`, so a reassignment between request and decision cannot slip
+  // between a read and a write. `=` deliberately, not `IS NOT DISTINCT FROM`: a
+  // NULL `from_assignee` must not match a pool job (O9), and a NULL
+  // `to_assignee` fails the membership check.
+  const moved = await db
+    .prepare(
+      `UPDATE jobs
+          SET assigned_to = ?, updated_at = ?
+        WHERE id = ?
+          AND status IN ('todo', 'doing')
+          AND assigned_to = ?
+          AND EXISTS (
+            SELECT 1 FROM memberships m
+             WHERE m.user_id = ? AND m.household_id = ?
+          )
+        RETURNING id`,
+    )
+    .get(review.to_assignee, now, jobId, review.from_assignee, review.to_assignee, review.household_id) as any;
+
+  if (!moved) {
+    // Stale request: resolve the row, do not move work. `decided_at` stays —
+    // it records when this request was decided, which is what happened — but the
+    // decision is the system's, so `reviewer_id` is cleared with the source.
+    const expired = (await db
+      .prepare(
+        `UPDATE reviews
+            SET status = 'expired', decision_source = 'system', reviewer_id = NULL, updated_at = ?
+          WHERE id = ? AND status = 'approved'
+          RETURNING *`,
+      )
+      .get(now, reviewId)) as any;
+    await writeHistory(
+      db,
+      jobId,
+      "takeover_expired",
+      reviewDetails("takeover", "expired", "system", options.reason),
+      options.actorId,
+      now,
+    );
+    return { review: expired ?? review, applied: true, changedJobId: null };
+  }
+
+  await writeHistory(db, jobId, "takeover_approved", details, options.actorId, now);
+  return { review, applied: true, changedJobId: jobId };
+}
+
+/**
+ * O7, from `completeJob()` only: a job that just reached `done` cannot have a
+ * request against it waiting, because the work it proposes to move is already
+ * paid and closed.
+ *
+ * - every pending `takeover` becomes `cancelled` (reason "job completed");
+ * - a still-pending `completion` becomes `approved` with
+ *   `decision_source = 'system'`, so the tick's auto-approval resolves the row
+ *   it just paid for instead of leaving it in the queue.
+ *
+ * Routed through `applyReview` so there is exactly one writer. **This cannot
+ * recurse:** `completeJob` calls this only after it has moved the job to `done`,
+ * `applyReview` decides the row before applying its effect, and the nested
+ * `completeJob` for an approved completion early-returns on a `done` job (no
+ * history, no payout). The payout already happened in the outer call.
+ */
+export async function resolvePendingReviewsForCompletedJob(jobId: string): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+
+  const pending = (await db
+    .prepare(`SELECT id, kind FROM reviews WHERE job_id = ? AND status = 'pending' ORDER BY kind`)
+    .all(jobId)) as any[];
+
+  for (const row of pending) {
+    if (row.kind === "takeover") {
+      await applyReview(row.id, "cancelled", {
+        actorId: null,
+        source: "system",
+        reason: "job completed",
+      });
+      continue;
+    }
+    await applyReview(row.id, "approved", {
+      actorId: null,
+      source: "system",
+      reason: "job completed",
+    });
+  }
+}

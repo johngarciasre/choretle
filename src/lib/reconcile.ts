@@ -90,12 +90,16 @@ const RETIRABLE_STATUSES: readonly string[] = ["todo", "doing"];
  *
  * Written against the table name, not an alias, so the same fragment can be used
  * in the read and re-asserted in the writes below.
+ *
+ * Only a **pending** review counts. Reviews are real now (ownership-reviews
+ * plan), and a row that has been decided is history: a rejected or expired
+ * takeover must not freeze its job from reconcile forever.
  */
 const UNTOUCHED = `jobs.status = 'todo'
       AND NOT EXISTS (SELECT 1 FROM job_history h WHERE h.job_id = jobs.id)
       AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.job_id = jobs.id)
       AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.object_type = 'job' AND p.object_id = jobs.id)
-      AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = jobs.id)`;
+      AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = jobs.id AND r.status = 'pending')`;
 
 /** A job already in today's list, as reconcile needs to see it. */
 interface ExistingJob {

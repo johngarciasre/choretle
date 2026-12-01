@@ -602,4 +602,70 @@ describe("reconcile tops up an existing list (§8 step 2)", () => {
     expect((await jobRow(job.id)).status).toBe("lost");
     expect(alice).toBeTruthy();
   });
+
+  it("a resolved review no longer protects the job", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+
+    await saveTasks(harness, slateId, taskIds);
+    const [job] = await todayJobs(slateId);
+
+    // Same row as above, but decided: a rejected takeover (or an expired one) is
+    // history, not a permanent freeze on a chore nobody has touched.
+    await getDb()!
+      .prepare(
+        `INSERT INTO reviews (id, job_id, household_id, kind, status, notes, created_at, updated_at)
+         VALUES (?, ?, ?, 'takeover', 'rejected', 'asked for it, was told no', ?, ?)`,
+      )
+      .run(`review-${crypto.randomUUID()}`, job.id, householdId, new Date().toISOString(), new Date().toISOString());
+
+    const saved = await saveTasks(harness, slateId, []);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 1, lost: 0 });
+    expect(await jobRow(job.id)).toBeUndefined();
+  });
+
+  it("a resolved review no longer protects the job from reassignment", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const bob = await addHouseholdMember(householdId, "child", "Bob");
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+
+    await saveTasks(harness, slateId, taskIds);
+    const assigned = await harness.invokeHandler("/api/rotations", "POST", {
+      slateId,
+      userId: alice,
+    });
+    expect(assigned.status).toBe(201);
+    const [job] = await todayJobs(slateId);
+    expect(job.assigned_to).toBe(alice);
+
+    // Decided, with no history of its own: the point is that a resolved review
+    // alone no longer marks the row touched.
+    await getDb()!
+      .prepare(
+        `INSERT INTO reviews (id, job_id, household_id, kind, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'takeover', 'expired', ?, ?)`,
+      )
+      .run(
+        `review-${crypto.randomUUID()}`,
+        job.id,
+        householdId,
+        new Date().toISOString(),
+        new Date().toISOString(),
+      );
+
+    // The UPDATE path re-asserts the same `UNTOUCHED` as the DELETE path: the
+    // turn reaches today's job instead of waiting for tomorrow.
+    const moved = await harness.invokeHandler("/api/rotations", "PUT", {
+      id: assigned.body.id,
+      slateId,
+      userId: bob,
+    });
+    expect(moved.status).toBe(200);
+    expect(moved.body.reconcile).toEqual({ added: 0, updated: 1, removed: 0, lost: 0 });
+    expect((await jobRow(job.id)).assigned_to).toBe(bob);
+  });
 });

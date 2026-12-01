@@ -10,8 +10,17 @@
  * `done` and never cleared, because `done` is terminal. The UPDATE is written so
  * that only the first writer wins, which also makes this safe when two requests
  * race for the same job.
+ *
+ * O7 lives here: any review still pending on a job that has just been closed is
+ * resolved before the payout — pending takeovers are cancelled, and a pending
+ * completion review is approved as the system's. Without that, a leader could
+ * approve a takeover of already-paid terminal work, which is a credit dispute
+ * through a side door. The resolution goes through `applyReview` so there is
+ * still only one writer; see the note on that call for why it cannot recurse.
  */
 import { getDb } from "@/db";
+import { resolvePendingReviewsForCompletedJob } from "@/lib/review";
+import { error as logError } from "@/lib/logger.server";
 
 export interface CompleteJobResult {
   /** The row after the transition, or null when the job does not exist. */
@@ -74,6 +83,25 @@ export async function completeJob(
   }
 
   const firstCompletion = !before.completed_at;
+
+  // O7: this call is the one that moved the job, so it is the one that clears
+  // the queue for it. The row is decided before any effect, so the completion
+  // row resolved here cannot re-enter `applyReview` for this same job: the
+  // nested `completeJob` early-returns on the `done` status set above, and the
+  // payout below is the only one that runs.
+  //
+  // A cleanup failure must not escape: `done` is terminal and `completed_at` is
+  // the pay-once key, so a job left done-but-unpaid by a throw here could never
+  // be retried. A pending row that survives is a queue item a decision can
+  // still clear; an unpayable completion is not recoverable.
+  try {
+    await resolvePendingReviewsForCompletedJob(jobId);
+  } catch (err) {
+    logError(
+      { err: String(err), stack: (err as Error).stack, jobId },
+      "[jobCompletion] O7 cleanup failed; completion still pays, pending reviews remain",
+    );
+  }
 
   await db.prepare(
     `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
