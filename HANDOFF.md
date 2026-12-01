@@ -1,10 +1,15 @@
 # Choretle Project Handoff Notes
 
+> **Historical document.** It records the project as it stood in Aug 2026 and is not maintained.
+> `AGENTS.md` → Work State is where the current state lives; read that first.
+
 ## Current State (as of Aug 23, 2026)
 
 ### Repository
 - **URL**: https://github.com/johngarciasre/choretle.git
-- **Branches**: `main` and `production` both pushed to origin
+- **Branches**: `main` and `production` both on origin. `main` is the active line (it carries all the
+  chore-generation work, completed 30 Nov 2026); `production` is behind it and is **promoted only by a
+  human on GitHub** — agents never write to it, local or remote.
 - **Owner**: johngarciasre (GitHub)
 - **Active user accounts**: johngarciasre & assimilative-john (both authenticated via `gh auth`)
 

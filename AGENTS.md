@@ -1,7 +1,7 @@
 # Choretle - Project Status (Updated Aug 26, 2026)
 
 ## CRITICAL RULES
-- **NEVER** push to `production` branch without explicit user permission
+- **NEVER** write to `production` — not the remote branch, not the local branch. No merge, no reset, no branch -f, no fast-forward, no push, no promotion of any kind, and no permission prompt changes this. Promotion is a human action performed on GitHub. Treat `production` (local and remote) as strictly read-only: inspect it if you must, change nothing.
 - **NEVER** use `--force` or `-f` flag on any git push — ever. This can destroy commits.
 - Always check which branches exist and what's ahead/behind before pushing anywhere except `main`.
 
@@ -62,7 +62,7 @@ Choretle is a multi-household SaaS: Postgres is the only data layer, the househo
 
 ## Next Steps (Active)
 1. **Nothing is in flight.** `main` is pushed, the phase branches are merged. Delete the merged branches when convenient: `feat/day-boundary`, `feat/recurrence-modes`, `feat/retirement-lost`, `fix/review-p3-p4`, `feat/generation-tick`, `feat/reconcile-backlog-docs`.
-2. **`production` is synced** — local and `origin/production` are both at `de86dba`. It had drifted 69 commits behind plus one content-identical duplicate merge (`5262590`), whose parents had already landed remotely; the local branch was reset to origin, which discarded no work. `production` is now a normal branch to build from, but it is **well behind `main`** (it does not contain any of the chore-generation work, which lives on `main` only). Promote to `production` deliberately: **never** push there without explicit permission.
+2. **`production` is synced** — local and `origin/production` are both at `de86dba`. It had drifted 69 commits behind plus one content-identical duplicate merge (`5262590`), whose parents had already landed remotely; the local branch was reset to origin, which discarded no work. `production` is **well behind `main`** — it does not contain any of the chore-generation work, which lives on `main` only. Leave it exactly as it is: read-only, local and remote. Do not promote, merge, reset, fast-forward or push to it from here under any circumstances; a human does that on GitHub. (The 30 Nov sync to `origin/production` predates this rule and was a one-off correction of a stale mirror.)
 3. **Next feature work, in priority order**: the auto-approval digest (seams already in place, see "Known gaps"), then the `memberships.role` → leader/helper authority sweep (D26), which every module added since P2 already avoids depending on.
 
 ## Next Steps (Future)
