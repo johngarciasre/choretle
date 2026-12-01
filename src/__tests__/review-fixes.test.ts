@@ -12,12 +12,20 @@ import { markLostJobs } from "@/lib/retirement";
 import { activeRotations } from "@/lib/rotation";
 import { addDaysToLocalDate, calendarDateOf, todayIn } from "@/lib/schedule";
 
-// 2026-12-01 is a Tuesday.
-const TUE = "2026-12-01";
-const WED = "2026-12-02";
-const THU = "2026-12-03";
-const FRI = "2026-12-04";
-const SAT = "2026-12-05";
+/** The fixture household is America/New_York; anchor on its next Tuesday. */
+function nextTuesday(): string {
+  let day = addDaysToLocalDate(todayIn("America/New_York"), 2);
+  while (calendarDateOf(day).getDay() !== 2) {
+    day = addDaysToLocalDate(day, 1);
+  }
+  return day;
+}
+
+// Derived from the anchor so the week never falls behind the machine's clock.
+const TUE = nextTuesday();
+const WED = addDaysToLocalDate(TUE, 1);
+const THU = addDaysToLocalDate(TUE, 2);
+const FRI = addDaysToLocalDate(TUE, 3);
 
 async function slateWith(
   harness: TestHarness,
@@ -244,6 +252,5 @@ describe("fixtures still describe real lists", () => {
 
     const res = await harness.invokeHandler("/api/reports?type=daily", "GET");
     expect(res.body.jobs.map((j: any) => j.id)).toContain(job.body.id);
-    expect(SAT).toBeTruthy();
   });
 });

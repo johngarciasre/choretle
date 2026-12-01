@@ -4,6 +4,10 @@
  *
  * Day keys are strings throughout (`YYYY-MM-DD`), which is what lets a test say
  * "generate for Tuesday" without depending on the machine's clock.
+ *
+ * The week itself is derived from that clock: `shouldGenerateList` floors a day
+ * at the slate's `created_at`, and a literal week goes red once real time moves
+ * past it.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./integration/harness";
@@ -14,15 +18,36 @@ import { detectSlateTaskConflicts } from "@/lib/slateConflicts";
 import { resolveSlateTaskSet } from "@/lib/db/service";
 import { addDaysToLocalDate, calendarDateOf, todayIn } from "@/lib/schedule";
 
-// 2026-12-01 is a Tuesday; the following days keep every weekday assertion
-// readable without a Date constructor in sight.
-const TUE = "2026-12-01";
-const WED = "2026-12-02";
-const THU = "2026-12-03";
-const FRI = "2026-12-04";
-const MON_NEXT = "2026-12-07";
-const TUE_NEXT = "2026-12-08";
-const FRI_NEXT = "2026-12-11";
+/** The fixture household is America/New_York; anchor on its next Tuesday. */
+function nextTuesday(): string {
+  let day = addDaysToLocalDate(todayIn("America/New_York"), 2);
+  while (calendarDateOf(day).getDay() !== 2) {
+    day = addDaysToLocalDate(day, 1);
+  }
+  return day;
+}
+
+// Derived from the anchor, keeping every weekday assertion readable without a
+// Date constructor in sight.
+const TUE = nextTuesday();
+const WED = addDaysToLocalDate(TUE, 1);
+const THU = addDaysToLocalDate(TUE, 2);
+const FRI = addDaysToLocalDate(TUE, 3);
+const MON_NEXT = addDaysToLocalDate(TUE, 6);
+const TUE_NEXT = addDaysToLocalDate(TUE, 7);
+const FRI_NEXT = addDaysToLocalDate(TUE, 10);
+const TUE_2WEEKS = addDaysToLocalDate(TUE, 14);
+const FRI_2WEEKS = addDaysToLocalDate(TUE, 17);
+
+/**
+ * `shouldGenerateList` reads `created_at`'s **UTC** day key, so the day a slate
+ * starts repeating is pinned here rather than left to when the test ran.
+ */
+async function setCreatedDay(slateId: string, localDate: string): Promise<void> {
+  await getDb()
+    .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+    .run(`${localDate}T12:00:00.000Z`, slateId);
+}
 
 async function slateWith(
   harness: TestHarness,
@@ -53,6 +78,9 @@ async function slateWith(
   // P6: that PUT reconciles today's list; these cases build their own days with
   // explicit day keys, so they start from a slate that has generated nothing.
   await clearGeneratedLists(slate.body.id);
+  // Anchor the recurrence frame: no generated day may precede `created_at`'s
+  // UTC day, and weekly divisibility is measured from it.
+  await setCreatedDay(slate.body.id, TUE);
 
   return { slateId: slate.body.id as string, taskIds };
 }
@@ -163,7 +191,7 @@ describe("occurrence-anchored rotation (P3)", () => {
     );
     await addCast(harness, slateId, [userId, second, third]);
 
-    const days = [TUE, FRI, TUE_NEXT, FRI_NEXT, "2026-12-15", "2026-12-18"];
+    const days = [TUE, FRI, TUE_NEXT, FRI_NEXT, TUE_2WEEKS, FRI_2WEEKS];
     const owners: string[] = [];
     for (const day of days) {
       await generateForSlateDay(slateId, householdId, day);
@@ -210,13 +238,13 @@ describe("occurrence-anchored rotation (P3)", () => {
     );
     await addCast(harness, slateId, [userId, second]);
 
-    for (const day of [TUE, TUE_NEXT, "2026-12-15"]) {
+    for (const day of [TUE, TUE_NEXT, TUE_2WEEKS]) {
       await generateForSlateDay(slateId, householdId, day);
     }
 
     expect(await ownerOn(slateId, TUE)).toEqual([userId]);
     expect(await ownerOn(slateId, TUE_NEXT)).toEqual([second]);
-    expect(await ownerOn(slateId, "2026-12-15")).toEqual([userId]);
+    expect(await ownerOn(slateId, TUE_2WEEKS)).toEqual([userId]);
   });
 
   it("holds_for = 2 keeps each person for two occurrences", async () => {

@@ -4,7 +4,10 @@
  *
  * Day keys are strings throughout (`YYYY-MM-DD`), so "generate Tuesday" and
  * "generate Friday" mean exactly that whatever the machine's clock says.
- * 2026-12-01 is a Tuesday.
+ *
+ * The week is derived from the clock, not hardcoded: `shouldGenerateList` floors
+ * a day at the slate's `created_at`, and a literal week goes red once real time
+ * moves past it.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./integration/harness";
@@ -12,12 +15,32 @@ import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, clearGeneratedLists } from "./integration/fixtures";
 import { generateForSlateDay } from "@/lib/slateAutoGen";
 import { markLostJobs } from "@/lib/retirement";
+import { addDaysToLocalDate, calendarDateOf, todayIn } from "@/lib/schedule";
 
-const TUE = "2026-12-01";
-const WED = "2026-12-02";
-const THU = "2026-12-03";
-const FRI = "2026-12-04";
-const SAT = "2026-12-05";
+/** The fixture household is America/New_York; anchor on its next Tuesday. */
+function nextTuesday(): string {
+  let day = addDaysToLocalDate(todayIn("America/New_York"), 2);
+  while (calendarDateOf(day).getDay() !== 2) {
+    day = addDaysToLocalDate(day, 1);
+  }
+  return day;
+}
+
+const TUE = nextTuesday();
+const WED = addDaysToLocalDate(TUE, 1);
+const THU = addDaysToLocalDate(TUE, 2);
+const FRI = addDaysToLocalDate(TUE, 3);
+const SAT = addDaysToLocalDate(TUE, 4);
+
+/**
+ * `shouldGenerateList` reads `created_at`'s **UTC** day key, so the day a slate
+ * starts repeating is pinned here rather than left to when the test ran.
+ */
+async function setCreatedDay(slateId: string, localDate: string): Promise<void> {
+  await getDb()
+    .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+    .run(`${localDate}T12:00:00.000Z`, slateId);
+}
 
 async function slateWith(
   harness: TestHarness,
@@ -50,6 +73,9 @@ async function slateWith(
   // P6: the tasks PUT reconciles today's list. Retirement is about the days this
   // file names explicitly, so the slate starts with no list at all.
   await clearGeneratedLists(slate.body.id);
+  // Anchor the recurrence frame: no generated day may precede `created_at`'s
+  // UTC day, and weekly divisibility is measured from it.
+  await setCreatedDay(slate.body.id, TUE);
 
   return { slateId: slate.body.id as string, taskIds };
 }
@@ -256,8 +282,8 @@ describe("retirement: one-off work (D5)", () => {
     const created = await harness.invokeHandler("/api/jobs", "POST", { name: "Wipe the sill" });
     expect(created.status).toBe(200);
     const jobId = created.body.id;
-    // created_at is stamped now (2026-11-30 at the earliest); a local day far
-    // in the future is well past the grace window.
+    // The created_at is pinned into the derived week: THU is two days later and
+    // SAT four, so only the latter is past the three-day grace window.
     await getDb().prepare(`UPDATE jobs SET created_at = ? WHERE id = ?`).run(`${TUE}T09:00:00.000Z`, jobId);
 
     expect((await markLostJobs(householdId, THU)).lost).toBe(0);
