@@ -10,7 +10,7 @@ import { autoGenerateJobs, generateForSlateDay, tasksForDay } from "@/lib/slateA
 import { completeJob } from "@/lib/jobCompletion";
 import { markLostJobs } from "@/lib/retirement";
 import { activeRotations } from "@/lib/rotation";
-import { addDaysToLocalDate, calendarDateOf, todayIn } from "@/lib/schedule";
+import { addDaysToLocalDate, calendarDateOf, startOfLocalDay, todayIn } from "@/lib/schedule";
 
 /** The fixture household is America/New_York; anchor on its next Tuesday. */
 function nextTuesday(): string {
@@ -39,6 +39,12 @@ async function slateWith(
     ...body,
   });
   expect(slate.status).toBe(201);
+  // `shouldGenerateList` floors a day at the slate's UTC creation day. A slate
+  // created just after UTC midnight would otherwise be "after" the household's
+  // still-current local day, so pin it to that day's UTC midnight.
+  await getDb()!
+    .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+    .run(startOfLocalDay(todayIn("America/New_York"), "UTC").toISOString(), slate.body.id);
 
   const taskIds: string[] = [];
   for (const name of taskNames) {
@@ -242,7 +248,10 @@ describe("fixtures still describe real lists", () => {
   it("a list stamped mid-day is still 'that day' for the daily report", async () => {
     const harness = new TestHarness();
     const { householdId, userId } = await signInAndGetHousehold(harness);
-    const listId = await createListFixture(householdId);
+    // Mid-day inside the household local day's UTC window, not the window's
+    // start: that is what "stamped mid-day" means, and it stays rollover-safe.
+    const dayStart = startOfLocalDay(todayIn("America/New_York"), "UTC");
+    const listId = await createListFixture(householdId, new Date(dayStart.getTime() + 12 * 60 * 60 * 1000));
     const job = await harness.invokeHandler("/api/jobs", "POST", {
       listId,
       name: "Sweep",

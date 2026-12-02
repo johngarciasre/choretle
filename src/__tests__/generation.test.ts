@@ -8,10 +8,19 @@ import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, addHouseholdMember, clearGeneratedLists } from "./integration/fixtures";
 import { autoGenerateJobs, generateForSlateDay } from "@/lib/slateAutoGen";
 import { completeJob } from "@/lib/jobCompletion";
-import { localDateOf, todayIn } from "@/lib/schedule";
+import { localDateOf, startOfLocalDay, todayIn } from "@/lib/schedule";
 
+// The fixture household is America/New_York, so its local day key is "today" —
+// never the host clock or a UTC slice of `new Date()`.
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayIn("America/New_York");
+}
+
+/** `shouldGenerateList` floors a day at the slate's UTC creation day. */
+async function pinSlateCreation(slateId: string): Promise<void> {
+  await getDb()!
+    .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+    .run(startOfLocalDay(today(), "UTC").toISOString(), slateId);
 }
 
 async function slateWithTasks(
@@ -22,6 +31,7 @@ async function slateWithTasks(
     name: opts.name ?? "Kitchen",
     frequency: opts.frequency ?? "daily",
   });
+  await pinSlateCreation(slate.body.id);
   const taskIds: string[] = [];
   for (const name of opts.taskNames) {
     const task = await harness.invokeHandler("/api/tasks", "POST", { name, points: 2 });
