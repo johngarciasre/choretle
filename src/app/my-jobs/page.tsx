@@ -16,6 +16,8 @@ interface KanbanJob {
   status: "todo" | "doing" | "done";
   due_date: string | null;
   slate_name: string | null;
+  /** Requester's name when a takeover is pending; `null` when none. */
+  pendingTakeoverBy?: string | null;
 }
 
 interface RecentCompletion {

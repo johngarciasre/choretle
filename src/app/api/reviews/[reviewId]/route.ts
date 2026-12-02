@@ -109,15 +109,23 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ reviewI
       }
       source = "leader";
     } else if (review.kind === "takeover") {
-      // Moving work between people is authoring (O3): `canAuthor` only in P2,
-      // for both approve and reject. Do **not** run `canApprove` or the
-      // completion self-approval check here — P3 adds the owner-release path
-      // (`kind = 'takeover' && auth.userId === job.assigned_to`), which this
-      // route must not pre-empt with a 403.
-      if (!canAuthor(auth)) {
+      // Moving work between people is authoring (O3): rejecting is `canAuthor`
+      // only. Approving has a second, narrower route — **owner release** (O4):
+      // the current assignee consents to their own work moving. Consent is not
+      // judgement, so it never consults `canApprove`, and a PIN-session owner
+      // can release. Ownership is checked first, so a leader who also owns the
+      // job records `owner`, not `leader`.
+      //
+      // `job.assigned_to` must be non-null and equal the actor: a pool job's
+      // NULL owner must not match. Owner reject is deliberately absent (O4/§15)
+      // — the owner's only lever is release; a leader decides a rejection.
+      if (status === "approved" && job.assigned_to && job.assigned_to === auth.userId) {
+        source = "owner";
+      } else if (canAuthor(auth)) {
+        source = "leader";
+      } else {
         return NextResponse.json({ error: "Parent access required" }, { status: 403 });
       }
-      source = "leader";
     } else {
       return NextResponse.json({ error: "Unknown review kind" }, { status: 400 });
     }

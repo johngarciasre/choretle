@@ -8,7 +8,19 @@ import PhotoCarousel from "@/components/PhotoCarousel";
 import PhotoUploadModal from "@/components/PhotoUploadModal";
 import { error } from "@/lib/logger";
 import { statusStyle } from "@/lib/statusColor";
+import { OWNER_RELEASE_LABEL, takeoverRequestPrompt } from "@/lib/reviewCopy";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
+
+interface PendingReview {
+  id: string;
+  kind: "completion" | "takeover";
+  requestedBy: string | null;
+  requestedByName: string | null;
+  fromAssignee: string | null;
+  toAssignee: string | null;
+  expiresAt: string | null;
+  status: string;
+}
 
 interface Job {
   id: string;
@@ -21,6 +33,7 @@ interface Job {
   assignedTo?: string;
   dueDate?: string;
   completedAt?: string;
+  pendingReviews?: PendingReview[];
 }
 
 interface Comment {
@@ -42,16 +55,20 @@ interface HistoryEntry {
 
 const jobId = typeof window !== "undefined" ? new URL(window.location.href).pathname.split("/")[2] : "";
 
-let cachedSession: { householdId: string; role: string } | null = null;
+let cachedSession: { householdId: string; role: string; userId: string } | null = null;
 
-async function getSession(): Promise<{ householdId: string; role: string }> {
+async function getSession(): Promise<{ householdId: string; role: string; userId: string }> {
   if (cachedSession) return cachedSession;
   const authRes = await fetch("/api/auth/me", { credentials: "include" });
   if (!authRes.ok) throw new Error("Not authenticated");
   const authData = await authRes.json();
   const householdId = authData.householdId;
   if (!householdId) throw new Error("No household ID");
-  cachedSession = { householdId, role: authData.user?.role || "child" };
+  cachedSession = {
+    householdId,
+    role: authData.user?.role || "child",
+    userId: authData.user?.id || "",
+  };
   return cachedSession;
 }
 
@@ -94,14 +111,17 @@ export default function JobPage() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [photos, setPhotos] = useState<JobPhoto[]>([]);
   const [role, setRole] = useState("child");
+  const [userId, setUserId] = useState("");
   const [loading, setLoading] = useState(true);
   const [commentText, setCommentText] = useState("");
   const [showUpload, setShowUpload] = useState(false);
+  const [releasing, setReleasing] = useState(false);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!jobId) return;
     if (typeof window !== "undefined") document.title = "Choretle - Job Details";
-    getSession().then((s) => setRole(s.role)).catch(() => {});
+    getSession().then((s) => { setRole(s.role); setUserId(s.userId); }).catch(() => {});
     Promise.all([fetchJob(), fetchPhotos("job", jobId)]).then(([jobData, photoData]) => {
       if (jobData) {
         setJob(jobData);
@@ -141,6 +161,46 @@ export default function JobPage() {
     }
   };
 
+  // Owner release (O4): consent, not judgement. The decision goes through the
+  // shared review endpoint so there is exactly one transition; the page only
+  // offers it to the current assignee and never calls it "approve".
+  const handleRelease = async (reviewId: string) => {
+    if (!job) return;
+    setReleasing(true);
+    setReleaseError(null);
+
+    try {
+      const { householdId } = await getSession();
+      const res = await fetch(`/api/reviews/${reviewId}?householdId=${householdId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "approved" }),
+      });
+
+      // Whether it worked or somebody else decided first, the server has news:
+      // refetch rather than guessing, so a release never moves the card
+      // optimistically (O5).
+      const fresh = await fetchJob();
+      if (fresh) {
+        setJob(fresh);
+        setComments(fresh.comments || []);
+        setHistory(fresh.jobHistory || []);
+      }
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setReleaseError(
+          data.error || "This request changed while you were looking; refresh and try again.",
+        );
+      }
+    } catch (err) {
+      error({ err }, "Failed to release job");
+      setReleaseError("Failed to release this chore.");
+    } finally {
+      setReleasing(false);
+    }
+  };
+
   const handleAddComment = async () => {
     if (!jobId || !commentText.trim()) return;
 
@@ -164,6 +224,11 @@ export default function JobPage() {
   if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
   if (loading) return <PageLoader label="Loading job..." />;
   if (!job) return <EmptyState icon={<span className="text-2xl">📝</span>} title="Job not found" message="The job you're looking for doesn't exist." />;
+
+  // A takeover waiting on a decision. The sentence is for anyone who can read
+  // the job; the button is the current assignee's alone. Leaders decide from the
+  // queue (P5), so this block has no Approve/Reject.
+  const pendingTakeover = (job.pendingReviews || []).find((r) => r.kind === "takeover");
 
   return (
     <PageShell>
@@ -252,6 +317,29 @@ export default function JobPage() {
               </>
             )}
           </div>
+
+          {pendingTakeover && (
+            <div className="space-y-2">
+              <p className="text-sm text-ink/60 font-medium">
+                {takeoverRequestPrompt(pendingTakeover.requestedByName)}
+              </p>
+              {userId && job.assignedTo === userId && (
+                <Button
+                  variant="grape"
+                  disabled={releasing}
+                  onClick={() => handleRelease(pendingTakeover.id)}
+                >
+                  {OWNER_RELEASE_LABEL}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {/* Outside the block above: a 409 refetches and the request is gone,
+              so the message has to survive it. */}
+          {releaseError && (
+            <p className="text-sm text-coral font-medium">{releaseError}</p>
+          )}
         </Card>
 
         {/* History */}

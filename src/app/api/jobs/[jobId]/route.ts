@@ -43,6 +43,35 @@ function serializeJob(job: any) {
   };
 }
 
+/**
+ * Pending proposals on a job, in the shape the job page reads (P3).
+ *
+ * Read inside the caller's visibility gate — GET puts it after the
+ * restricted-session check, and PUT only answers for a caller already allowed to
+ * write the job, so this adds no reach. One row per kind at most (the partial
+ * unique index), oldest first for a stable order.
+ */
+async function loadPendingReviews(rawDb: any, jobId: string) {
+  const rows = await rawDb.prepare(
+    `SELECT r.id, r.kind, r.requested_by, r.from_assignee, r.to_assignee, r.expires_at, r.status,
+            ru.name as requester_name
+       FROM reviews r
+       LEFT JOIN users ru ON r.requested_by = ru.id
+      WHERE r.job_id = ? AND r.status = 'pending'
+      ORDER BY r.created_at ASC, r.id ASC`
+  ).all(jobId) as any[];
+  return (rows || []).map((r: any) => ({
+    id: r.id,
+    kind: r.kind,
+    requestedBy: r.requested_by,
+    requestedByName: r.requester_name ?? null,
+    fromAssignee: r.from_assignee,
+    toAssignee: r.to_assignee,
+    expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : null,
+    status: r.status,
+  }));
+}
+
 async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: string }> }) {
   try {
     const parsedParams = await params;
@@ -88,6 +117,10 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
       `SELECT jh.*, u.name as user_name, u.avatar_url FROM job_history jh LEFT JOIN users u ON jh.user_id = u.id WHERE jh.job_id = ? ORDER BY jh.created_at DESC`
     ).all(jobId) as any[];
 
+    // Pending proposals on this job, read *inside* the visibility gate above so
+    // the job page learns nothing a caller could not already see.
+    const pendingReviews = await loadPendingReviews(rawDb, jobId);
+
     return NextResponse.json({
       id: job.id, listId: job.list_id, name: job.name, description: job.description,
       points: job.points || 0, status: job.status,
@@ -107,6 +140,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
         userName: h.user_name, avatarUrl: h.avatar_url,
         createdAt: h.created_at ? new Date(h.created_at).toISOString() : new Date().toISOString(),
       })),
+      pendingReviews,
     });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Job GET failed");
@@ -150,6 +184,15 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
 
     const now = new Date().toISOString();
 
+    // The job page replaces its whole `job` with this response. Return the same
+    // view state a `GET` would, or the pending-takeover block and the owner's
+    // Release button disappear after any status click until the next reload
+    // (P3/O4: the release path has to survive the page's own buttons).
+    const jobPayload = async (row: any) => ({
+      ...serializeJob(row),
+      pendingReviews: await loadPendingReviews(rawDb, jobId),
+    });
+
     // Grabbing an unassigned chore: the WHERE clause keeps the check and the
     // write in one step, so two kids racing for it cannot both win.
     if (claim) {
@@ -163,7 +206,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
         `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, 'claimed', ?, ?, ?)`
       ).run(`jh-${crypto.randomUUID()}`, jobId, "Grabbed from the open pool", authResult.userId, now);
       const grabbed = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
-      return NextResponse.json({ success: true, job: serializeJob(grabbed) });
+      return NextResponse.json({ success: true, job: await jobPayload(grabbed) });
     }
 
     if (!canTransition(job.status, status)) {
@@ -238,7 +281,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
       // One implementation of "this job is done": status, completed_at, history
       // and points awarded exactly once. Shared with the tick.
       const completed = await completeJob(jobId, authResult.userId);
-      return NextResponse.json({ success: true, job: serializeJob(completed.job) });
+      return NextResponse.json({ success: true, job: await jobPayload(completed.job) });
     }
 
     // Send Back is a decision, not a bare status change (resolved 1 Dec 2026).
@@ -262,7 +305,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
         });
         if (decision.applied) {
           const sentBack = (await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId)) as any;
-          return NextResponse.json({ success: true, job: serializeJob(sentBack) });
+          return NextResponse.json({ success: true, job: await jobPayload(sentBack) });
         }
         // Raced: somebody decided the row first (approved it, or rejected it
         // from another surface). Fall through: the guarded status UPDATE below
@@ -315,7 +358,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
 
     return NextResponse.json({
       success: true,
-      job: serializeJob(updatedJob),
+      job: await jobPayload(updatedJob),
     });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Job PUT failed");

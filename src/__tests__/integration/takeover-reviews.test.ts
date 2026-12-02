@@ -215,22 +215,244 @@ describe("P2: takeover requests", () => {
     expect(approvedRow.details).toBe("review takeover approved (source: leader)");
   });
 
-  it("a leader who owns the job can approve the takeover (kind-first permission order)", async () => {
+  it("a leader who owns the job releases as the owner, not the leader (kind-first permission order)", async () => {
     const leader = new TestHarness();
     const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
     const bobId = await addHouseholdMember(householdId, "child", "Bob");
     const bob = await signInAs(bobId);
 
     // The leader is the current assignee. The completion self-approval rule must
-    // not run for a takeover row: P3's owner release depends on this order, and
-    // an approver who is also a leader is allowed today anyway.
+    // not run for a takeover row, and ownership is checked before `canAuthor`:
+    // this is the owner's consent path, so the recorded source is `owner` even
+    // though the caller could also have decided it as a leader (P3/O4).
     const jobId = await createChore(leader, householdId, leaderId);
     expect((await requestTakeover(bob, jobId)).status).toBe(200);
     const review = await pendingTakeover(jobId);
 
     const approved = await decide(leader, review.id, "approved");
     expect(approved.status).toBe(200);
-    expect(approved.body.decision_source).toBe("leader");
+    expect(approved.body.decision_source).toBe("owner");
+    expect((await jobRow(jobId)).assigned_to).toBe(bobId);
+    const approvedRow = (await historyRows(jobId)).find((row) => row.action === "takeover_approved")!;
+    expect(approvedRow.details).toBe("review takeover approved (source: owner)");
+  });
+
+  it("a leader who owns the job still rejects as the leader (rejection is authoring)", async () => {
+    const leader = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const bob = await signInAs(bobId);
+
+    // O4 buys the owner exactly one lever: release. A rejection is a judgement
+    // about someone else's ask, so it stays `canAuthor` and is recorded as the
+    // leader even when the same person happens to own the job (§15: owner reject
+    // is deliberately absent). Without the `status === "approved"` half of the
+    // owner arm this records `owner` instead.
+    const jobId = await createChore(leader, householdId, leaderId);
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+    const review = await pendingTakeover(jobId);
+
+    const rejected = await decide(leader, review.id, "rejected");
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.decision_source).toBe("leader");
+    expect(rejected.body.reviewer_id).toBe(leaderId);
+    expect((await jobRow(jobId)).assigned_to).toBe(leaderId);
+    const rejectedRow = (await historyRows(jobId)).find((row) => row.action === "takeover_rejected")!;
+    expect(rejectedRow.details).toBe("review takeover rejected (source: leader)");
+  });
+
+  it("the current owner releases a takeover of their own work (decision_source = owner)", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const alice = await signInAs(aliceId);
+    const bob = await signInAs(bobId);
+
+    const jobId = await createChore(leader, householdId, aliceId);
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+    const review = await pendingTakeover(jobId);
+
+    // Alice is not `canAuthor`: releasing is consent to her own work moving, not
+    // a parent's decision (O4).
+    const released = await decide(alice, review.id, "approved");
+    expect(released.status).toBe(200);
+    expect(released.body.status).toBe("approved");
+    expect(released.body.decision_source).toBe("owner");
+    expect(released.body.reviewer_id).toBe(aliceId);
+
+    expect((await jobRow(jobId)).assigned_to).toBe(bobId);
+    const approvedRow = (await historyRows(jobId)).find((row) => row.action === "takeover_approved")!;
+    expect(approvedRow.user_id).toBe(aliceId);
+    expect(approvedRow.details).toBe("review takeover approved (source: owner)");
+  });
+
+  it("a PIN-session owner can release their own job (consent is not judgement)", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const bob = await signInAs(bobId);
+
+    const jobId = await createChore(leader, householdId, aliceId);
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+    const review = await pendingTakeover(jobId);
+
+    // A kid session is `isRestrictedSession` and never `canAuthor`; the owner
+    // arm deliberately does not consult either predicate.
+    const alice = new TestHarness();
+    await giveRestrictedSession(alice, householdId, aliceId);
+
+    const released = await decide(alice, review.id, "approved");
+    expect(released.status).toBe(200);
+    expect(released.body.decision_source).toBe("owner");
+    expect((await jobRow(jobId)).assigned_to).toBe(bobId);
+  });
+
+  it("an owner who no longer owns the job cannot release it", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const carolId = await addHouseholdMember(householdId, "child", "Carol");
+    const alice = await signInAs(aliceId);
+    const bob = await signInAs(bobId);
+
+    const jobId = await createChore(leader, householdId, aliceId);
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+    const review = await pendingTakeover(jobId);
+
+    // Out-of-band move, bypassing the direct-reassignment route (which cancels
+    // pending takeovers): the row is still pending, but Alice is no longer the
+    // owner, so her release must be refused — not a 409 for the wrong reason.
+    await getDb()!.prepare(`UPDATE jobs SET assigned_to = ? WHERE id = ?`).run(carolId, jobId);
+
+    const refused = await decide(alice, review.id, "approved");
+    expect(refused.status).toBe(403);
+    expect((await reviewRows(jobId)).find((row) => row.id === review.id)!.status).toBe("pending");
+    expect((await jobRow(jobId)).assigned_to).toBe(carolId);
+  });
+
+  it("an owner release after a leader rejected is a 409 and the row stays rejected", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const alice = await signInAs(aliceId);
+    const bob = await signInAs(bobId);
+
+    const jobId = await createChore(leader, householdId, aliceId);
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+    const review = await pendingTakeover(jobId);
+
+    expect((await decide(leader, review.id, "rejected")).status).toBe(200);
+
+    const late = await decide(alice, review.id, "approved");
+    expect(late.status).toBe(409);
+    const row = (await reviewRows(jobId)).find((r) => r.id === review.id)!;
+    expect(row.status).toBe("rejected");
+    expect((await jobRow(jobId)).assigned_to).toBe(aliceId);
+  });
+
+  it("the owner cannot reject a takeover of their own work (O4: release is the only lever)", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const alice = await signInAs(aliceId);
+    const bob = await signInAs(bobId);
+
+    const jobId = await createChore(leader, householdId, aliceId);
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+    const review = await pendingTakeover(jobId);
+
+    const refused = await decide(alice, review.id, "rejected");
+    expect(refused.status).toBe(403);
+    expect((await reviewRows(jobId)).find((row) => row.id === review.id)!.status).toBe("pending");
+    expect((await jobRow(jobId)).assigned_to).toBe(aliceId);
+  });
+
+  it("GET /api/jobs/[jobId] returns the pending takeover with the requester's name", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const bob = await signInAs(bobId);
+
+    const jobId = await createChore(leader, householdId, aliceId);
+    const before = await leader.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
+    expect(before.status).toBe(200);
+    expect(before.body.pendingReviews).toEqual([]);
+
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+
+    const detail = await leader.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
+    expect(detail.status).toBe(200);
+    expect(detail.body.pendingReviews).toHaveLength(1);
+    expect(detail.body.pendingReviews[0]).toMatchObject({
+      kind: "takeover",
+      requestedBy: bobId,
+      requestedByName: "Bob",
+      fromAssignee: aliceId,
+      toAssignee: bobId,
+      status: "pending",
+    });
+    expect(typeof detail.body.pendingReviews[0].expiresAt).toBe("string");
+  });
+
+  it("GET /api/jobs/kanban names the requester of a pending takeover, and null when none", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const alice = await signInAs(aliceId);
+    const bob = await signInAs(bobId);
+
+    const asked = await createChore(leader, householdId, aliceId);
+    const quiet = await createChore(leader, householdId, aliceId);
+    expect((await requestTakeover(bob, asked)).status).toBe(200);
+
+    const board = await alice.invokeHandler("/api/jobs/kanban", "GET");
+    expect(board.status).toBe(200);
+    const find = (jobId: string) => board.body.jobs.find((j: any) => j.id === jobId);
+    expect(find(asked).assignee_name).toBe("Alice");
+    expect(find(asked).pendingTakeoverBy).toBe("Bob");
+    expect(find(quiet).pendingTakeoverBy).toBeNull();
+  });
+
+  it("a status change keeps the pending takeover in the PUT payload, so Release survives it", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const alice = await signInAs(aliceId);
+    const bob = await signInAs(bobId);
+
+    const jobId = await createChore(leader, householdId, aliceId);
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+
+    // The job page's "Start" button replaces its whole `job` with this response.
+    // Without `pendingReviews` on the PUT payload the takeover block and the
+    // owner's Release disappear until a reload — the same view state a GET
+    // returns has to come back here, because Release is P3's surface.
+    const started = await alice.invokeHandler(
+      "/api/jobs/[jobId]",
+      "PUT",
+      { status: "doing" },
+      { jobId },
+    );
+    expect(started.status).toBe(200);
+    expect(started.body.job.status).toBe("doing");
+    expect(started.body.job.pendingReviews).toHaveLength(1);
+    expect(started.body.job.pendingReviews[0]).toMatchObject({
+      kind: "takeover",
+      requestedByName: "Bob",
+    });
+
+    // And the release still works from the state that response carries.
+    const released = await decide(alice, started.body.job.pendingReviews[0].id, "approved");
+    expect(released.status).toBe(200);
+    expect(released.body.decision_source).toBe("owner");
     expect((await jobRow(jobId)).assigned_to).toBe(bobId);
   });
 
