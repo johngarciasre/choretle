@@ -2,9 +2,12 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, createListFixture, clearGeneratedLists } from "./fixtures";
+import { startOfLocalDay, todayIn } from "@/lib/schedule";
 
+// The fixture household is America/New_York, so its local day key is "today" —
+// never the host clock or a UTC slice of `new Date()`.
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayIn("America/New_York");
 }
 
 describe("E2E — Full Workflow: tasks → slate → rotation → generated jobs → points", () => {
@@ -25,6 +28,12 @@ describe("E2E — Full Workflow: tasks → slate → rotation → generated jobs
     const slateRes = await harness.invokeHandler("/api/slates", "POST", { name: "Kitchen", frequency: "daily" });
     expect(slateRes.status).toBe(201);
     const slateId = slateRes.body.id;
+    // `shouldGenerateList` floors a day at the slate's UTC creation day. A slate
+    // created just after UTC midnight would otherwise be "after" the household's
+    // still-current local day, so pin it to that day's UTC midnight.
+    await getDb()!
+      .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+      .run(startOfLocalDay(today(), "UTC").toISOString(), slateId);
 
     const setTasks = await harness.invokeHandler("/api/slates/[slateId]/tasks", "PUT", { explicitTaskIds: [taskId] }, { slateId });
     expect(setTasks.status).toBe(200);

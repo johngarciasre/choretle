@@ -10,14 +10,22 @@ import { autoGenerateJobs, generateForSlateDay, tasksForDay } from "@/lib/slateA
 import { completeJob } from "@/lib/jobCompletion";
 import { markLostJobs } from "@/lib/retirement";
 import { activeRotations } from "@/lib/rotation";
-import { addDaysToLocalDate, calendarDateOf, todayIn } from "@/lib/schedule";
+import { addDaysToLocalDate, calendarDateOf, startOfLocalDay, todayIn } from "@/lib/schedule";
 
-// 2026-12-01 is a Tuesday.
-const TUE = "2026-12-01";
-const WED = "2026-12-02";
-const THU = "2026-12-03";
-const FRI = "2026-12-04";
-const SAT = "2026-12-05";
+/** The fixture household is America/New_York; anchor on its next Tuesday. */
+function nextTuesday(): string {
+  let day = addDaysToLocalDate(todayIn("America/New_York"), 2);
+  while (calendarDateOf(day).getDay() !== 2) {
+    day = addDaysToLocalDate(day, 1);
+  }
+  return day;
+}
+
+// Derived from the anchor so the week never falls behind the machine's clock.
+const TUE = nextTuesday();
+const WED = addDaysToLocalDate(TUE, 1);
+const THU = addDaysToLocalDate(TUE, 2);
+const FRI = addDaysToLocalDate(TUE, 3);
 
 async function slateWith(
   harness: TestHarness,
@@ -31,6 +39,12 @@ async function slateWith(
     ...body,
   });
   expect(slate.status).toBe(201);
+  // `shouldGenerateList` floors a day at the slate's UTC creation day. A slate
+  // created just after UTC midnight would otherwise be "after" the household's
+  // still-current local day, so pin it to that day's UTC midnight.
+  await getDb()!
+    .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+    .run(startOfLocalDay(todayIn("America/New_York"), "UTC").toISOString(), slate.body.id);
 
   const taskIds: string[] = [];
   for (const name of taskNames) {
@@ -123,8 +137,12 @@ describe("a lost job is terminal, including for payout", () => {
     const { householdId, userId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWith(harness, { name: "Daily" }, ["Wash car"]);
     await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    // Casting reconciles *today*, recreating today's list; this case builds its
+    // own day, so start from no list and generate for a day that is still ahead.
+    await clearGeneratedLists(slateId);
+    const day = addDaysToLocalDate(todayIn("America/New_York"), 1);
 
-    const created = await generateForSlateDay(slateId, householdId, TUE);
+    const created = await generateForSlateDay(slateId, householdId, day);
     const jobId = created.created[0].id;
 
     await getDb()!.prepare(`UPDATE jobs SET status = 'lost' WHERE id = ?`).run(jobId);
@@ -187,8 +205,12 @@ describe("a dead slate's completed list still closes", () => {
     const { householdId, userId } = await signInAndGetHousehold(harness);
     const { slateId } = await slateWith(harness, { name: "Doomed" }, ["Trash"]);
     await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    // Casting reconciles *today*, recreating today's list; this case builds its
+    // own day, so start from no list and generate for a day that is still ahead.
+    await clearGeneratedLists(slateId);
+    const day = addDaysToLocalDate(todayIn("America/New_York"), 1);
 
-    const created = await generateForSlateDay(slateId, householdId, TUE);
+    const created = await generateForSlateDay(slateId, householdId, day);
     const jobId = created.created[0].id;
     await completeJob(jobId, userId); // fully completed: no open job to report
     expect(await jobStatus(jobId)).toBe("done");
@@ -196,7 +218,7 @@ describe("a dead slate's completed list still closes", () => {
     const removed = await harness.invokeHandler("/api/slates/[slateId]", "DELETE", {}, { slateId });
     expect([200, 204]).toContain(removed.status);
 
-    await markLostJobs(householdId, WED);
+    await markLostJobs(householdId, addDaysToLocalDate(day, 1));
 
     const list = (await getDb()!
       .prepare(`SELECT status FROM lists WHERE slate_id = ?`)
@@ -226,7 +248,10 @@ describe("fixtures still describe real lists", () => {
   it("a list stamped mid-day is still 'that day' for the daily report", async () => {
     const harness = new TestHarness();
     const { householdId, userId } = await signInAndGetHousehold(harness);
-    const listId = await createListFixture(householdId);
+    // Mid-day inside the household local day's UTC window, not the window's
+    // start: that is what "stamped mid-day" means, and it stays rollover-safe.
+    const dayStart = startOfLocalDay(todayIn("America/New_York"), "UTC");
+    const listId = await createListFixture(householdId, new Date(dayStart.getTime() + 12 * 60 * 60 * 1000));
     const job = await harness.invokeHandler("/api/jobs", "POST", {
       listId,
       name: "Sweep",
@@ -236,6 +261,5 @@ describe("fixtures still describe real lists", () => {
 
     const res = await harness.invokeHandler("/api/reports?type=daily", "GET");
     expect(res.body.jobs.map((j: any) => j.id)).toContain(job.body.id);
-    expect(SAT).toBeTruthy();
   });
 });

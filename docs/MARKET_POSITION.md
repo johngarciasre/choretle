@@ -61,7 +61,7 @@ Scored against the report's own dimensions, with the code as evidence. "Depth" m
 | Subtasks | Yes | Deep | `subtasks`, `job_subtasks`, `src/lib/jobStatus.ts`; points must sum to parent |
 | Workflow enforcement | Yes | Deep | `todo → doing → done` transitions validated server-side; `job_history` audit trail |
 | Photo verification | Yes | Deep | `photos` table, `PhotoUploadModal.tsx`, `PhotoCarousel.tsx`, `/api/photos` |
-| Parental approval gate | Yes | Deep | `reviews` + `/api/reviews/[reviewId]`; parent/helper-only writes; points awarded on approval, not completion |
+| Parental approval gate | Yes | Deep | `reviews` + `/api/reviews/[reviewId]`; completions and takeover requests in one queue; a completion is decided by an adult parent/helper and never by the assignee (self-approval is refused); a leader decides takeovers, though the current owner may release a takeover of their own job; points are awarded on approval, not completion |
 | Points + leaderboard | Yes | Deep | `memberships.points_total` (per household), `Leaderboard.tsx`, `/api/dashboard` |
 | Medals / streaks | Yes | Medium | `/api/medals` (6 achievement types computed from `jobs`), `src/lib/streak.ts` |
 | Reports | Yes | Medium | 5 types in `/api/reports`; date-range + per-task completion rates |

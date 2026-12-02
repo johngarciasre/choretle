@@ -71,9 +71,13 @@ PGLITE_PATH=./data/pglite AUTH_MODE=dev npm run seed
 
 `npm run seed` applies any pending migration itself, then builds four demo
 households. Each one gets three slates: a daily `rotate` slate, a Tue/Fri slate,
-and an `all`-mode slate. Only the daily slate ships with today's list pre-built
-(so reports, points and the review queue are not empty) — the other two are left
-empty, which is the point.
+and an `all`-mode slate. Only the daily slate ships with today's list pre-built —
+the other two are left empty, which is the point. The seeded list also carries
+review-queue data: every household gets an approved completion, Brady's
+verify-required chore adds a pending completion, and every household with an open
+daily chore gets a pending takeover. Only Brady has the second takeover row, an
+expired one on the chore that is now under review — Partridge and Bower have just
+one open chore, and Micelli's single daily chore is already done.
 
 Sign in as a leader, then either press **Generate now** or start the app with
 `SCHEDULER_ENABLED=1` and wait for the next tick. The `all`-mode slate appears

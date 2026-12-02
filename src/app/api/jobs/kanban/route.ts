@@ -39,7 +39,12 @@ async function GET(request: NextRequest) {
     const kanbanJobs = await rawDb.prepare(`
       SELECT j.id, j.name, j.description, j.points, j.status, j.due_date, j.verify_required,
         j.assigned_to, u.name as assignee_name,
-        s.name as slate_name
+        s.name as slate_name,
+        (SELECT ru.name
+           FROM reviews r
+           JOIN users ru ON r.requested_by = ru.id
+          WHERE r.job_id = j.id AND r.kind = 'takeover' AND r.status = 'pending'
+          LIMIT 1) as pending_takeover_by
       FROM jobs j
       LEFT JOIN users u ON j.assigned_to = u.id
       LEFT JOIN slate_tasks st ON j.slate_task_id = st.id
@@ -53,6 +58,17 @@ async function GET(request: NextRequest) {
     `).all(...(householdWide ? [householdId] : [userId, householdId])) as any[];
 
     const { jobs: todayJobs, backlog } = splitBacklog(kanbanJobs || [], localDate);
+
+    // The card marker wants the requester's name, not ids, and a job with no
+    // pending takeover reads `null` so the client renders nothing. `LIMIT 1` is
+    // exact: the partial unique index allows at most one pending takeover per
+    // job. The field keeps the plan's name (`pendingTakeoverBy`) although its
+    // neighbours here are snake_case; the board is its only consumer.
+    const withTakeoverMarker = (rows: any[]) =>
+      rows.map(({ pending_takeover_by, ...job }) => ({
+        ...job,
+        pendingTakeoverBy: pending_takeover_by ?? null,
+      }));
 
     // Recent completions for awards display (last 30 days). Personal on purpose:
     // points and wins belong to the person earning them, whatever the board shows.
@@ -109,8 +125,8 @@ async function GET(request: NextRequest) {
     `).all(householdId) as any[];
 
     return NextResponse.json({
-      jobs: todayJobs,
-      backlog,
+      jobs: withTakeoverMarker(todayJobs),
+      backlog: { ...backlog, jobs: withTakeoverMarker(backlog.jobs) },
       available: availableJobs || [],
       recentCompletions: (recentCompletions || []).map((j: any) => ({
         name: j.name,

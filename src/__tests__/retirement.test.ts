@@ -4,20 +4,44 @@
  *
  * Day keys are strings throughout (`YYYY-MM-DD`), so "generate Tuesday" and
  * "generate Friday" mean exactly that whatever the machine's clock says.
- * 2026-12-01 is a Tuesday.
+ *
+ * The week is derived from the clock, not hardcoded: `shouldGenerateList` floors
+ * a day at the slate's `created_at`, and a literal week goes red once real time
+ * moves past it.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, clearGeneratedLists } from "./integration/fixtures";
 import { generateForSlateDay } from "@/lib/slateAutoGen";
-import { markLostJobs } from "@/lib/retirement";
+import { markLostJobs, retireJob } from "@/lib/retirement";
+import { applyReview } from "@/lib/review";
+import { addDaysToLocalDate, calendarDateOf, todayIn } from "@/lib/schedule";
 
-const TUE = "2026-12-01";
-const WED = "2026-12-02";
-const THU = "2026-12-03";
-const FRI = "2026-12-04";
-const SAT = "2026-12-05";
+/** The fixture household is America/New_York; anchor on its next Tuesday. */
+function nextTuesday(): string {
+  let day = addDaysToLocalDate(todayIn("America/New_York"), 2);
+  while (calendarDateOf(day).getDay() !== 2) {
+    day = addDaysToLocalDate(day, 1);
+  }
+  return day;
+}
+
+const TUE = nextTuesday();
+const WED = addDaysToLocalDate(TUE, 1);
+const THU = addDaysToLocalDate(TUE, 2);
+const FRI = addDaysToLocalDate(TUE, 3);
+const SAT = addDaysToLocalDate(TUE, 4);
+
+/**
+ * `shouldGenerateList` reads `created_at`'s **UTC** day key, so the day a slate
+ * starts repeating is pinned here rather than left to when the test ran.
+ */
+async function setCreatedDay(slateId: string, localDate: string): Promise<void> {
+  await getDb()
+    .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+    .run(`${localDate}T12:00:00.000Z`, slateId);
+}
 
 async function slateWith(
   harness: TestHarness,
@@ -50,6 +74,9 @@ async function slateWith(
   // P6: the tasks PUT reconciles today's list. Retirement is about the days this
   // file names explicitly, so the slate starts with no list at all.
   await clearGeneratedLists(slate.body.id);
+  // Anchor the recurrence frame: no generated day may precede `created_at`'s
+  // UTC day, and weekly divisibility is measured from it.
+  await setCreatedDay(slate.body.id, TUE);
 
   return { slateId: slate.body.id as string, taskIds };
 }
@@ -256,8 +283,8 @@ describe("retirement: one-off work (D5)", () => {
     const created = await harness.invokeHandler("/api/jobs", "POST", { name: "Wipe the sill" });
     expect(created.status).toBe(200);
     const jobId = created.body.id;
-    // created_at is stamped now (2026-11-30 at the earliest); a local day far
-    // in the future is well past the grace window.
+    // The created_at is pinned into the derived week: THU is two days later and
+    // SAT four, so only the latter is past the three-day grace window.
     await getDb().prepare(`UPDATE jobs SET created_at = ? WHERE id = ?`).run(`${TUE}T09:00:00.000Z`, jobId);
 
     expect((await markLostJobs(householdId, THU)).lost).toBe(0);
@@ -362,6 +389,151 @@ describe("retirement: under_review is auto-approved, never lost (D11)", () => {
     expect(job.status).toBe("done");
     expect(await pointsOf(userId)).toBe(3);
     expect((await historyFor(jobId)).at(-1)).toMatchObject({ action: "auto_approved" });
+  });
+});
+
+describe("retirement honours a pending takeover (P4)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  /** A pending takeover row, as `POST .../takeover` would write one. */
+  async function addPendingTakeover(
+    householdId: string,
+    jobId: string,
+    assignee: string,
+    expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  ): Promise<string> {
+    const id = `rev-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    await getDb()
+      .prepare(
+        `INSERT INTO reviews (id, job_id, household_id, kind, requested_by, from_assignee, to_assignee, expires_at, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'takeover', ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(id, jobId, householdId, assignee, assignee, assignee, expiresAt, now, now);
+    return id;
+  }
+
+  async function reviewById(reviewId: string): Promise<any> {
+    return await getDb().prepare(`SELECT * FROM reviews WHERE id = ?`).get(reviewId);
+  }
+
+  it("does not lose a todo job whose owner has asked to hand it over", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    const jobId = dayOne.created[0].id;
+    await generateForSlateDay(slateId, householdId, WED);
+    await addPendingTakeover(householdId, jobId, userId);
+
+    // A live request freezes the `lost` path. Without the guard this is
+    // `{ lost: 1 }`: the job is superseded and would be retired.
+    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 0, autoApproved: 0 });
+    const job = await jobRow(jobId);
+    expect(job.status).toBe("todo");
+    expect((await historyFor(jobId)).filter((row) => row.action === "lost")).toHaveLength(0);
+  });
+
+  it("still auto-approves under_review work with a pending takeover, and O7 cancels the request", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Wash car"], 5);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    const jobId = dayOne.created[0].id;
+    for (const status of ["doing", "under_review"]) {
+      const moved = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status }, { jobId });
+      expect(moved.status).toBe(200);
+    }
+    const takeoverId = await addPendingTakeover(householdId, jobId, userId);
+
+    await generateForSlateDay(slateId, householdId, WED);
+
+    // The guard is on the `lost` path only: submitted work still reaches
+    // `completeJob`, which resolves the takeover through O7 (D11/O6).
+    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 0, autoApproved: 1 });
+    expect((await jobRow(jobId)).status).toBe("done");
+    expect(await pointsOf(userId)).toBe(5);
+
+    const takeover = await reviewById(takeoverId);
+    expect(takeover.status).toBe("cancelled");
+    expect(takeover.decision_source).toBe("system");
+  });
+
+  it("does not lose a stale one-off job whose owner has asked to hand it over", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "Take out the trash",
+      points: 3,
+      assignedTo: userId,
+      dueDate: `${TUE}T00:00:00.000Z`,
+    });
+    expect(created.status).toBe(200);
+    const jobId = created.body.id;
+    await addPendingTakeover(householdId, jobId, userId);
+
+    // Due Tuesday, stale from Friday (D5). The one-off query has its own guard,
+    // so a request on one-off work freezes it exactly as it freezes a slate job.
+    expect(await markLostJobs(householdId, FRI)).toEqual({ lost: 0, autoApproved: 0 });
+    expect((await jobRow(jobId)).status).toBe("todo");
+    expect((await historyFor(jobId)).filter((row) => row.action === "lost")).toHaveLength(0);
+  });
+
+  it("auto-approves a submitted one-off chore with a pending takeover, and O7 cancels it", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "Fix the gate",
+      points: 3,
+      assignedTo: userId,
+      dueDate: `${TUE}T00:00:00.000Z`,
+    });
+    expect(created.status).toBe(200);
+    const jobId = created.body.id;
+    for (const status of ["doing", "under_review"]) {
+      const moved = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status }, { jobId });
+      expect(moved.status).toBe(200);
+    }
+    const takeoverId = await addPendingTakeover(householdId, jobId, userId);
+
+    // The one-off query's carve-out must let submitted work reach `completeJob`
+    // (D11) even while a takeover is pending; O7 then resolves the request.
+    expect(await markLostJobs(householdId, FRI)).toEqual({ lost: 0, autoApproved: 1 });
+    expect((await jobRow(jobId)).status).toBe("done");
+    expect(await pointsOf(userId)).toBe(3);
+    expect((await reviewById(takeoverId)).status).toBe("cancelled");
+  });
+
+  it("re-asserts the freeze inside retireJob, not only in the candidate query", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Dishes"]);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    const jobId = dayOne.created[0].id;
+    const takeoverId = await addPendingTakeover(householdId, jobId, userId);
+
+    // Called directly, as reconcile's `REMOVED_FROM_SLATE` path calls it: the
+    // guard lives in the UPDATE, so no caller can retire a frozen job.
+    expect(await retireJob(getDb(), jobId, "superseded")).toBe(false);
+    expect((await jobRow(jobId)).status).toBe("todo");
+    expect((await historyFor(jobId)).filter((row) => row.action === "lost")).toHaveLength(0);
+
+    // Once the request is decided the job is retirable again.
+    await applyReview(takeoverId, "cancelled", { actorId: null, source: "system" });
+    expect(await retireJob(getDb(), jobId, "superseded")).toBe(true);
+    expect((await jobRow(jobId)).status).toBe("lost");
   });
 });
 

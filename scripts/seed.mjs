@@ -511,6 +511,7 @@ async function seedTodaysList(householdId, slate, localDay, people) {
   // generation slot, which is what stops the next converge inserting duplicates.
   const owner = slate.mode === "rotate" ? slate.cast[0] : null;
   const jobs = [];
+  const reviewer = people.find((person) => person.role === "parent");
 
   // The first chore is finished, and a verify-required one is waiting on a
   // leader so the review queue is not empty; everything else is still open.
@@ -555,6 +556,16 @@ async function seedTodaysList(householdId, slate, localDay, people) {
          values ($1, $2, 'completed', NULL, $3, $4)`,
         [newId("jh"), jobId, assignedTo, now()],
       );
+      // One approved completion, so the queue's Approved filter has a real row:
+      // the decider is a parent, the asker is the assignee.
+      if (assignedTo && reviewer) {
+        await q(
+          `insert into reviews (id, job_id, household_id, kind, status, requested_by, reviewer_id,
+                                decision_source, decided_at, created_at, updated_at)
+           values ($1, $2, $3, 'completion', 'approved', $4, $5, 'leader', $6, $6, $6)`,
+          [newId("review"), jobId, householdId, assignedTo, reviewer.userId, now()],
+        );
+      }
     }
     if (status === "under_review") {
       await q(
@@ -562,15 +573,73 @@ async function seedTodaysList(householdId, slate, localDay, people) {
          values ($1, $2, 'submitted', NULL, $3, $4)`,
         [newId("jh"), jobId, assignedTo, now()],
       );
-      const reviewer = people.find((person) => person.role === "parent");
+      // A submission is a pending completion review asked by the submitter.
+      // `reviewer_id` is the decider and stays NULL until somebody decides.
       await q(
-        `insert into reviews (id, job_id, household_id, reviewer_id, status, notes, created_at, updated_at)
-         values ($1, $2, $3, $4, 'pending', NULL, $5, $5)`,
-        [newId("review"), jobId, householdId, reviewer?.userId ?? null, now()],
+        `insert into reviews (id, job_id, household_id, kind, status, requested_by, reviewer_id,
+                              created_at, updated_at)
+         values ($1, $2, $3, 'completion', 'pending', $4, NULL, $5, $5)`,
+        [newId("review"), jobId, householdId, assignedTo, now()],
       );
     }
 
-    jobs.push({ id: jobId, status, name: task.name });
+    jobs.push({ id: jobId, status, name: task.name, assignedTo });
+  }
+
+  // Two takeovers so the queue has a live request and an expired one. A request
+  // needs a named owner; `rotate` gives every job the same one, and any other
+  // member may ask.
+  const todoJobs = jobs.filter((job) => job.status === "todo" && job.assignedTo);
+  const takeoverTtl = 24 * 60 * 60 * 1000;
+  if (todoJobs.length > 0) {
+    const pendingJob = todoJobs[0];
+    const requester = people.find((person) => person.userId !== pendingJob.assignedTo);
+    if (requester) {
+      await q(
+        `insert into reviews (id, job_id, household_id, kind, status, requested_by, from_assignee,
+                              to_assignee, expires_at, created_at, updated_at)
+         values ($1, $2, $3, 'takeover', 'pending', $4, $5, $4, $6, $7, $7)`,
+        [
+          newId("review"),
+          pendingJob.id,
+          householdId,
+          requester.userId,
+          pendingJob.assignedTo,
+          new Date(Date.now() + takeoverTtl).toISOString(),
+          now(),
+        ],
+      );
+
+      const expiredJob =
+        todoJobs[1] ?? jobs.find((job) => job.status === "under_review" && job.assignedTo);
+      if (expiredJob) {
+        const expiredRequester = people.find(
+          (person) => person.userId !== expiredJob.assignedTo,
+        );
+        if (expiredRequester) {
+          const past = new Date(Date.now() - takeoverTtl).toISOString();
+          // The request has to predate its own deadline: the row expired at
+          // `past`, so it was asked for one TTL before that. `updated_at` is the
+          // decision instant, not the seed instant.
+          const requestedAt = new Date(Date.now() - 2 * takeoverTtl).toISOString();
+          await q(
+            `insert into reviews (id, job_id, household_id, kind, status, requested_by, reviewer_id,
+                                  from_assignee, to_assignee, decision_source, expires_at, decided_at,
+                                  created_at, updated_at)
+             values ($1, $2, $3, 'takeover', 'expired', $4, NULL, $5, $4, 'system', $6, $6, $7, $6)`,
+            [
+              newId("review"),
+              expiredJob.id,
+              householdId,
+              expiredRequester.userId,
+              expiredJob.assignedTo,
+              past,
+              requestedAt,
+            ],
+          );
+        }
+      }
+    }
   }
 
   return { listId, jobs };

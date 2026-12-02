@@ -29,6 +29,7 @@
 import { getDb } from "@/db";
 import { autoGenerateJobs, generateForSlateDay, GenerationError } from "./slateAutoGen";
 import { markLostJobs } from "./retirement";
+import { expireTakeovers } from "./review";
 import { getListBySlateAndDate, getHouseholdTimezone, getSlatesByHousehold } from "./db/service";
 import { addDaysToLocalDate, getEffectiveDays, startOfLocalDay, todayIn } from "./schedule";
 import { getFrequencyDays, shouldGenerateList } from "./points";
@@ -75,6 +76,8 @@ export interface UnitResult {
   jobsCreated: number;
   jobsLost: number;
   jobsAutoDone: number;
+  /** Takeover requests expired before retirement in this unit. */
+  takeoversExpired: number;
   /** Slates that got a catch-up list, as `<slateId>@<localDate>`. */
   caughtUp: string[];
   error?: string;
@@ -90,6 +93,7 @@ export interface TickResult {
   jobsCreated: number;
   jobsLost: number;
   jobsAutoDone: number;
+  takeoversExpired: number;
   units: UnitResult[];
 }
 
@@ -100,6 +104,8 @@ export interface HouseholdDay {
   jobsCreated: number;
   jobsLost: number;
   jobsAutoDone: number;
+  /** Takeover requests expired before retirement in this day. */
+  takeoversExpired: number;
   /** Slates that got a catch-up list, as `<slateId>@<localDate>`. */
   caughtUp: string[];
   /** Phase failures, already formatted. Empty means the day is complete. */
@@ -135,6 +141,7 @@ export async function runHouseholdDay(
   let jobsCreated = 0;
   let jobsLost = 0;
   let jobsAutoDone = 0;
+  let takeoversExpired = 0;
   let caughtUpSlates: string[] = [];
 
   // Each phase is isolated. One malformed slate must not cost the household its
@@ -163,7 +170,18 @@ export async function runHouseholdDay(
     failures.push(`catch-up: ${messageOf(err)}`);
   }
 
-  // 3. Retirement, including auto-approval of `under_review` work (D11). Runs
+  // 3. Expire abandoned takeover requests **before** retirement (§8). A live
+  //    request freezes its job from being lost, so expiring first lets this same
+  //    tick retire the work it was pinning open instead of waiting an interval.
+  //    Isolated like every other phase: an expiry error must never stop
+  //    retirement, which is what auto-approves submitted work (D11).
+  try {
+    takeoversExpired += await expireTakeovers(householdId, now);
+  } catch (err) {
+    failures.push(`expire: ${messageOf(err)}`);
+  }
+
+  // 4. Retirement, including auto-approval of `under_review` work (D11). Runs
   //    after generation because it retires a slate's earlier lists only once a
   //    newer one exists — generation has been *attempted*, which is what the
   //    ordering needs.
@@ -181,6 +199,7 @@ export async function runHouseholdDay(
     jobsCreated,
     jobsLost,
     jobsAutoDone,
+    takeoversExpired,
     caughtUp: caughtUpSlates,
     errors: failures,
   };
@@ -432,6 +451,7 @@ interface RunCounts {
   jobsCreated: number;
   jobsLost: number;
   jobsAutoDone: number;
+  takeoversExpired: number;
 }
 
 /**
@@ -505,6 +525,7 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
     jobsCreated: 0,
     jobsLost: 0,
     jobsAutoDone: 0,
+    takeoversExpired: 0,
   };
   const units: UnitResult[] = [];
 
@@ -549,6 +570,7 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
             jobsCreated: 0,
             jobsLost: 0,
             jobsAutoDone: 0,
+            takeoversExpired: 0,
             caughtUp: [],
             error: reason,
           });
@@ -570,6 +592,7 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
         counts.jobsCreated += result.jobsCreated;
         counts.jobsLost += result.jobsLost;
         counts.jobsAutoDone += result.jobsAutoDone;
+        counts.takeoversExpired += result.takeoversExpired;
       }
 
       if (failure === null && result) {
@@ -618,6 +641,7 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
         jobsCreated: result?.jobsCreated ?? 0,
         jobsLost: result?.jobsLost ?? 0,
         jobsAutoDone: result?.jobsAutoDone ?? 0,
+        takeoversExpired: result?.takeoversExpired ?? 0,
         caughtUp: result?.caughtUp ?? [],
         error: message,
       });

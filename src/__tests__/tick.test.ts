@@ -9,11 +9,13 @@
  *   - a second run for the same day creates nothing (the duplicate-chore bug),
  *   - a crashed or poisoned unit comes back, fails alone, and then stops.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, clearGeneratedLists } from "./integration/fixtures";
 import { catchUpWindowDays, lastFinishedRun, MAX_ATTEMPTS, runHouseholdDay, runTick } from "@/lib/tick";
+import { generateForSlateDay } from "@/lib/slateAutoGen";
+import * as reviewModule from "@/lib/review";
 import { addDaysToLocalDate, startOfLocalDay, todayIn } from "@/lib/schedule";
 
 // The fixture household's zone; Kiritimati is UTC+14 with no DST, so the two
@@ -442,6 +444,149 @@ describe("the tick (P5)", () => {
     expect(unit.jobsCreated).toBe(1);
     expect(unit.localDate).toBe(day);
     expect(await listsOf(slateId)).toEqual([day]);
+  });
+});
+
+describe("takeover expiry before retirement (P4)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  async function addPendingTakeover(
+    householdId: string,
+    jobId: string,
+    expiresAt: string,
+  ): Promise<string> {
+    const id = `rev-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    await getDb()!
+      .prepare(
+        `INSERT INTO reviews (id, job_id, household_id, kind, requested_by, from_assignee, to_assignee, expires_at, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'takeover', NULL, NULL, NULL, ?, 'pending', ?, ?)`,
+      )
+      .run(id, jobId, householdId, expiresAt, now, now);
+    return id;
+  }
+
+  async function reviewRows(jobId: string): Promise<any[]> {
+    return (await getDb()!
+      .prepare(`SELECT * FROM reviews WHERE job_id = ?`)
+      .all(jobId)) as any[];
+  }
+
+  async function historyFor(jobId: string): Promise<any[]> {
+    return (await getDb()!
+      .prepare(`SELECT action, details, user_id FROM job_history WHERE job_id = ?`)
+      .all(jobId)) as any[];
+  }
+
+  /**
+   * A superseded job that is only still open because a stale takeover pins it:
+   * yesterday's list exists, today's tick generates its replacement, and the
+   * request's deadline has already passed. The job retires **only** if expiry
+   * runs first — without expiry the freeze leaves `jobsLost` at 0.
+   */
+  async function staleTakeoverFixture() {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, { name: "Daily" }, ["Trash"]);
+
+    const day = todayIn(TZ);
+    const previous = addDaysToLocalDate(day, -1);
+    await setCreatedDay(slateId, addDaysToLocalDate(day, -7));
+
+    const previousDay = await generateForSlateDay(slateId, householdId, previous);
+    const jobId = previousDay.created[0].id as string;
+    return { householdId, jobId, day, at: noonOn(day) };
+  }
+
+  it("expires the request and retires the job it was pinning in the same tick", async () => {
+    const { householdId, jobId, at } = await staleTakeoverFixture();
+    const reviewId = await addPendingTakeover(
+      householdId,
+      jobId,
+      new Date(at.getTime() - 1000).toISOString(),
+    );
+
+    const result = await runTick(at);
+
+    // Both counts come from this one run: expiry unfroze the job and retirement
+    // took it in the same pass (§8, §12).
+    expect(result.takeoversExpired).toBe(1);
+    expect(result.jobsLost).toBe(1);
+    expect(result.units[0].takeoversExpired).toBe(1);
+    expect(result.units[0].jobsLost).toBe(1);
+    // §12 says the run record counts it, not just the next day's. `recordRun`
+    // writes the same accumulated counts this result carries, so the persisted
+    // `jobs_lost` proves the retirement happened inside this run.
+    expect((await runRows())[0].jobs_lost).toBe(1);
+
+    const [review] = await reviewRows(jobId);
+    expect(review.id).toBe(reviewId);
+    expect(review.status).toBe("expired");
+    expect(review.decision_source).toBe("system");
+    expect(review.reviewer_id).toBeNull();
+
+    expect(
+      await getDb()!.prepare(`SELECT status FROM jobs WHERE id = ?`).get(jobId),
+    ).toMatchObject({ status: "lost" });
+
+    const history = await historyFor(jobId);
+    expect(history.filter((row) => row.action === "takeover_expired")).toHaveLength(1);
+    expect(history.filter((row) => row.action === "lost")).toHaveLength(1);
+  });
+
+  it("a second sweep at the same instant expires nothing and writes no second history row", async () => {
+    const { householdId, jobId, day, at } = await staleTakeoverFixture();
+    await addPendingTakeover(householdId, jobId, new Date(at.getTime() - 1000).toISOString());
+
+    expect((await runTick(at)).takeoversExpired).toBe(1);
+
+    // Run the day's phases again: `applyReview`'s pending guard makes the second
+    // expiry a no-op, and retirement has nothing left to lose.
+    const again = await runHouseholdDay(householdId, day, at);
+    expect(again.takeoversExpired).toBe(0);
+    expect(again.jobsLost).toBe(0);
+    expect((await historyFor(jobId)).filter((row) => row.action === "takeover_expired")).toHaveLength(1);
+  });
+
+  it("leaves a job open when the request has not expired yet", async () => {
+    const { householdId, jobId, at } = await staleTakeoverFixture();
+    await addPendingTakeover(householdId, jobId, new Date(at.getTime() + 60 * 60 * 1000).toISOString());
+
+    const result = await runTick(at);
+
+    expect(result.takeoversExpired).toBe(0);
+    expect(result.jobsLost).toBe(0);
+    expect((await reviewRows(jobId))[0].status).toBe("pending");
+    expect(
+      await getDb()!.prepare(`SELECT status FROM jobs WHERE id = ?`).get(jobId),
+    ).toMatchObject({ status: "todo" });
+  });
+
+  it("keeps retirement running when expiry itself fails", async () => {
+    const { householdId, jobId, day, at } = await staleTakeoverFixture();
+    const reviewId = await addPendingTakeover(
+      householdId,
+      jobId,
+      new Date(at.getTime() - 1000).toISOString(),
+    );
+    const spy = vi
+      .spyOn(reviewModule, "expireTakeovers")
+      .mockRejectedValueOnce(new Error("expiry unavailable"));
+
+    const result = await runHouseholdDay(householdId, day, at);
+
+    expect(spy).toHaveBeenCalled();
+    // The phase is isolated: its failure is reported, and retirement — the
+    // phase that auto-approves submitted work (D11) — still ran.
+    expect(result.errors.some((message) => message.startsWith("expire:"))).toBe(true);
+    expect(result.takeoversExpired).toBe(0);
+    expect(result.jobsLost).toBe(0);
+    // Retirement ran and honoured the request the failed sweep left pending.
+    expect((await reviewRows(jobId))[0].id).toBe(reviewId);
+    expect((await reviewRows(jobId))[0].status).toBe("pending");
+    spy.mockRestore();
   });
 });
 

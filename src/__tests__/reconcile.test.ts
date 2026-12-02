@@ -16,6 +16,7 @@ import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, addHouseholdMember } from "./integration/fixtures";
 import { reconcileSlateToday, REMOVED_FROM_SLATE } from "@/lib/reconcile";
 import { todayIn } from "@/lib/schedule";
+import { applyReview } from "@/lib/review";
 
 // ─── Fixtures ───────────────────────────────────────────────────────
 
@@ -601,5 +602,206 @@ describe("reconcile tops up an existing list (§8 step 2)", () => {
     expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 1 });
     expect((await jobRow(job.id)).status).toBe("lost");
     expect(alice).toBeTruthy();
+  });
+
+  it("a resolved review no longer protects the job", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+
+    await saveTasks(harness, slateId, taskIds);
+    const [job] = await todayJobs(slateId);
+
+    // Same row as above, but decided: a rejected takeover (or an expired one) is
+    // history, not a permanent freeze on a chore nobody has touched.
+    await getDb()!
+      .prepare(
+        `INSERT INTO reviews (id, job_id, household_id, kind, status, notes, created_at, updated_at)
+         VALUES (?, ?, ?, 'takeover', 'rejected', 'asked for it, was told no', ?, ?)`,
+      )
+      .run(`review-${crypto.randomUUID()}`, job.id, householdId, new Date().toISOString(), new Date().toISOString());
+
+    const saved = await saveTasks(harness, slateId, []);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 1, lost: 0 });
+    expect(await jobRow(job.id)).toBeUndefined();
+  });
+
+  it("a resolved review no longer protects the job from reassignment", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const bob = await addHouseholdMember(householdId, "child", "Bob");
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+
+    await saveTasks(harness, slateId, taskIds);
+    const assigned = await harness.invokeHandler("/api/rotations", "POST", {
+      slateId,
+      userId: alice,
+    });
+    expect(assigned.status).toBe(201);
+    const [job] = await todayJobs(slateId);
+    expect(job.assigned_to).toBe(alice);
+
+    // Decided, with no history of its own: the point is that a resolved review
+    // alone no longer marks the row touched.
+    await getDb()!
+      .prepare(
+        `INSERT INTO reviews (id, job_id, household_id, kind, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'takeover', 'expired', ?, ?)`,
+      )
+      .run(
+        `review-${crypto.randomUUID()}`,
+        job.id,
+        householdId,
+        new Date().toISOString(),
+        new Date().toISOString(),
+      );
+
+    // The UPDATE path re-asserts the same `UNTOUCHED` as the DELETE path: the
+    // turn reaches today's job instead of waiting for tomorrow.
+    const moved = await harness.invokeHandler("/api/rotations", "PUT", {
+      id: assigned.body.id,
+      slateId,
+      userId: bob,
+    });
+    expect(moved.status).toBe(200);
+    expect(moved.body.reconcile).toEqual({ added: 0, updated: 1, removed: 0, lost: 0 });
+    expect((await jobRow(job.id)).assigned_to).toBe(bob);
+  });
+});
+
+/**
+ * Resolved 1 Dec 2026, decision 1: history rows stay (§5/§16.10), but a takeover
+ * decision that moved no work must not count as a touch. These cases use a real
+ * `applyReview` history row, not a hand-inserted review with no history — the
+ * earlier mirror tests only proved the review-status half of the narrowing.
+ */
+describe("reconcile: takeover decisions and UNTOUCHED (§9)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  for (const [decision, source, action] of [
+    ["rejected", "leader", "takeover_rejected"],
+    ["cancelled", "requester", "takeover_withdrawn"],
+    ["expired", "system", "takeover_expired"],
+  ] as const) {
+    it(`a real ${decision} takeover leaves the job untouched, so the edit removes it`, async () => {
+      const harness = new TestHarness();
+      const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+      await useUtcHousehold(householdId);
+      const bob = await addHouseholdMember(householdId, "child", "Bob");
+      const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+      await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: alice });
+      await saveTasks(harness, slateId, taskIds);
+
+      const [job] = await todayJobs(slateId);
+      expect(job.assigned_to).toBe(alice);
+
+      const reviewId = `rev-${crypto.randomUUID()}`;
+      const now = new Date().toISOString();
+      await getDb()!
+        .prepare(
+          `INSERT INTO reviews (id, job_id, household_id, kind, requested_by, from_assignee, to_assignee, status, created_at, updated_at)
+           VALUES (?, ?, ?, 'takeover', ?, ?, ?, 'pending', ?, ?)`,
+        )
+        .run(reviewId, job.id, householdId, bob, alice, bob, now, now);
+
+      const decided = await applyReview(reviewId, decision, {
+        actorId: decision === "expired" ? null : alice,
+        source,
+      });
+      expect(decided.applied).toBe(true);
+      expect((await historyFor(job.id)).map((row) => row.action)).toContain(action);
+
+      // The decision wrote history, but it moved no work: the chore is still
+      // nobody-has-touched-it for reconcile's purposes. Only `takeover_approved`
+      // (below) may count as a touch.
+      const saved = await saveTasks(harness, slateId, []);
+      expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 1, lost: 0 });
+      expect(await jobRow(job.id)).toBeUndefined();
+    });
+  }
+
+  it("a takeover_approved history row still counts as a touch and keeps the new owner", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const bob = await addHouseholdMember(householdId, "child", "Bob");
+    const carol = await addHouseholdMember(householdId, "child", "Carol");
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+    const rotation = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: alice });
+    await saveTasks(harness, slateId, taskIds);
+
+    const [job] = await todayJobs(slateId);
+    expect(job.assigned_to).toBe(alice);
+
+    const reviewId = `rev-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    await getDb()!
+      .prepare(
+        `INSERT INTO reviews (id, job_id, household_id, kind, requested_by, from_assignee, to_assignee, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'takeover', ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(reviewId, job.id, householdId, bob, alice, bob, now, now);
+
+    const decision = await applyReview(reviewId, "approved", {
+      actorId: alice,
+      source: "leader",
+    });
+    expect(decision.changedJobId).toBe(job.id);
+    expect((await jobRow(job.id)).assigned_to).toBe(bob);
+    expect((await historyFor(job.id)).map((row) => row.action)).toContain("takeover_approved");
+
+    // Moving the turn to Carol would reassign an untouched row. This row moved
+    // work, so it is touched and keeps Bob.
+    const moved = await harness.invokeHandler("/api/rotations", "PUT", {
+      id: rotation.body.id,
+      slateId,
+      userId: carol,
+    });
+    expect(moved.status).toBe(200);
+    expect(moved.body.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+    expect((await jobRow(job.id)).assigned_to).toBe(bob);
+  });
+
+  it("a pending takeover freezes a job whose task left the slate, and the freeze ends with the request", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const bob = await addHouseholdMember(householdId, "child", "Bob");
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: alice });
+    await saveTasks(harness, slateId, taskIds);
+
+    const [job] = await todayJobs(slateId);
+    const reviewId = `rev-${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    await getDb()!
+      .prepare(
+        `INSERT INTO reviews (id, job_id, household_id, kind, requested_by, from_assignee, to_assignee, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'takeover', ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(reviewId, job.id, householdId, bob, alice, bob, now, now);
+
+    // `retireJob` is shared with reconcile's `REMOVED_FROM_SLATE` path, so the
+    // human's freeze reaches this one too: a live request keeps the job open
+    // instead of losing it in the same edit that removed its task.
+    const saved = await saveTasks(harness, slateId, []);
+    expect(saved.reconcile).toEqual({ added: 0, updated: 0, removed: 0, lost: 0 });
+    expect((await jobRow(job.id)).status).toBe("todo");
+    expect((await historyFor(job.id)).map((row) => row.action)).not.toContain("lost");
+
+    // Bounded, not permanent: once the request is decided the job is untouched
+    // again, and the next edit applies the ordinary rule for a task that left.
+    await applyReview(reviewId, "expired", { actorId: null, source: "system" });
+    expect(await reconcileSlateToday(slateId, householdId)).toEqual({
+      added: 0,
+      updated: 0,
+      removed: 1,
+      lost: 0,
+    });
+    expect(await jobRow(job.id)).toBeUndefined();
   });
 });

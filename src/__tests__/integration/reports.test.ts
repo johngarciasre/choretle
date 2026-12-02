@@ -2,11 +2,17 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, createListFixture, addHouseholdMember, clearGeneratedLists } from "./fixtures";
+import { addDaysToLocalDate, startOfLocalDay, todayIn } from "@/lib/schedule";
 
-const DAY = 24 * 60 * 60 * 1000;
-
+// The fixture household is America/New_York, so its local day key is "today" —
+// never the host clock or a UTC slice of `new Date()`.
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return todayIn("America/New_York");
+}
+
+/** The UTC midnight a list for the household's local day is stored at. */
+function listDay(daysAgo = 0): Date {
+  return startOfLocalDay(addDaysToLocalDate(today(), -daysAgo), "UTC");
 }
 
 /** A task wired to a slate so jobs can point at a real slate_tasks row. */
@@ -31,7 +37,7 @@ async function seedDoneJob(
   harness: TestHarness,
   opts: { householdId: string; assignedTo: string; name: string; points: number; daysAgo: number; slateTaskId?: string },
 ): Promise<string> {
-  const listId = await createListFixture(opts.householdId, new Date(Date.now() - opts.daysAgo * DAY));
+  const listId = await createListFixture(opts.householdId, listDay(opts.daysAgo));
   const created = await harness.invokeHandler("/api/jobs", "POST", {
     listId, name: opts.name, points: opts.points, assignedTo: opts.assignedTo, slateTaskId: opts.slateTaskId,
   });
@@ -40,7 +46,7 @@ async function seedDoneJob(
   expect(done.status).toBe(200);
   getDb()!
     .prepare(`UPDATE jobs SET completed_at = ? WHERE id = ?`)
-    .run(new Date(Date.now() - opts.daysAgo * DAY).toISOString(), created.body.id);
+    .run(new Date(listDay(opts.daysAgo).getTime() + 12 * 60 * 60 * 1000).toISOString(), created.body.id);
   return created.body.id;
 }
 
@@ -75,13 +81,13 @@ describe("Reports API", () => {
     const harness = new TestHarness();
     const { householdId, userId } = await signInAndGetHousehold(harness);
 
-    const todayList = await createListFixture(householdId);
+    const todayList = await createListFixture(householdId, listDay());
     const todayJob = await harness.invokeHandler("/api/jobs", "POST", {
       listId: todayList, name: "Sweep", points: 2, assignedTo: userId,
     });
     expect(todayJob.status).toBe(200);
 
-    const oldList = await createListFixture(householdId, new Date(Date.now() - 10 * DAY));
+    const oldList = await createListFixture(householdId, listDay(10));
     const oldJob = await harness.invokeHandler("/api/jobs", "POST", {
       listId: oldList, name: "Mop", points: 3, assignedTo: userId,
     });
@@ -101,6 +107,10 @@ describe("Reports API", () => {
     // No listId: one-off chores land on the household's hidden one-off list.
     const oneOff = await harness.invokeHandler("/api/jobs", "POST", { name: "Feed the dog", points: 1, assignedTo: userId });
     expect(oneOff.status).toBe(200);
+    // The job was created "now"; just after UTC midnight that instant falls on
+    // the next UTC day, while the household is still on today's local day. Pin it
+    // inside today's local-day window, as a job created earlier that day would be.
+    await getDb()!.prepare(`UPDATE jobs SET created_at = ? WHERE id = ?`).run(listDay().toISOString(), oneOff.body.id);
 
     const res = await harness.invokeHandler("/api/reports?type=daily", "GET");
     expect(res.body.jobs.map((j: any) => j.id)).toContain(oneOff.body.id);
@@ -141,7 +151,7 @@ describe("Reports API", () => {
 
     // Two jobs scheduled today from that task: one finished, one not.
     await seedDoneJob(harness, { householdId, assignedTo: userId, name: "Dishes", points: 4, daysAgo: 0, slateTaskId });
-    const listId = await createListFixture(householdId);
+    const listId = await createListFixture(householdId, listDay());
     const pending = await harness.invokeHandler("/api/jobs", "POST", {
       listId, name: "Dishes", points: 4, assignedTo: userId, slateTaskId,
     });

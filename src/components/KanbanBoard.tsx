@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Badge } from "@/components/ui";
 import { Star, Clock, CheckCircle2, PlayCircle } from "lucide-react";
 import { statusStyle } from "@/lib/statusColor";
+import { takeoverBoardMarker } from "@/lib/reviewCopy";
 
 interface KanbanJob {
   id: string;
@@ -15,6 +16,8 @@ interface KanbanJob {
   due_date: string | null;
   slate_name: string | null;
   verify_required?: number | null;
+  /** Requester's name when a takeover is pending; `null` when none. */
+  pendingTakeoverBy?: string | null;
 }
 
 interface KanbanBoardProps {
@@ -184,6 +187,14 @@ function KanbanCard({ job, columnKey, onDragStart, onMove }: KanbanCardProps) {
 
       {job.slate_name && columnKey !== "done" && (
         <span className="text-xs text-ink/40 block mt-1 truncate">{job.slate_name}</span>
+      )}
+
+      {/* A quiet line, no button and no colour: the owner's decision is made on
+          the job page, and the board only says somebody asked. */}
+      {job.pendingTakeoverBy && columnKey !== "done" && (
+        <span className="text-xs text-ink/40 block mt-1 truncate">
+          {takeoverBoardMarker(job.pendingTakeoverBy)}
+        </span>
       )}
 
       {job.status === "under_review" && (

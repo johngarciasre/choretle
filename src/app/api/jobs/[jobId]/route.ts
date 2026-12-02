@@ -7,6 +7,7 @@ import { seesHouseholdBoard } from "@/lib/boardScope";
 import { getHouseholdBoardSettings } from "@/lib/db/service";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
+import { applyReview, cancelPendingTakeoversForJob } from "@/lib/review";
 
 async function verifyLocalAuth(request: NextRequest): Promise<AuthResult | { error: string }> {
   const auth = await verifyAuth(request);
@@ -40,6 +41,35 @@ function serializeJob(job: any) {
     verifyRequired: !!job.verify_required,
     reviewedAt: job.reviewed_at ? new Date(job.reviewed_at).toISOString() : null,
   };
+}
+
+/**
+ * Pending proposals on a job, in the shape the job page reads (P3).
+ *
+ * Read inside the caller's visibility gate — GET puts it after the
+ * restricted-session check, and PUT only answers for a caller already allowed to
+ * write the job, so this adds no reach. One row per kind at most (the partial
+ * unique index), oldest first for a stable order.
+ */
+async function loadPendingReviews(rawDb: any, jobId: string) {
+  const rows = await rawDb.prepare(
+    `SELECT r.id, r.kind, r.requested_by, r.from_assignee, r.to_assignee, r.expires_at, r.status,
+            ru.name as requester_name
+       FROM reviews r
+       LEFT JOIN users ru ON r.requested_by = ru.id
+      WHERE r.job_id = ? AND r.status = 'pending'
+      ORDER BY r.created_at ASC, r.id ASC`
+  ).all(jobId) as any[];
+  return (rows || []).map((r: any) => ({
+    id: r.id,
+    kind: r.kind,
+    requestedBy: r.requested_by,
+    requestedByName: r.requester_name ?? null,
+    fromAssignee: r.from_assignee,
+    toAssignee: r.to_assignee,
+    expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : null,
+    status: r.status,
+  }));
 }
 
 async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: string }> }) {
@@ -87,6 +117,10 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
       `SELECT jh.*, u.name as user_name, u.avatar_url FROM job_history jh LEFT JOIN users u ON jh.user_id = u.id WHERE jh.job_id = ? ORDER BY jh.created_at DESC`
     ).all(jobId) as any[];
 
+    // Pending proposals on this job, read *inside* the visibility gate above so
+    // the job page learns nothing a caller could not already see.
+    const pendingReviews = await loadPendingReviews(rawDb, jobId);
+
     return NextResponse.json({
       id: job.id, listId: job.list_id, name: job.name, description: job.description,
       points: job.points || 0, status: job.status,
@@ -106,6 +140,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
         userName: h.user_name, avatarUrl: h.avatar_url,
         createdAt: h.created_at ? new Date(h.created_at).toISOString() : new Date().toISOString(),
       })),
+      pendingReviews,
     });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Job GET failed");
@@ -149,6 +184,15 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
 
     const now = new Date().toISOString();
 
+    // The job page replaces its whole `job` with this response. Return the same
+    // view state a `GET` would, or the pending-takeover block and the owner's
+    // Release button disappear after any status click until the next reload
+    // (P3/O4: the release path has to survive the page's own buttons).
+    const jobPayload = async (row: any) => ({
+      ...serializeJob(row),
+      pendingReviews: await loadPendingReviews(rawDb, jobId),
+    });
+
     // Grabbing an unassigned chore: the WHERE clause keeps the check and the
     // write in one step, so two kids racing for it cannot both win.
     if (claim) {
@@ -162,7 +206,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
         `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, 'claimed', ?, ?, ?)`
       ).run(`jh-${crypto.randomUUID()}`, jobId, "Grabbed from the open pool", authResult.userId, now);
       const grabbed = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
-      return NextResponse.json({ success: true, job: serializeJob(grabbed) });
+      return NextResponse.json({ success: true, job: await jobPayload(grabbed) });
     }
 
     if (!canTransition(job.status, status)) {
@@ -185,19 +229,108 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     // written first so points go to whoever actually gets credit.
     if (assignedTo && assignedTo !== job.assigned_to) {
       await rawDb.prepare(`UPDATE jobs SET assigned_to = ?, updated_at = ? WHERE id = ?`).run(assignedTo, now, jobId);
+
+      // Every move writes its own audit row (§16.10); direct reassignment used
+      // to be the one gap. Name both owners so "who moved this, and from whom?"
+      // is answerable without joining ids by hand.
+      const owners = (await rawDb
+        .prepare(`SELECT id, name FROM users WHERE id IN (?, ?)`)
+        .all(job.assigned_to, assignedTo)) as any[];
+      const nameOf = (id: string | null) =>
+        id ? ((owners.find((row) => row.id === id)?.name as string) ?? id) : "nobody";
+      await rawDb.prepare(
+        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, 'reassigned', ?, ?, ?)`
+      ).run(
+        `jh-${crypto.randomUUID()}`,
+        jobId,
+        `Reassigned from ${nameOf(job.assigned_to)} to ${nameOf(assignedTo)}`,
+        authResult.userId,
+        now,
+      );
+
+      // O7's counterpart on the direct path: a pending takeover would otherwise
+      // later approve against an owner the job no longer has. Only `canAuthor`
+      // reaches this branch (above), so the source is always the leader.
+      await cancelPendingTakeoversForJob(jobId, {
+        actorId: authResult.userId,
+        source: "leader",
+        reason: "reassigned",
+      });
+    }
+
+    // A non-author assignee may not direct-complete while their own completion
+    // review is pending (resolved 1 Dec 2026, §16.4). Without this, O7 would
+    // system-approve and pay them, bypassing the review endpoint's 403. A leader
+    // may still direct-complete (§6), and a non-assignee approver may still
+    // close the job. An ordinary todo/doing completion has no pending row and is
+    // unaffected.
+    if (status === "done") {
+      const effectiveAssignee = assignedTo && assignedTo !== job.assigned_to ? assignedTo : job.assigned_to;
+      const pendingCompletion = await rawDb
+        .prepare(`SELECT 1 FROM reviews WHERE job_id = ? AND kind = 'completion' AND status = 'pending'`)
+        .get(jobId);
+      if (pendingCompletion && effectiveAssignee === authResult.userId && !canAuthor(authResult)) {
+        return NextResponse.json(
+          { error: "You cannot approve your own work; wait for a reviewer." },
+          { status: 403 },
+        );
+      }
     }
 
     if (status === "done") {
       // One implementation of "this job is done": status, completed_at, history
       // and points awarded exactly once. Shared with the tick.
       const completed = await completeJob(jobId, authResult.userId);
-      return NextResponse.json({ success: true, job: serializeJob(completed.job) });
+      return NextResponse.json({ success: true, job: await jobPayload(completed.job) });
+    }
+
+    // Send Back is a decision, not a bare status change (resolved 1 Dec 2026).
+    // `under_review -> doing` from the job page rejects the pending completion
+    // proposal through the one writer, so it writes `review_rejected` once and
+    // leaves no pending row behind. `applyReview` moves the status itself; the
+    // generic UPDATE/history block below is skipped for that transition.
+    if (status === "doing" && job.status === "under_review") {
+      const pendingCompletion = (await rawDb
+        .prepare(
+          `SELECT id, requested_by FROM reviews WHERE job_id = ? AND kind = 'completion' AND status = 'pending'`,
+        )
+        .get(jobId)) as any;
+      if (pendingCompletion) {
+        // The schema's vocabulary has no helper value; the requester's own
+        // send-back records `requester`, anyone else's `leader`.
+        const decision = await applyReview(pendingCompletion.id, "rejected", {
+          actorId: authResult.userId,
+          source: authResult.userId === pendingCompletion.requested_by ? "requester" : "leader",
+          reason: "sent back",
+        });
+        if (decision.applied) {
+          const sentBack = (await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId)) as any;
+          return NextResponse.json({ success: true, job: await jobPayload(sentBack) });
+        }
+        // Raced: somebody decided the row first (approved it, or rejected it
+        // from another surface). Fall through: the guarded status UPDATE below
+        // fails against the now-changed row and answers 409, so the loser never
+        // writes a status it read past the decision.
+      }
     }
 
     const updateFields: string[] = ["status = ?", "updated_at = ?"];
     const updateValues: any[] = [status, now];
-    updateValues.push(jobId);
-    await rawDb.prepare(`UPDATE jobs SET ${updateFields.join(", ")} WHERE id = ?`).run(...updateValues);
+    updateValues.push(jobId, job.status);
+    // Re-assert the status this handler read at the top. Between that read and
+    // this write another request may have completed the job — a Send Back racing
+    // an approval, for instance. The guard is what keeps a `done` job (already
+    // paid, and terminal) from being moved back to `doing` and paid again; the
+    // loser gets §11's 409 and a refetch instead.
+    const changed = await rawDb
+      .prepare(`UPDATE jobs SET ${updateFields.join(", ")} WHERE id = ? AND status = ?`)
+      .run(...updateValues);
+    if (changed.changes === 0) {
+      return NextResponse.json(
+        { error: "This chore changed while you were editing; refresh and try again." },
+        { status: 409 },
+      );
+    }
 
     const updatedJob = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
 
@@ -207,9 +340,25 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
       ).run(`jh-${crypto.randomUUID()}`, jobId, `status_${job.status}_to_${status}`, `Status changed from ${job.status} to ${status}`, authResult.userId, now);
     }
 
+    // Submitting work puts one completion review in the queue (P1, §6). The
+    // transition has already passed `canTransition`, so `under_review` means
+    // `doing -> under_review`. `verify_required` is deliberately not consulted:
+    // a submission is reviewable whether or not the task demands it.
+    //
+    // `ON CONFLICT DO NOTHING` keeps the partial unique index
+    // (`idx_reviews_pending_kind`) from turning a submit that succeeded above
+    // into a 500 — the status UPDATE has no guard of its own.
+    if (status === "under_review") {
+      await rawDb.prepare(
+        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'completion', ?, 'pending', ?, ?)
+         ON CONFLICT DO NOTHING`
+      ).run(`rev-${crypto.randomUUID()}`, jobList.household_id, jobId, authResult.userId, now, now);
+    }
+
     return NextResponse.json({
       success: true,
-      job: serializeJob(updatedJob),
+      job: await jobPayload(updatedJob),
     });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Job PUT failed");

@@ -185,7 +185,7 @@ describe("Household tenancy", () => {
     expect(fallback.body.householdId).toBe(householdA);
   });
 
-  it("only parents and helpers can record or change a review", async () => {
+  it("only parents and helpers can decide a review", async () => {
     const parent = new TestHarness();
     const { householdId } = await signInAndGetHousehold(parent);
     const kidId = await addHouseholdMember(householdId, "child", "Review Kid");
@@ -216,49 +216,78 @@ describe("Household tenancy", () => {
     const kid = await signInAs(kidId);
     const helper = await signInAs(helperId);
 
-    // A child cannot fabricate an approval.
-    const kidCreates = await kid.invokeHandler("/api/reviews", "POST", {
-      jobId: job.body.id,
-      status: "approved",
-    });
-    expect(kidCreates.status).toBe(403);
+    // Submitting the chore is what creates the review now; the hand-made
+    // `POST /api/reviews` is gone (405), so there is nothing to fabricate.
+    expect(
+      (
+        await parent.invokeHandler("/api/reviews", "POST", {
+          jobId: job.body.id,
+          status: "approved",
+        })
+      ).status,
+    ).toBe(405);
 
-    const created = await parent.invokeHandler("/api/reviews", "POST", {
-      jobId: job.body.id,
-      notes: "Have a look",
-    });
-    expect(created.status).toBe(200);
-    expect(created.body.status).toBe("pending");
+    expect(
+      (await helper.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId: job.body.id }))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await helper.invokeHandler(
+          "/api/jobs/[jobId]",
+          "PUT",
+          { status: "under_review" },
+          { jobId: job.body.id },
+        )
+      ).status,
+    ).toBe(200);
 
-    const kidUpdates = await kid.invokeHandler("/api/reviews/[reviewId]", "PUT", { status: "approved" }, {
-      reviewId: created.body.id,
-    });
+    const pending = (await getDb()
+      .prepare(`select id, requested_by, status from reviews where job_id = ?`)
+      .all(job.body.id)) as any[];
+    expect(pending).toHaveLength(1);
+    expect(pending[0].status).toBe("pending");
+    expect(pending[0].requested_by).toBe(helperId);
+    const reviewId = pending[0].id;
+
+    // A child cannot decide, and cannot withdraw a review they did not ask for.
+    const kidUpdates = await kid.invokeHandler(
+      "/api/reviews/[reviewId]",
+      "PUT",
+      { status: "approved" },
+      { reviewId },
+    );
     expect(kidUpdates.status).toBe(403);
 
     const kidDeletes = await kid.invokeHandler(
       "/api/reviews/[reviewId]",
       "DELETE",
       undefined,
-      { reviewId: created.body.id },
+      { reviewId },
     );
     expect(kidDeletes.status).toBe(403);
 
-    // A helper approves, and the approver is the session, not a supplied id.
+    // A helper approves, and the decider is the session, not a supplied id.
     const approved = await helper.invokeHandler(
       "/api/reviews/[reviewId]",
       "PUT",
       { status: "approved", approvedBy: "someone-else" },
-      { reviewId: created.body.id },
+      { reviewId },
     );
     expect(approved.status).toBe(200);
     expect(approved.body.status).toBe("approved");
-    expect(approved.body.approved_by).toBe(helperId);
+    expect(approved.body.reviewer_id).toBe(helperId);
+
+    const points = (await getDb()
+      .prepare(`select points_total from memberships where user_id = ? and household_id = ?`)
+      .get(kidId, householdId)) as { points_total: number };
+    expect(points.points_total).toBe(4);
 
     const bogus = await parent.invokeHandler(
       "/api/reviews/[reviewId]",
       "PUT",
       { status: "nonsense" },
-      { reviewId: created.body.id },
+      { reviewId },
     );
     expect(bogus.status).toBe(400);
   });

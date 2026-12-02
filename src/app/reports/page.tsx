@@ -300,10 +300,14 @@ export default function ReportsPage() {
                         const lost = s.lostJobs ?? s.lost ?? 0;
                         // `lost` is closed work, not unfinished work: the rate is
                         // over live jobs, or a chore that expired reads as a
-                        // failure forever. The API sends `completionRate` for the
-                        // range tab; the per-task tab computes it here.
+                        // failure forever.
+                        //
+                        // The API sends `completionRate` only to leaders. Never
+                        // recompute it from the counts: the same arithmetic here
+                        // is what let a helper read the percentage the API had
+                        // deliberately omitted.
                         const live = Math.max(total - lost, 0);
-                        const rate = s.completionRate ?? (live > 0 ? Math.round((done / live) * 100) : 0);
+                        const rate = s.completionRate;
                         return (
                           <div key={s.taskId} className="space-y-1.5">
                             <div className="flex items-baseline justify-between gap-3">
@@ -313,24 +317,28 @@ export default function ReportsPage() {
                                   {done}/{live}
                                   {lost > 0 ? ` · ${lost} lost` : ""}
                                 </span>
-                                <span className="font-bold text-ink">{rate}%</span>
+                                {rate !== undefined && (
+                                  <span className="font-bold text-ink">{rate}%</span>
+                                )}
                               </span>
                             </div>
-                            <div
-                              role="progressbar"
-                              aria-label={`${s.taskName || s.name} completion`}
-                              aria-valuenow={rate}
-                              aria-valuemin={0}
-                              aria-valuemax={100}
-                              className="h-3 rounded-full bg-ink/10 overflow-hidden"
-                            >
+                            {rate !== undefined && (
                               <div
-                                className={`h-full rounded-full transition-all ${
-                                  rate >= 75 ? "bg-teal" : rate >= 50 ? "bg-sunny" : "bg-coral"
-                                }`}
-                                style={{ width: `${rate}%` }}
-                              />
-                            </div>
+                                role="progressbar"
+                                aria-label={`${s.taskName || s.name} completion`}
+                                aria-valuenow={rate}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                className="h-3 rounded-full bg-ink/10 overflow-hidden"
+                              >
+                                <div
+                                  className={`h-full rounded-full transition-all ${
+                                    rate >= 75 ? "bg-teal" : rate >= 50 ? "bg-sunny" : "bg-coral"
+                                  }`}
+                                  style={{ width: `${rate}%` }}
+                                />
+                              </div>
+                            )}
                           </div>
                         );
                       })}

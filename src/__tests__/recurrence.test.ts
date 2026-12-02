@@ -4,22 +4,50 @@
  *
  * Day keys are strings throughout (`YYYY-MM-DD`), which is what lets a test say
  * "generate for Tuesday" without depending on the machine's clock.
+ *
+ * The week itself is derived from that clock: `shouldGenerateList` floors a day
+ * at the slate's `created_at`, and a literal week goes red once real time moves
+ * past it.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, addHouseholdMember, clearGeneratedLists } from "./integration/fixtures";
 import { generateForSlateDay } from "@/lib/slateAutoGen";
+import { detectSlateTaskConflicts } from "@/lib/slateConflicts";
+import { resolveSlateTaskSet } from "@/lib/db/service";
+import { addDaysToLocalDate, calendarDateOf, todayIn } from "@/lib/schedule";
 
-// 2026-12-01 is a Tuesday; the following days keep every weekday assertion
-// readable without a Date constructor in sight.
-const TUE = "2026-12-01";
-const WED = "2026-12-02";
-const THU = "2026-12-03";
-const FRI = "2026-12-04";
-const MON_NEXT = "2026-12-07";
-const TUE_NEXT = "2026-12-08";
-const FRI_NEXT = "2026-12-11";
+/** The fixture household is America/New_York; anchor on its next Tuesday. */
+function nextTuesday(): string {
+  let day = addDaysToLocalDate(todayIn("America/New_York"), 2);
+  while (calendarDateOf(day).getDay() !== 2) {
+    day = addDaysToLocalDate(day, 1);
+  }
+  return day;
+}
+
+// Derived from the anchor, keeping every weekday assertion readable without a
+// Date constructor in sight.
+const TUE = nextTuesday();
+const WED = addDaysToLocalDate(TUE, 1);
+const THU = addDaysToLocalDate(TUE, 2);
+const FRI = addDaysToLocalDate(TUE, 3);
+const MON_NEXT = addDaysToLocalDate(TUE, 6);
+const TUE_NEXT = addDaysToLocalDate(TUE, 7);
+const FRI_NEXT = addDaysToLocalDate(TUE, 10);
+const TUE_2WEEKS = addDaysToLocalDate(TUE, 14);
+const FRI_2WEEKS = addDaysToLocalDate(TUE, 17);
+
+/**
+ * `shouldGenerateList` reads `created_at`'s **UTC** day key, so the day a slate
+ * starts repeating is pinned here rather than left to when the test ran.
+ */
+async function setCreatedDay(slateId: string, localDate: string): Promise<void> {
+  await getDb()
+    .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+    .run(`${localDate}T12:00:00.000Z`, slateId);
+}
 
 async function slateWith(
   harness: TestHarness,
@@ -50,6 +78,9 @@ async function slateWith(
   // P6: that PUT reconciles today's list; these cases build their own days with
   // explicit day keys, so they start from a slate that has generated nothing.
   await clearGeneratedLists(slate.body.id);
+  // Anchor the recurrence frame: no generated day may precede `created_at`'s
+  // UTC day, and weekly divisibility is measured from it.
+  await setCreatedDay(slate.body.id, TUE);
 
   return { slateId: slate.body.id as string, taskIds };
 }
@@ -160,7 +191,7 @@ describe("occurrence-anchored rotation (P3)", () => {
     );
     await addCast(harness, slateId, [userId, second, third]);
 
-    const days = [TUE, FRI, TUE_NEXT, FRI_NEXT, "2026-12-15", "2026-12-18"];
+    const days = [TUE, FRI, TUE_NEXT, FRI_NEXT, TUE_2WEEKS, FRI_2WEEKS];
     const owners: string[] = [];
     for (const day of days) {
       await generateForSlateDay(slateId, householdId, day);
@@ -207,13 +238,13 @@ describe("occurrence-anchored rotation (P3)", () => {
     );
     await addCast(harness, slateId, [userId, second]);
 
-    for (const day of [TUE, TUE_NEXT, "2026-12-15"]) {
+    for (const day of [TUE, TUE_NEXT, TUE_2WEEKS]) {
       await generateForSlateDay(slateId, householdId, day);
     }
 
     expect(await ownerOn(slateId, TUE)).toEqual([userId]);
     expect(await ownerOn(slateId, TUE_NEXT)).toEqual([second]);
-    expect(await ownerOn(slateId, "2026-12-15")).toEqual([userId]);
+    expect(await ownerOn(slateId, TUE_2WEEKS)).toEqual([userId]);
   });
 
   it("holds_for = 2 keeps each person for two occurrences", async () => {
@@ -426,10 +457,54 @@ describe("same-day duplicate warning (P3, D24)", () => {
     ]);
 
     // Detection, not prevention: both slates really do create their own job.
-    const tuesday = "2026-12-01";
-    const daily = await generateForSlateDay(dailyId, householdId, tuesday);
-    const evening = await generateForSlateDay(tueFriId, householdId, tuesday);
+    // Generation only creates a list for a day that has none, and the tag PUT
+    // above reconciled today, so this half starts from empty lists and picks
+    // the next day the Tue/Fri slate actually fires (never today, which the
+    // reconcile may already own, and never a day in the past).
+    await clearGeneratedLists(dailyId);
+    await clearGeneratedLists(tueFriId);
+    let occurrence = addDaysToLocalDate(todayIn("America/New_York"), 1);
+    while (![2, 5].includes(calendarDateOf(occurrence).getDay())) {
+      occurrence = addDaysToLocalDate(occurrence, 1);
+    }
+
+    const daily = await generateForSlateDay(dailyId, householdId, occurrence);
+    const evening = await generateForSlateDay(tueFriId, householdId, occurrence);
     expect(daily.created).toHaveLength(1);
     expect(evening.created).toHaveLength(1);
+  });
+
+  it("still names the tag after resolving the task set erases isExplicit", async () => {
+    const harness = new TestHarness();
+    const { householdId, taskId, dailyId, tueFriId } = await dailyAndTuesFri(harness);
+
+    // The Kitchen side is explicit before the tag exists, so the conflict
+    // detector's earlier visit cannot materialise the tagged slate's row yet.
+    await harness.invokeHandler(
+      "/api/slates/[slateId]/tasks",
+      "PUT",
+      { explicitTaskIds: [taskId] },
+      { slateId: dailyId },
+    );
+
+    const tag = await harness.invokeHandler("/api/tags", "POST", { name: "kitchen", color: "blue" });
+    await getDb()!.prepare(`INSERT INTO task_tags (id, tag_id, task_id) VALUES (?, ?, ?)`)
+      .run(`tt-${crypto.randomUUID()}`, tag.body.id, taskId);
+    await getDb()!.prepare(`INSERT INTO slate_tags (id, slate_id, tag_id) VALUES (?, ?, ?)`)
+      .run(`stag-${crypto.randomUUID()}`, tueFriId, tag.body.id);
+
+    // The mechanism: resolving a tag-included task materialises its
+    // `slate_tasks` row, and the next resolve reads that row as explicit.
+    const before = await resolveSlateTaskSet(tueFriId);
+    expect(before.find((t: any) => t.taskId === taskId)?.isExplicit).toBe(false);
+    const after = await resolveSlateTaskSet(tueFriId);
+    expect(after.find((t: any) => t.taskId === taskId)?.isExplicit).toBe(true);
+
+    // The warning still names the tag from the slate's tag configuration.
+    const today = todayIn("America/New_York");
+    const { conflicts } = await detectSlateTaskConflicts(householdId, tueFriId, today);
+    expect(conflicts).toEqual([
+      { taskId, taskName: "Wipe counters", slateNames: ["Kitchen"], viaTag: "kitchen" },
+    ]);
   });
 });
