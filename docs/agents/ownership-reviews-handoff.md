@@ -3,22 +3,22 @@
 **Plan:** `/home/fezzik/.opencode/plan/ownership-reviews.md`. Read §0, §3 (O1–O11), §13, §14
 and §16 first. Decisions O1–O11 are settled; do not re-open one in a diff — stop and ask.
 
-**As of 1 Dec 2026:**
+**As of 2 Dec 2026 (UTC):**
 
 | | |
 |---|---|
 | Branch | `feat/reviews-queue`, based on `main` `2d965df` |
-| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** |
-| State | **P0 and P1 complete and reviewed.** P2 is next. P2–P5 not started. |
+| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** → `760b856` UTC day-key → `6864563` **P2** |
+| State | **P0–P2 complete and reviewed.** P3 is next. P3–P5 not started. |
 | Pushed / merged | No. Nothing pushed; `main` and `production` untouched. |
-| Gate on this branch | 45 files / **534 tests**, `America/Los_Angeles` **and** `Asia/Tokyo`; build clean with the 3 known warnings |
+| Gate on this branch | 46 files / **558 tests**, `America/Los_Angeles` **and** `Asia/Tokyo`; build clean with the 3 known warnings |
 
 `fix/main-red-baseline` points at `97aecbf`; `feat/reviews-queue` already contains it, so merging
 `feat/reviews-queue` alone is enough.
 
 ---
 
-## Why two commits precede P0 (do not re-open them)
+## Why the baseline commits precede / sit beside the phases (do not re-open them)
 
 `main` was **red** at launch on 1 Dec 2026 (3 failures), and another 19 tests were date bombs that
 went red at the UTC rollover. The human authorized fixing both before P0.
@@ -32,9 +32,11 @@ went red at the UTC rollover. The human authorized fixing both before P0.
   `todayIn("America/New_York") + 2`, derives every weekday with `addDaysToLocalDate`, and pins
   slate `created_at` to the anchor in the retirement/recurrence helpers. `markLostJobs`/due-date
   arithmetic stays explicit because it never reads the clock.
-
-The UTC-slice `today()` helpers in `generation.test.ts:14`, `e2e.test.ts:7` and `reports.test.ts:9`
-are a **separate** timezone bug and were deliberately left alone.
+- `760b856 test(suite)` — the UTC-slice `today()` helpers in `generation.test.ts`, `e2e.test.ts`
+  and `reports.test.ts` now use `todayIn("America/New_York")`, and the affected fixtures pin slate
+  `created_at` / list dates to the household day's UTC midnight. Test-only; no production change.
+  This is the "separate timezone bug" the earlier handoff left alone, fixed when it turned the gate
+  red at the 2 Dec UTC rollover.
 
 ---
 
@@ -84,81 +86,104 @@ Semantics that later phases depend on:
 | `src/lib/review.ts` | `writeHistory` skips the row when the job no longer exists (reviews carry no FK, and `DELETE /api/jobs` can orphan one). The decision still resolves the review row. |
 | Tests | `src/__tests__/integration/completion-reviews.test.ts` (20 cases) plus rewritten review cases in `tenancy.test.ts`. Both reviewer fixes have regressions that fail without them. |
 
-Semantics P2–P5 depend on:
+P1 semantics (P2 changed the permission order, Send Back and takeover handling; see the P2 section):
 
-- **Permission order:** the self-approval check runs before the `kind` check. P3's owner release must check `kind` first, or an owner is 403'd from releasing a takeover of *their own* job.
-- P1 refuses `approved`/`rejected` on `kind='takeover'` rows (400). P2 adds the `canAuthor` decision; P3 adds the owner release.
-- `cancelSource` lets a leader cancel **any** kind. §7 names only the requester for takeover withdrawal; P2 must decide whether the leader clear-stuck-row rule extends to takeovers.
-- **Direct Send Back** (`PUT /api/jobs {status:'doing'}` from `under_review`) leaves the completion row pending. P1 now refuses a later approval with 409, so nothing is paid, but the row stays pending and `UNTOUCHED` freezes the job until it is cancelled.
-- `reviewer_id` is the decider; `approved_by` is NULL on every `applyReview` approval. A helper's approval is recorded as `decision_source='leader'` because the schema has no helper value.
-- `reviewed_at` is stamped only when `verify_required = 1` (P0's `completeJob`); the approval tests use a verify job.
+- `reviewer_id` is the decider; `approved_by` is NULL on every `applyReview` approval. A helper's
+  approval is recorded as `decision_source='leader'` because the schema has no helper value.
+- `reviewed_at` is stamped only when `verify_required = 1` (P0's `completeJob`); the approval tests
+  use a verify job.
 
 ---
 
-## Decisions needed before P2 / P5 (the plan is silent or contradicts itself)
+## Decisions — resolved and still open
 
-1. **§9 vs §5.** Every decision writes a `job_history` row, and `job_history` is already an
-   `UNTOUCHED` predicate. So a rejected/expired takeover does **not** unfreeze a job for reconcile;
-   the P0 mirror tests insert a history-free review row to observe the narrowing. §12's
-   "an edit after a rejected takeover reassigns the still-`todo` job" cannot pass with a real
-   decision. Pick one before P2:
-   - accept that a decided takeover leaves the job touched and drop that §12 case;
-   - exclude review-decision history actions from `UNTOUCHED` (a design change);
-   - stop writing history for takeover decisions (violates §5/§16.10).
-2. **§8's premise.** `markLostJobs` never consults reviews or `UNTOUCHED`, so a pending takeover
-   never pinned a job from tick retirement in the first place. "Expire before retirement" will not
-   change what the same tick retires. P4 needs either retirement learning about pending reviews or
-   the §8 claim/test dropped.
-3. **005 on a long-lived database.** The partial unique index fails if the legacy `POST /api/reviews`
-   already stacked two pending rows of one kind on a job. Pre-flight
-   `select job_id, kind, count(*) … having count(*) > 1` before applying; decide which row wins.
-   Fresh PGlite/CI is fine.
-4. **Direct-completion self-approval bypass (P1 review; human-adjudicated 1 Dec 2026).**
-   `PUT /api/jobs/[jobId] {status:'done'}` accepts the assignee's own completion (helper or leader),
-   and O7 then system-approves their pending completion review and pays them. The review endpoint's
-   403 is bypassed. §6 explicitly allows a leader to "complete the job directly"; §13's P1 mandate
-   and §16.4 say self-approval must be unreachable by every route. **Ruling: accept §6, do not change
-   the job route in P1; record it.** P2/P5 must decide: hide/relabel the job-page Approve for the
-   assignee (§10), route the page's Approve through `PUT /api/reviews/[reviewId]`, and/or refuse
-   direct `done` by the assignee while a pending completion review exists. The **helper** half is the
-   §2 "helper can approve their own work" defect, so it should not be dropped silently.
-5. **Direct Send Back leaves the proposal pending.** `PUT /api/jobs {status:'doing'}` from
-   `under_review` (the job page's Send Back) does not decide the completion row. P1's route now
-   refuses a later approval with 409, so nothing is paid, but the row stays pending and `UNTOUCHED`
-   freezes the job. Decide in P2/P5 whether Send Back means `rejected` (history `review_rejected`) or
-   `cancelled`, or route the page through the review endpoint.
+**Still open for P4 / P5:**
+
+- **§8's premise.** `markLostJobs` never consults reviews or `UNTOUCHED`, so a pending takeover
+  never pinned a job from tick retirement in the first place. "Expire before retirement" will not
+  change what the same tick retires. P4 needs either retirement learning about pending reviews or
+  the §8 claim/test dropped.
+- **005 on a long-lived database.** The partial unique index fails if the legacy `POST /api/reviews`
+  already stacked two pending rows of one kind on a job. Pre-flight
+  `select job_id, kind, count(*) … having count(*) > 1` before applying; decide which row wins.
+  Fresh PGlite/CI is fine.
+- P5 UI: hide/relabel the job-page Approve for the assignee and route it through
+  `PUT /api/reviews/[reviewId]`; the API half of the self-approval fix is P2's.
 
 ---
 
-## P2 brief (next phase)
+### Resolved 1 Dec 2026 (human)
 
-Read §3 (O3–O5, O7–O9), §7, §11, §12's takeover integration list and the §14 P2 row. Read
-decisions 1–5 above before writing.
+1. **§9 wins over the literal `UNTOUCHED` history predicate.** History rows stay (O5/§16.10), but
+   `UNTOUCHED` stops counting `takeover_rejected` / `takeover_withdrawn` / `takeover_expired`.
+   `takeover_approved` still counts, because it moved work.
+2. **Send Back records a rejection in P2.** `PUT /api/jobs/[jobId] {status:'doing'}` from
+   `under_review` decides the pending completion row via `applyReview(..., 'rejected')`, so history
+   is `review_rejected` and the row is no longer pending.
+3. **A non-author assignee cannot direct-complete while their completion review is pending.** P2
+   refuses `status:'done'` from the assignee unless `canAuthor(auth)`; §6's leader direct completion
+   stays. The UI half remains P5.
+4. **A leader may cancel a pending takeover** as well as a completion row. `cancelSource` stays
+   kind-agnostic; O8 defines the requester's right, not an exclusive one.
+5. §8's "expiry unfreezes retirement" premise is still open for P4 (`markLostJobs` does not consult
+   reviews or `UNTOUCHED`).
 
-- `POST /api/jobs/[jobId]/takeover`: auth; job/list in the caller's household (403); the restricted
-  read gate exactly as `GET`; named owner only (pool 409); not the caller's own job (400); `todo` or
-  `doing` only (409); no pending takeover (the partial unique index is the real guard);
-  `expires_at = now + takeoverTtl` from `src/lib/review.ts`.
-- `PUT /api/reviews/[reviewId]` takeover decisions: `rejected` is `canAuthor` only; `approved` is
-  `canAuthor` in P2. Route through `applyReview`, map `applied:false` to 409. The compare-and-set is
-  inside the moving UPDATE (`status IN ('todo','doing')`, `assigned_to = from_assignee`,
-  `to_assignee` still a member); stale → row `expired`, no move. Restructure the route's
-  self-approval/kind order so the P3 owner release is not 403'd (see P1 semantics above).
-- Direct reassignment in `PUT /api/jobs/[jobId]` cancels pending takeovers (O7's counterpart) and
-  writes the missing `reassigned` history row.
-- Withdrawal already flows through `cancelSource`; verify it on a takeover row and decide whether a
-  leader's clear-stuck-row rule applies (§7 names only the requester).
-- Tests from §12: request + leader approve moves with source; leader reject changes nothing and
-  allows a new request; requester withdraw then re-request; pool refused; `under_review` refused;
-  helper cannot approve another's takeover; O7 completion cancels the row and a later approval is
-  409; restricted session cannot read/request (404) but can request on a readable job; direct
-  reassignment + pending approval is a stale `expired`, no move.
-- **Do not start P3 in the same run** unless the human says so.
+## P2 — what exists
+
+| File | What it does |
+|---|---|
+| `src/app/api/jobs/[jobId]/takeover/route.ts` | `POST` creates one pending takeover: household `403`; GET's restricted read gate (`404`); pool `409`; own job `400`; status not `todo`/`doing` `409`; pending duplicate `409` from the pre-check and the partial unique index; `expires_at = takeoverExpiresAt(now)`. Returns the raw row. |
+| `src/lib/review.ts` | `TAKEOVER_TTL_MS` (24h), `takeoverExpiresAt()` for P4 to reuse, and `cancelPendingTakeoversForJob()` — the direct-reassignment counterpart to O7, routed through `applyReview`. |
+| `src/app/api/reviews/[reviewId]/route.ts` | Kind decides the rules. `completion` keeps every P1 rule. `takeover` approve/reject is `canAuthor` only in P2 (`source='leader'`); no `canApprove` and no self-approval check, so P3's owner release is not pre-empted. `cancelled` stays requester-or-leader for both kinds. |
+| `src/app/api/jobs/[jobId]/route.ts` | Direct reassignment writes `reassigned` history (names both owners) then cancels pending takeovers. Send Back (`under_review → doing`) decides the pending completion row as `rejected` through `applyReview`; a raced `applied:false` falls through to a status-CAS `409`. A non-author assignee direct-`done` with a pending completion row is `403` before any payout; a leader may still direct-complete. |
+| `src/lib/reconcile.ts` | `UNTOUCHED` ignores the three non-moving takeover actions; `takeover_approved` and completion decisions still count as a touch. |
+| Tests | `src/__tests__/integration/takeover-reviews.test.ts` (18 cases incl. the reviewer's race and unique-index regressions), updated Send Back case in `completion-reviews.test.ts`, 2 real-history `UNTOUCHED` cases in `reconcile.test.ts`, TTL unit test in `review.test.ts`. |
+
+Semantics P3–P5 depend on:
+
+- The review route's **kind-first** order is what lets P3 add `kind='takeover' && auth.userId === job.assigned_to` → `decision_source='owner'` without a 403.
+- `applyReview`'s compare-and-set is unchanged: approval moves `assigned_to` only while the job is open, still owned by `from_assignee`, and `to_assignee` still a member. Stale → row `expired`, no move.
+- Direct reassignment now cancels pending takeovers. A request approved after an out-of-band reassignment still resolves `expired` inside the CAS.
+- Send Back no longer leaves a pending completion row. A later approval of the same row is `409` because the row is decided.
+- A pending completion review blocks only a **non-author assignee's** direct `done`. The leader path still pays once through `completeJob`, and O7 resolves the row `approved`/`system`.
+- Leader can cancel a takeover (`cancelSource` unchanged), recorded as `takeover_withdrawn` with source `leader`.
+
+## P3 brief (next phase)
+
+Read §3 (O4), §7's decision paragraph, §10's job page and kanban rows, §11's "owner releases after a
+leader rejected" case, §12's owner-release tests and §14's P3 row.
+
+- `PUT /api/reviews/[reviewId]` `approved` on a `takeover`: `canAuthor(auth)` **or**
+  `auth.userId === jobs.assigned_to` → `decision_source='owner'`. The kind-first branch already
+  exists at `src/app/api/reviews/[reviewId]/route.ts`; add the owner arm there, not in a new route.
+  A leader who is also the owner still records `owner` for this path.
+- `src/app/jobs/[jobId]/page.tsx`: pending takeover block with requester name and **Release** for the
+  assignee. Copy is "Alice would like to take this" / **Release**, never "Approve" (§10).
+- `src/components/KanbanBoard.tsx` / `my-jobs`: quiet marker "Alice asked to take this"; add
+  `pendingTakeoverBy` (name only) to `GET /api/jobs/kanban` so no N+1. `GET /api/jobs/[jobId]` should
+  return the job's pending reviews if the page needs them.
+- Tests from §12: owner release moves with `decision_source='owner'`; owner is also a leader → still
+  `owner`; a non-owner cannot release; an owner who no longer owns cannot; owner release after a
+  leader rejected is `409`; the owner's button copy never says "approve".
+- **Do not start P4 in the same run** unless the human says so.
 
 ---
 
-## Known, not P1's business
+## Known, not P2's business
 
+- **Direct reassignment is not atomic with the status CAS** (`src/app/api/jobs/[jobId]/route.ts`):
+  the `assigned_to` UPDATE and the later `WHERE id = ? AND status = ?` write are separate
+  statements. A completion winning between them can leave a `done` job's owner changed while the
+  caller gets 409. Needs one transaction; the repo has no nested transactions. Reviewer preference.
+- The takeover route's cross-household branch answers 403 in code but RLS shadows it to 404, same as
+  `GET`. Consistent and leaks less; P5 contract question.
+- Send Back by an adult non-approver can record a completion `rejected` with `source: leader`; the
+  state effect was already allowed before P2. Audit-label/authority parity is a P5 question, not a
+  new privilege.
+- The takeover POST returns a raw snake_case review row (consistent with `/api/reviews`); the jobs
+  API is camelCase. P5 consumer decision.
+- The restricted-session read gate is duplicated inline between `GET /api/jobs/[jobId]` and
+  `POST .../takeover`; drift risk.
 - **`DELETE /api/jobs` has no authorisation beyond household membership** (`src/app/api/jobs/route.ts:210-239`):
   a kid PIN session can delete any job in the household. Reproduced by the P1 reviewer. This is the
   source of orphaned reviews (P1's `writeHistory` guard handles the decision path). Fix before the
@@ -182,8 +207,10 @@ decisions 1–5 above before writing.
 
 ## Process for the next dispatcher
 
-- One writer, then a **fresh** reviewer, then a fresh code-quality pass; the reviewer runs the gate
-  itself. The Dispatcher never edits `src/**`, `db/**` or `scripts/**`.
+- One writer, then **one** fresh reviewer that also audits the tests; there is no separate
+  `code-quality` pass per phase (it is sprint-end only now). The reviewer runs the full gate once,
+  on the final tree, and only the affected tests on a re-review. The Dispatcher never edits
+  `src/**`, `db/**` or `scripts/**`.
 - Discovery goes through `explore`; briefs carry explicit `file:line` refs.
 - Gate: `npm run test:run && TZ=Asia/Tokyo npm run test:run && npm run build` (3 known Turbopack
   warnings are expected). `production` is read-only.
