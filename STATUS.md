@@ -2,19 +2,18 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
-**As of 2 Dec 2026 (UTC):** ownership, takeovers and the review queue **P0–P4 are complete and
-reviewed on `feat/reviews-queue`**, not merged and not pushed. `main` is still `2d965df`; the
-branch's baseline commits fix its red suite and anchor the week fixtures. **P5 is next; P5 is not
-started.** P4 ships takeover expiry: `expireTakeovers` runs before retirement in the same tick and
-resolves past-deadline requests through `applyReview`; retirement now freezes a `lost` job while a
-request is pending, with the `under_review` auto-approval path left alone. P3 ships owner release
-(the current assignee approves a takeover of their own work with `decision_source='owner'`, and the
-job page offers **Release**). The P3 reviewer fixed a status click that hid the release; the P4
-reviewer added the missing one-off carve-out, `retireJob` re-assert, reconcile-removal and
-tick-failure-isolation tests.
+**As of 2 Dec 2026 (UTC):** ownership, takeovers and the review queue **P0–P5 are complete and
+reviewed on `feat/reviews-queue`**; **the plan is complete**, not merged and not pushed. `main` is
+still `2d965df`; the branch's baseline commits fix its red suite and anchor the week fixtures. P5
+ships the queue: a flat camelCase contract gated to adult approvers, kind tabs and all five status
+filters, a reject note in history, requester Withdraw on the job page, completion decisions through
+`PUT /api/reviews`, and completion rates leader-only in both the API and the reports page. P4 ships
+expiry-before-retirement and the retirement freeze; P3 ships owner release. One user-facing seam is
+recorded, not built: no UI calls `POST /api/jobs/[jobId]/takeover`, so a person still cannot ask to
+take a chore from a screen (the plan's §10 listed no ask button).
 
 - Design and settled decisions for the new work (O1–O11): `/home/fezzik/.opencode/plan/ownership-reviews.md`.
-  Session handoff, the P5 brief and the open decisions: `docs/agents/ownership-reviews-handoff.md`.
+  Session handoff, the post-P5 gaps and the open decisions: `docs/agents/ownership-reviews-handoff.md`.
 - Generation design (D1–D27): `/home/fezzik/.opencode/plan/generation-trigger.md`.
   Its checklist is fully ticked and its §0 records what each phase actually landed.
 - What is unverified or deferred: `docs/agents/gaps.md`.
@@ -22,7 +21,7 @@ tick-failure-isolation tests.
 
 ## Test suite
 
-**588 tests across 47 files on `feat/reviews-queue`.** Green in the pinned
+**602 tests across 48 files on `feat/reviews-queue`.** Green in the pinned
 `America/Los_Angeles` and in `Asia/Tokyo`. `main` itself is still at `2d965df`, and its suite is red
 until the baseline commits land. `npm run build` clean apart from three known Turbopack warnings
 (see gaps).
@@ -49,7 +48,10 @@ any slate/rotation edit (reconcile).
 
 ## Recent history worth keeping
 
-- **P0–P5** merged to `main` at `8c62cde`; **P6–P8** after it. The phase branches
+- **Ownership/reviews P0–P5** are complete on `feat/reviews-queue` (P0 schema + single writer, P1
+  completions, P2 takeovers, P3 owner release, P4 expiry + retirement freeze, P5 queue/docs/seed);
+  nothing pushed or merged. The remaining seams are in `docs/agents/next.md` §4 and the handoff.
+- **Generation P0–P8** merged to `main` (P0–P5 at `8c62cde`, P6–P8 after it). The phase branches
   (`feat/day-boundary`, `feat/recurrence-modes`, `feat/retirement-lost`, `fix/review-p3-p4`,
   `feat/generation-tick`, `feat/reconcile-backlog-docs`) are all contained in `main` and safe to
   delete.

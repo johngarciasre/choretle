@@ -8,10 +8,10 @@ and §16 first. Decisions O1–O11 are settled; do not re-open one in a diff —
 | | |
 |---|---|
 | Branch | `feat/reviews-queue`, based on `main` `2d965df` |
-| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** → `760b856` UTC day-key → `6864563` **P2** → `208cb09` **P3** → `f8ebdc3` **P4** |
-| State | **P0–P4 complete and reviewed.** P5 is next. P5 not started. |
+| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** → `760b856` UTC day-key → `6864563` **P2** → `208cb09` **P3** → `f8ebdc3` **P4** → `57d42e2` **P5** |
+| State | **P0–P5 complete and reviewed. The plan is complete; nothing merged or pushed.** |
 | Pushed / merged | No. Nothing pushed; `main` and `production` untouched. |
-| Gate on this branch | 47 files / **588 tests**, `America/Los_Angeles` **and** `Asia/Tokyo`; build clean with the 3 known warnings |
+| Gate on this branch | 48 files / **602 tests**, `America/Los_Angeles` **and** `Asia/Tokyo`; build clean with the 3 known warnings |
 
 `fix/main-red-baseline` points at `97aecbf`; `feat/reviews-queue` already contains it, so merging
 `feat/reviews-queue` alone is enough.
@@ -97,22 +97,19 @@ P1 semantics (P2 changed the permission order, Send Back and takeover handling; 
 
 ## Decisions — resolved and still open
 
-**Still open for P5 / pre-merge:**
+**Still open after P5 / pre-merge:**
 
 - **005 on a long-lived database (pre-merge deployment check).** The partial unique index fails if
   the legacy `POST /api/reviews` already stacked two pending rows of one kind on a job. Pre-flight
   `select job_id, kind, count(*) … having count(*) > 1` before applying; decide which row wins.
   Fresh PGlite/CI is fine.
-- P5 queue/job-page/board sweep: see the P5 brief below. The P3 review's UI preferences remain: the
-  Release button on an `under_review`/`done` job where the CAS can only expire the row, the ex-owner
-  403 copy the page shows verbatim, the unrendered backlog marker, and the four hand-typed job/review
-  shapes.
+- **No takeover-ask UI** (see "What remains after P5"): the endpoint is real, the button is not.
 - P4 preferences, recorded not diffed: the pending-takeover predicate is pasted three times
   (`retirement.ts:95-98`, `:148-154`, `:172-178`) and could be one constant; there is no comment
   next to the load-bearing `under_review OR` recording the 2 Dec decision; `decided_at` uses
   `applyReview`'s wall clock, not the tick's `now`; the tick and retirement fixtures create takeover
   rows the request route cannot produce (NULL requester/assignee triple, `requested_by =
-  from_assignee`). The Generate-now payload carries `takeoversExpired` with no UI mention.
+  from_assignee`).
 - Test gap: no true owner-vs-leader concurrency case. PGlite serialises, so the sequential
   release-after-reject 409 is the real guard; do not pretend a concurrent test proves more.
 
@@ -198,40 +195,43 @@ P4 semantics P5 depends on:
 - `takeoversExpired` is visibility on the run result (`TickResult`/`UnitResult`/`HouseholdDay`), not a persisted column. The §12 claim the persisted record must support — `jobs_lost` in the same tick — is asserted.
 - `decided_at` on a swept row is `applyReview`'s wall clock, not the tick's `now`; the deadline comparison uses the tick's `now`. Consistent with every other decision path; accepted.
 
-## P5 brief (next phase)
+## P5 — what exists
 
-Read §10, §14's P5 row, §13's P5 mandate, §15 and §16. P5 is the queue UI, the copy/doc sweep and
-seed data; it adds no new decision paths.
+| File | What it does |
+|---|---|
+| `src/app/api/reviews/route.ts` | `GET` is gated to `canApprove` (adult parent/helper); kid/tablet PINs get 403. Optional `status` (all five values) and `kind` (both) filters, validated; flat camelCase rows with `requestedByName`, `reviewerName`, `jobAssignedTo`, `expiresAt`, `decidedAt`. The old nested/snake-case mismatch is gone. |
+| `src/app/reviews/page.tsx` | Kind tabs (All/Completions/Takeovers), five status filters, requester and decider, deadline/expiry, legacy notes, Approve/Reject with a per-row note, Withdraw for the requester, View Job; a 403 message for non-approvers. The reject note is sent as `notes` and recorded in `job_history.details`. |
+| `src/app/jobs/[jobId]/page.tsx` | Completion Approve/Send Back for `canApprove`, hidden for the assignee and routed through `PUT /api/reviews/[reviewId]`; requester Withdraw for both kinds (the only surface a PIN requester can reach); Release only for `todo`/`doing`; clearer takeover 403 copy. |
+| `src/app/api/auth/me/route.ts` | `canApprove` beside `canAuthor`; the pages gate on the predicate, not `role`. |
+| `src/app/api/reports/route.ts`, `src/app/reports/page.tsx` | `completionRate` only for `canAuthor` on both the `task` and `task_completion` tabs; the page never recomputes it from counts, so a helper sees neither the percentage nor the bar. |
+| `src/components/BacklogSection.tsx` | Quiet `pendingTakeoverBy` marker. |
+| `scripts/seed.mjs` | New review columns; pending completion, approved completion, pending takeover and expired takeover (timestamps ordered); idempotent delete/rebuild; smoke = 4 households / 8 jobs / 9 reviews. |
+| Docs | `docs/pages/reviews.md` rewritten; README, KID_AUTH_SPEC, MARKET_POSITION, CHORE_GENERATION and INCOMPLETE_FEATURES corrected; `gaps.md`/`next.md` record the remaining seams. |
 
-- `src/app/reviews/page.tsx`: tabs by kind; requester; `expires_at` for takeovers; the
-  `expired`/`cancelled` filters that match the P0 constraint; reject takes a note that lands in
-  `job_history.details`. Its "Mark for Rework" currently sends `{status:"doing"}` → 400, and its
-  GET shape does not match `ReviewItem`.
-- `src/app/jobs/[jobId]/page.tsx`: hide or relabel the completion **Approve** for the assignee and
-  route it through `PUT /api/reviews/[reviewId]`; the API half of the self-approval fix is P2's.
-  Guard the P3 **Release** button on `todo`/`doing` (or accept that it expires the row) and fix the
-  ex-owner 403 copy the page shows verbatim.
-- Board/my-jobs: `BacklogSection` ignores the `pendingTakeoverBy` it already receives; render it if
-  the sweep keeps the field.
-- Copy/docs/seed: `approved_by` is always NULL; a helper's approval is labelled `leader`; the
-  §12 `reviewed_at` wording is verify-only; the Generate-now payload now carries
-  `takeoversExpired` but no UI mentions it. Seed data for a review queue that looks real.
-- Tests: no completion percentage leaks to a non-leader; the queue's filters match the constraint;
-  the owner's copy never says "approve". The repo still has no component-test harness — do not
-  rebuild it for a copy assertion; a pure helper + node test is the established pattern.
+P5 semantics:
+
+- The queue **read** gate is `canApprove`; helpers need to read completion rows they may decide. Takeover actions remain `canAuthor`, and the owner's Release stays on the job page. "The queue is for the leader" is a copy rule, not the read gate.
+- A completion decision goes through `PUT /api/reviews/[reviewId]`; the job page's Approve no longer calls the jobs route. The assignee never sees Approve/Send Back, and the API refuses self-approval.
+- Withdrawal is the requester's own lever for both kinds. The job page offers it to PIN requesters the adult-gated queue cannot serve.
+- `completionRate` is **absent** (not null) for non-leaders; the reports page hides the bar when the key is absent.
+- The queue's `notes` column is legacy; the reject reason lives in `job_history.details`, and the docs say so.
+
+## What remains after P5 (recorded, not fixed)
+
+- **No UI creates a takeover.** `POST /api/jobs/[jobId]/takeover` is implemented and tested, but no page has an "ask to take this" button; §10 never listed one. This is the first follow-up if takeovers are to be used from a screen.
+- `reviews.approved_by` is NULL on `applyReview` approvals; the decider is `reviewer_id`. `decision_source` has no `helper` value, so a helper's approval is labelled `leader`. `reviewed_at` is stamped only for `verify_required` jobs. Docs record all three.
+- `takeoversExpired` rides the tick result but is not rendered; `scheduler_runs` has no column for it.
+- An `under_review` job with no pending completion row (legacy/race) shows the waiting message rather than a fallback Send Back; a fallback would bypass `applyReview` (O2). The direct API lever remains.
+- The queue's note display is the legacy column; a reject note is in history, not repeated on the row.
+- Four hand-typed job/review shapes remain; the pending-takeover predicate is pasted three times in retirement; `decided_at` uses the wall clock; the tick/retirement fixtures create rows the request route cannot produce. Preferences, recorded.
+- The reconcile `REMOVED_FROM_SLATE` freeze is bounded but not self-cleaning: a job can linger until the next edit.
+- `005` on a long-lived database: pre-flight duplicate pending rows before applying.
+- **Plan complete:** all §16 items are met as written. The missing ask button is the one user-facing seam the plan's surface list left out.
 
 ---
 
-## Known, not P4's business
+## Known after P5 — unrelated technical gaps
 
-- **The reconcile `REMOVED_FROM_SLATE` freeze is bounded but not self-cleaning.** A job whose task
-  left a slate while a takeover was pending stays open until the next reconcile edit (or the
-  slate's next generation) after the request is decided; nothing on a tick re-runs reconcile.
-  Accepted as the consequence of the 2 Dec freeze, recorded here so P5 copy can explain it if the
-  queue surfaces the job.
-- `takeoversExpired` is visibility on the run result only. `scheduler_runs` has no column for it and
-  P4 added no migration; the persisted claim §12 actually needs (`jobs_lost` in the same tick) is
-  asserted.
 - `jobPayload` in `src/app/api/jobs/[jobId]/route.ts` now runs one reviews read after every
   successful PUT. If that read throws, a status change that already committed answers 500; the
   write is not rolled back. Low risk on the same connection, accepted because the alternative was
@@ -256,18 +256,10 @@ seed data; it adds no new decision paths.
   review queue is used in anger; `canAuthor` or the same assignment rule as `PUT`.
 - `src/lib/db/service.ts:377-408` `updateJobStatus` can write `done`/`completed_at` with no payout or
   history. No callers today; a loaded gun for O2. Delete it or route it through `completeJob`.
-- `approved_by` is NULL on every `applyReview` approval, so §4's "always equals `reviewer_id`" no
-  longer holds. Nothing reads it; P5 doc fix.
-- A helper's approval is recorded as `decision_source='leader'`; the schema has no helper value.
-  P5 vocabulary/doc pass.
-- `reviewed_at` is stamped only for `verify_required` jobs; §12's wording says it is set on approval.
-  Decide whether a review approval should stamp it regardless, or the §12 wording is verify-only.
-- The queue page's "Mark for Rework" still sends `{status:"doing"}` → 400, and its GET shape does not
-  match `ReviewItem`; P5 UI sweep.
 - Stale takeover approval is briefly `approved` before flipping to `expired`; a crash between the
   two leaves an approved row that never moved work, and P4's scan only looks at `pending`.
   Not abusable (no move, no payout); recorded as a preference.
-- `.reviews/` is an untracked review artifact at the repo root (now holding the P3 and P4 reviews);
+- `.reviews/` is an untracked review artifact at the repo root (holding the P3, P4 and P5 reviews);
   not committed.
 
 ---
