@@ -327,6 +327,54 @@ export async function resolvePendingReviewsForCompletedJob(jobId: string): Promi
 }
 
 /**
+ * Expire the household's abandoned takeover requests (O6/§8).
+ *
+ * A request whose deadline has passed is never approved — ownership defaults to
+ * "no". Every row is decided through `applyReview`, so the row, its
+ * `decision_source = 'system'`, its null reviewer and its `takeover_expired`
+ * history row all get the one implementation. The `status = 'pending'` guard in
+ * `applyReview` makes a second sweep a no-op: the row is already decided, so it
+ * is not counted.
+ *
+ * `now` is a parameter, the same `string | Date` shape as `takeoverExpiresAt`,
+ * and is never read from the clock here; the tick hands over its own instant so
+ * a simulated day and a real one agree about the deadline. The comparison is on
+ * the whole instant, never a `::date`.
+ *
+ * @returns the number of rows this call actually expired.
+ */
+export async function expireTakeovers(
+  householdId: string,
+  now: Date | string,
+): Promise<number> {
+  const db = getDb();
+  if (!db) return 0;
+
+  const iso = (typeof now === "string" ? new Date(now) : now).toISOString();
+  const rows = (await db
+    .prepare(
+      `SELECT id FROM reviews
+        WHERE household_id = ?
+          AND kind = 'takeover'
+          AND status = 'pending'
+          AND expires_at <= ?`,
+    )
+    .all(householdId, iso)) as any[];
+
+  let expired = 0;
+  for (const row of rows) {
+    const result = await applyReview(row.id, "expired", {
+      actorId: null,
+      source: "system",
+    });
+    // A row decided by somebody else between the select and this call reports
+    // `applied: false`; it was not expired by this sweep, so it is not counted.
+    if (result.applied) expired += 1;
+  }
+  return expired;
+}
+
+/**
  * O7's counterpart on the direct path: a leader reassigning `assigned_to` through
  * `PUT /api/jobs/[jobId]` must cancel any pending takeover on that job, or the
  * request would later approve against an owner the job no longer has and pay the

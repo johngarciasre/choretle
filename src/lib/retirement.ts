@@ -92,6 +92,10 @@ export async function retireJob(
     .prepare(
       `UPDATE jobs SET status = 'lost', updated_at = ?
         WHERE id = ? AND status IN ('todo','doing')
+          AND NOT EXISTS (
+            SELECT 1 FROM reviews r
+             WHERE r.job_id = jobs.id AND r.kind = 'takeover' AND r.status = 'pending'
+          )
         RETURNING id`,
     )
     .all(now, jobId)) as any[];
@@ -140,6 +144,13 @@ export async function markLostJobs(
                    AND newer.start_date > l.start_date
                    AND newer.start_date < ?
               )
+            )
+            AND (
+              j.status = 'under_review'
+              OR NOT EXISTS (
+                SELECT 1 FROM reviews r
+                 WHERE r.job_id = j.id AND r.kind = 'takeover' AND r.status = 'pending'
+              )
             )`,
       )
       .all(householdId, nextDayStart)) as any[];
@@ -157,7 +168,14 @@ export async function markLostJobs(
            JOIN lists l ON l.id = j.list_id
           WHERE l.household_id = ?
             AND l.period = 'one-off'
-            AND j.status IN (${OPEN_STATUSES})`,
+            AND j.status IN (${OPEN_STATUSES})
+            AND (
+              j.status = 'under_review'
+              OR NOT EXISTS (
+                SELECT 1 FROM reviews r
+                 WHERE r.job_id = j.id AND r.kind = 'takeover' AND r.status = 'pending'
+              )
+            )`,
       )
       .all(householdId)) as any[];
 

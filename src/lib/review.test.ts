@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { getDb, resetDb } from "@/db";
-import { applyReview, TAKEOVER_TTL_MS, takeoverExpiresAt } from "@/lib/review";
+import { applyReview, expireTakeovers, TAKEOVER_TTL_MS, takeoverExpiresAt } from "@/lib/review";
 import * as reviewModule from "@/lib/review";
 import { completeJob } from "@/lib/jobCompletion";
 
@@ -90,13 +90,14 @@ async function addReview(opts: {
   requestedBy?: string | null;
   fromAssignee?: string | null;
   toAssignee?: string | null;
+  expiresAt?: string | null;
 }): Promise<string> {
   const id = `rev-${crypto.randomUUID()}`;
   const now = new Date().toISOString();
   await getDb()!
     .prepare(
-      `INSERT INTO reviews (id, job_id, household_id, kind, requested_by, from_assignee, to_assignee, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      `INSERT INTO reviews (id, job_id, household_id, kind, requested_by, from_assignee, to_assignee, expires_at, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     )
     .run(
       id,
@@ -106,6 +107,7 @@ async function addReview(opts: {
       opts.requestedBy ?? null,
       opts.fromAssignee ?? null,
       opts.toAssignee ?? null,
+      opts.expiresAt ?? null,
       now,
       now,
     );
@@ -585,5 +587,155 @@ describe("takeover TTL (§7, shared with P4)", () => {
     expect(takeoverExpiresAt(new Date("2026-12-01T12:00:00.000Z"))).toBe(
       "2026-12-02T12:00:00.000Z",
     );
+  });
+});
+
+describe("expireTakeovers (§8)", () => {
+  // A fixed instant, never the machine clock: the sweep takes `now` as a
+  // parameter and must be judged against it, not against when the suite ran.
+  const NOW = new Date("2026-12-02T12:00:00.000Z");
+  const PAST = new Date(NOW.getTime() - 1000).toISOString();
+  const FUTURE = new Date(NOW.getTime() + 1000).toISOString();
+
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("expires a pending takeover whose deadline has passed, through applyReview", async () => {
+    const seed = await seedHousehold({ jobStatus: "todo" });
+    const reviewId = await addReview({
+      householdId: seed.householdId,
+      jobId: seed.jobId,
+      kind: "takeover",
+      requestedBy: seed.bob,
+      fromAssignee: seed.alice,
+      toAssignee: seed.bob,
+      expiresAt: PAST,
+    });
+
+    const count = await expireTakeovers(seed.householdId, NOW);
+
+    expect(count).toBe(1);
+    const review = await reviewRow(reviewId);
+    expect(review.status).toBe("expired");
+    expect(review.decision_source).toBe("system");
+    expect(review.reviewer_id).toBeNull();
+    expect(review.decided_at).toBeTruthy();
+
+    // Expiry moves nothing: this is a refusal, not a handoff (O6).
+    const job = await jobRow(seed.jobId);
+    expect(job.status).toBe("todo");
+    expect(job.assigned_to).toBe(seed.alice);
+
+    // One history row, from `applyReview`'s takeover-expired branch, under the
+    // system actor: the same format and the same writer as every other decision.
+    const history = await historyRows(seed.jobId);
+    expect(history).toHaveLength(1);
+    expect(history[0]).toEqual({
+      action: "takeover_expired",
+      details: "review takeover expired (source: system)",
+      user_id: null,
+    });
+  });
+
+  it("does not expire a request whose deadline is one second in the future", async () => {
+    const seed = await seedHousehold({ jobStatus: "todo" });
+    const reviewId = await addReview({
+      householdId: seed.householdId,
+      jobId: seed.jobId,
+      kind: "takeover",
+      requestedBy: seed.bob,
+      fromAssignee: seed.alice,
+      toAssignee: seed.bob,
+      expiresAt: FUTURE,
+    });
+
+    expect(await expireTakeovers(seed.householdId, NOW)).toBe(0);
+    expect((await reviewRow(reviewId)).status).toBe("pending");
+    expect(await historyRows(seed.jobId)).toEqual([]);
+  });
+
+  it("writes exactly one history row across two sweeps; the second returns 0", async () => {
+    const seed = await seedHousehold({ jobStatus: "todo" });
+    const reviewId = await addReview({
+      householdId: seed.householdId,
+      jobId: seed.jobId,
+      kind: "takeover",
+      requestedBy: seed.bob,
+      fromAssignee: seed.alice,
+      toAssignee: seed.bob,
+      expiresAt: PAST,
+    });
+
+    expect(await expireTakeovers(seed.householdId, NOW)).toBe(1);
+    // The row is already decided, so `applyReview`'s `status = 'pending'` guard
+    // reports `applied: false` and nothing is counted or written a second time.
+    expect(await expireTakeovers(seed.householdId, NOW)).toBe(0);
+
+    expect((await reviewRow(reviewId)).status).toBe("expired");
+    expect(await historyRows(seed.jobId)).toHaveLength(1);
+  });
+
+  it("leaves another household's expired request alone", async () => {
+    const mine = await seedHousehold({ jobStatus: "todo" });
+    const theirs = await seedHousehold({ jobStatus: "todo" });
+    await addReview({
+      householdId: mine.householdId,
+      jobId: mine.jobId,
+      kind: "takeover",
+      requestedBy: mine.bob,
+      fromAssignee: mine.alice,
+      toAssignee: mine.bob,
+      expiresAt: PAST,
+    });
+    const theirReview = await addReview({
+      householdId: theirs.householdId,
+      jobId: theirs.jobId,
+      kind: "takeover",
+      requestedBy: theirs.bob,
+      fromAssignee: theirs.alice,
+      toAssignee: theirs.bob,
+      expiresAt: PAST,
+    });
+
+    expect(await expireTakeovers(mine.householdId, NOW)).toBe(1);
+    expect((await reviewRow(theirReview)).status).toBe("pending");
+    expect(await historyRows(theirs.jobId)).toEqual([]);
+  });
+
+  it("never touches a pending completion review, even with a stale expires_at", async () => {
+    const seed = await seedHousehold();
+    const reviewId = await addReview({
+      householdId: seed.householdId,
+      jobId: seed.jobId,
+      kind: "completion",
+      requestedBy: seed.alice,
+      // A completion review has no deadline (O6); a stray one must not make the
+      // scan believe it can expire it.
+      expiresAt: PAST,
+    });
+
+    expect(await expireTakeovers(seed.householdId, NOW)).toBe(0);
+    expect((await reviewRow(reviewId)).status).toBe("pending");
+    expect(await historyRows(seed.jobId)).toEqual([]);
+  });
+
+  it("never expires a takeover that has no deadline at all", async () => {
+    const seed = await seedHousehold({ jobStatus: "todo" });
+    // A row whose `expires_at` is NULL is not "past due": `NULL <= now` is
+    // unknown, never true. Nothing in the sweep may treat a missing deadline as
+    // an expired one.
+    const reviewId = await addReview({
+      householdId: seed.householdId,
+      jobId: seed.jobId,
+      kind: "takeover",
+      requestedBy: seed.bob,
+      fromAssignee: seed.alice,
+      toAssignee: seed.bob,
+    });
+
+    expect(await expireTakeovers(seed.householdId, NOW)).toBe(0);
+    expect((await reviewRow(reviewId)).status).toBe("pending");
+    expect(await historyRows(seed.jobId)).toEqual([]);
   });
 });

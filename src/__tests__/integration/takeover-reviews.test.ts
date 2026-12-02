@@ -19,7 +19,7 @@ import {
   signInAndGetHousehold,
 } from "./fixtures";
 import { hashToken } from "@/lib/session";
-import { TAKEOVER_TTL_MS } from "@/lib/review";
+import { expireTakeovers, TAKEOVER_TTL_MS } from "@/lib/review";
 import * as reviewModule from "@/lib/review";
 
 // ─── Fixtures ───────────────────────────────────────────────────────
@@ -903,5 +903,68 @@ describe("P2: takeover requests", () => {
     const resolved = (await reviewRows(jobId)).find((r) => r.id === completion.id)!;
     expect(resolved.status).toBe("approved");
     expect(resolved.decision_source).toBe("system");
+  });
+});
+
+describe("P4: the takeover expiry sweep", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  /** Push a pending request's deadline into the past, bypassing the route's TTL. */
+  async function expireDeadline(reviewId: string): Promise<void> {
+    await getDb()!
+      .prepare(`UPDATE reviews SET expires_at = ? WHERE id = ?`)
+      .run(new Date(Date.now() - 60_000).toISOString(), reviewId);
+  }
+
+  it("lets the same job take a new request once the sweep has expired the old one", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const carolId = await addHouseholdMember(householdId, "child", "Carol");
+    const bob = await signInAs(bobId);
+    const carol = await signInAs(carolId);
+
+    const jobId = await createChore(leader, householdId, aliceId);
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+    const oldReview = await pendingTakeover(jobId);
+    await expireDeadline(oldReview.id);
+
+    expect(await expireTakeovers(householdId, new Date().toISOString())).toBe(1);
+
+    const expired = (await reviewRows(jobId)).find((row) => row.id === oldReview.id)!;
+    expect(expired.status).toBe("expired");
+    expect(expired.decision_source).toBe("system");
+
+    // The partial unique index only blocks a *pending* row, so the job is open
+    // to a fresh ask rather than frozen behind an expired one.
+    expect((await requestTakeover(carol, jobId)).status).toBe(200);
+    const rows = await reviewRows(jobId);
+    expect(rows.filter((row) => row.kind === "takeover" && row.status === "pending")).toHaveLength(1);
+    const pending = rows.find((row) => row.status === "pending")!;
+    expect(pending.requested_by).toBe(carolId);
+    expect((await jobRow(jobId)).assigned_to).toBe(aliceId);
+  });
+
+  it("refuses to approve an expired request afterwards with a 409", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const bob = await signInAs(bobId);
+
+    const jobId = await createChore(leader, householdId, aliceId);
+    expect((await requestTakeover(bob, jobId)).status).toBe(200);
+    const review = await pendingTakeover(jobId);
+    await expireDeadline(review.id);
+    expect(await expireTakeovers(householdId, new Date().toISOString())).toBe(1);
+
+    const late = await decide(leader, review.id, "approved");
+    expect(late.status).toBe(409);
+    expect((await reviewRows(jobId)).find((row) => row.id === review.id)!.status).toBe("expired");
+    expect((await jobRow(jobId)).assigned_to).toBe(aliceId);
+    expect((await historyRows(jobId)).find((row) => row.action === "takeover_approved")).toBeUndefined();
   });
 });
