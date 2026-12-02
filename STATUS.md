@@ -2,17 +2,19 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
-**As of 2 Dec 2026 (UTC):** ownership, takeovers and the review queue **P0–P3 are complete and
+**As of 2 Dec 2026 (UTC):** ownership, takeovers and the review queue **P0–P4 are complete and
 reviewed on `feat/reviews-queue`**, not merged and not pushed. `main` is still `2d965df`; the
-branch's baseline commits fix its red suite and anchor the week fixtures. **P4 is next; P4–P5 are
-not started.** P3 ships owner release: the current assignee approves a takeover of their own work
-with `decision_source='owner'`, the job page shows "<name> would like to take this" with a
-**Release** button for the assignee only, and the board carries `pendingTakeoverBy`. The P3
-reviewer found and fixed one real defect: a status click replaced the job payload and hid the
-release, so every successful `PUT /api/jobs/[jobId]` now returns `pendingReviews` too.
+branch's baseline commits fix its red suite and anchor the week fixtures. **P5 is next; P5 is not
+started.** P4 ships takeover expiry: `expireTakeovers` runs before retirement in the same tick and
+resolves past-deadline requests through `applyReview`; retirement now freezes a `lost` job while a
+request is pending, with the `under_review` auto-approval path left alone. P3 ships owner release
+(the current assignee approves a takeover of their own work with `decision_source='owner'`, and the
+job page offers **Release**). The P3 reviewer fixed a status click that hid the release; the P4
+reviewer added the missing one-off carve-out, `retireJob` re-assert, reconcile-removal and
+tick-failure-isolation tests.
 
 - Design and settled decisions for the new work (O1–O11): `/home/fezzik/.opencode/plan/ownership-reviews.md`.
-  Session handoff, the P4 brief and the open decisions: `docs/agents/ownership-reviews-handoff.md`.
+  Session handoff, the P5 brief and the open decisions: `docs/agents/ownership-reviews-handoff.md`.
 - Generation design (D1–D27): `/home/fezzik/.opencode/plan/generation-trigger.md`.
   Its checklist is fully ticked and its §0 records what each phase actually landed.
 - What is unverified or deferred: `docs/agents/gaps.md`.
@@ -20,7 +22,7 @@ release, so every successful `PUT /api/jobs/[jobId]` now returns `pendingReviews
 
 ## Test suite
 
-**570 tests across 47 files on `feat/reviews-queue`.** Green in the pinned
+**588 tests across 47 files on `feat/reviews-queue`.** Green in the pinned
 `America/Los_Angeles` and in `Asia/Tokyo`. `main` itself is still at `2d965df`, and its suite is red
 until the baseline commits land. `npm run build` clean apart from three known Turbopack warnings
 (see gaps).

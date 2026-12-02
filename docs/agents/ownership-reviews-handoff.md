@@ -8,10 +8,10 @@ and §16 first. Decisions O1–O11 are settled; do not re-open one in a diff —
 | | |
 |---|---|
 | Branch | `feat/reviews-queue`, based on `main` `2d965df` |
-| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** → `760b856` UTC day-key → `6864563` **P2** → `208cb09` **P3** |
-| State | **P0–P3 complete and reviewed.** P4 is next. P4–P5 not started. |
+| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** → `760b856` UTC day-key → `6864563` **P2** → `208cb09` **P3** → `f8ebdc3` **P4** |
+| State | **P0–P4 complete and reviewed.** P5 is next. P5 not started. |
 | Pushed / merged | No. Nothing pushed; `main` and `production` untouched. |
-| Gate on this branch | 47 files / **570 tests**, `America/Los_Angeles` **and** `Asia/Tokyo`; build clean with the 3 known warnings |
+| Gate on this branch | 47 files / **588 tests**, `America/Los_Angeles` **and** `Asia/Tokyo`; build clean with the 3 known warnings |
 
 `fix/main-red-baseline` points at `97aecbf`; `feat/reviews-queue` already contains it, so merging
 `feat/reviews-queue` alone is enough.
@@ -97,25 +97,22 @@ P1 semantics (P2 changed the permission order, Send Back and takeover handling; 
 
 ## Decisions — resolved and still open
 
-**Still open for P4 / P5:**
+**Still open for P5 / pre-merge:**
 
-- **§8's premise.** `markLostJobs` never consults reviews or `UNTOUCHED`, so a pending takeover
-  never pinned a job from tick retirement in the first place. "Expire before retirement" will not
-  change what the same tick retires. P4 needs either retirement learning about pending reviews or
-  the §8 claim/test dropped.
-- **005 on a long-lived database.** The partial unique index fails if the legacy `POST /api/reviews`
-  already stacked two pending rows of one kind on a job. Pre-flight
+- **005 on a long-lived database (pre-merge deployment check).** The partial unique index fails if
+  the legacy `POST /api/reviews` already stacked two pending rows of one kind on a job. Pre-flight
   `select job_id, kind, count(*) … having count(*) > 1` before applying; decide which row wins.
   Fresh PGlite/CI is fine.
-- P5 UI: hide/relabel the job-page Approve for the assignee and route it through
-  `PUT /api/reviews/[reviewId]`; the API half of the self-approval fix is P2's.
-- P5 UI, from the P3 review: the Release button is offered on an `under_review`/`done` job where
-  clicking it can only `expire` the row (§11 behaviour, wrong promise) — guard it on
-  `todo`/`doing`, or let P4's expiry clear the request first. The ex-owner 403 says "Parent access
-  required" and the page shows it verbatim.
-- P5 board sweep: backlog rows carry `pendingTakeoverBy` but `BacklogSection.tsx` does not render
-  it; the job page and `my-jobs` each hand-type the job/review shapes (four copies total), and the
-  job GET sends `fromAssignee`/`toAssignee` the page never reads.
+- P5 queue/job-page/board sweep: see the P5 brief below. The P3 review's UI preferences remain: the
+  Release button on an `under_review`/`done` job where the CAS can only expire the row, the ex-owner
+  403 copy the page shows verbatim, the unrendered backlog marker, and the four hand-typed job/review
+  shapes.
+- P4 preferences, recorded not diffed: the pending-takeover predicate is pasted three times
+  (`retirement.ts:95-98`, `:148-154`, `:172-178`) and could be one constant; there is no comment
+  next to the load-bearing `under_review OR` recording the 2 Dec decision; `decided_at` uses
+  `applyReview`'s wall clock, not the tick's `now`; the tick and retirement fixtures create takeover
+  rows the request route cannot produce (NULL requester/assignee triple, `requested_by =
+  from_assignee`). The Generate-now payload carries `takeoversExpired` with no UI mention.
 - Test gap: no true owner-vs-leader concurrency case. PGlite serialises, so the sequential
   release-after-reject 409 is the real guard; do not pretend a concurrent test proves more.
 
@@ -134,8 +131,16 @@ P1 semantics (P2 changed the permission order, Send Back and takeover handling; 
    stays. The UI half remains P5.
 4. **A leader may cancel a pending takeover** as well as a completion row. `cancelSource` stays
    kind-agnostic; O8 defines the requester's right, not an exclusive one.
-5. §8's "expiry unfreezes retirement" premise is still open for P4 (`markLostJobs` does not consult
-   reviews or `UNTOUCHED`).
+5. §8's "expiry unfreezes retirement" premise was open at the time; **resolved 2 Dec 2026 by
+   item 6** — retirement now consults pending takeovers, so expiry-before-retirement is real.
+
+### Resolved 2 Dec 2026 (human)
+
+6. **§8's premise was fixed in retirement, not dropped (implemented in P4).** `markLostJobs` now
+   carries a `kind='takeover' AND status='pending'` guard so a live request really does freeze a
+   `lost` retirement; expiry-then-retirement in the same tick unfreezes its job. The guard does
+   **not** block the `under_review → auto-approve` path (O6/D11): a pending takeover on submitted
+   work is resolved by O7 when `completeJob` runs. §12's same-tick test stands.
 
 ## P2 — what exists
 
@@ -176,26 +181,57 @@ P3 semantics P4–P5 depend on:
 - `GET /api/jobs/[jobId]` and every successful `PUT` now carry `pendingReviews`. The job page replaces its whole `job` with the PUT payload, so the two must stay in step (this is what the P3 review fixed).
 - A pending takeover can outlive a `doing → under_review` submit. Release on an `under_review` job is a 200 with the row `expired` and no move; P4's expiry is the cleaner answer.
 
-## P4 brief (next phase)
+## P4 — what exists
 
-Read §8, §11, §12's expiry cases, §13's P4 mandate and §14's P4 row.
+| File | What it does |
+|---|---|
+| `src/lib/review.ts` | `expireTakeovers(householdId, now)` (`:329-375`): household-scoped pending takeovers with `expires_at <= now`, each decided through `applyReview('expired', {actorId:null, source:'system'})`; returns the count actually expired. No second writer, no second history format. A NULL deadline is never treated as past due, and a second sweep is a no-op because the row is no longer pending. |
+| `src/lib/tick.ts` | Expiry is phase 3, between catch-up and retirement, in its own `try`/`catch` (`:170-182`). `takeoversExpired` rides `HouseholdDay`, `UnitResult` and `TickResult`, aggregated in `runTick` whether the unit succeeded or failed. `runHouseholdDay` returns it; the persisted `scheduler_runs` row does **not** carry it (no migration scheduled). |
+| `src/lib/retirement.ts` | The scheduled and one-off candidate queries skip `todo`/`doing` jobs with a pending takeover, written as `(j.status='under_review' OR NOT EXISTS (...))` (`:144-181`); `retireJob`'s UPDATE re-asserts the same guard (`:91-101`). The `under_review` carve-out keeps D11 auto-approval, where O7 cancels the request. |
+| Tests | `review.test.ts` (past/future/NULL deadline, second run, household scoping, completion rows), `retirement.test.ts` (scheduled + one-off freeze, scheduled + one-off auto-approval, direct `retireJob` re-assert), `tick.test.ts` (same-tick discriminator + persisted `jobs_lost`, second run, future deadline, expiry-failure isolation), `reconcile.test.ts` (the `losses` path is frozen and the freeze ends), `takeover-reviews.test.ts` (new request after expiry, late approval 409). |
 
-- `expireTakeovers(householdId, now)` in `src/lib/review.ts`, called from `runHouseholdDay()` in
-  `src/lib/tick.ts` **before** retirement. Each row with `status='pending'`, `kind='takeover'`,
-  `expires_at <= now`: `status='expired'`, `decision_source='system'`, `reviewer_id=NULL`, a
-  `takeover_expired` history row. Reuse `takeoverExpiresAt`'s clock discipline; no `::date`.
-- Run-record visibility: §12 asks that the *same* tick's run record count what expiry unfroze, not
-  just the next day's.
-- **Open before writing:** §8's premise is false as the code stands — `markLostJobs` never consults
-  reviews or `UNTOUCHED`, so expiring a request does not change what the same tick retires. P4 needs
-  the human to choose: teach retirement about pending reviews, or drop §8's same-tick claim and its
-  test. Do not silently implement either.
-- **Do not start P5 in the same run** unless the human says so.
+P4 semantics P5 depends on:
+
+- A live pending takeover freezes `lost` retirement. `under_review` work still auto-approves; O7 resolves the request. An `under_review` job with a past-deadline request is expired first, then auto-approved.
+- An expired-but-unswept request still blocks a **new** request until the next tick: the unique index sees it as pending and the request route refuses a duplicate. Inherent to the tick's cadence, not a UI bug.
+- The reconcile `REMOVED_FROM_SLATE` path (`src/lib/reconcile.ts:442-447`) calls `retireJob`, so the freeze applies there too. After the request is decided, the job lingers until the next reconcile edit (or the slate's next generation) retires or deletes it; accepted as the consequence of the human's freeze, not a P4 defect.
+- `takeoversExpired` is visibility on the run result (`TickResult`/`UnitResult`/`HouseholdDay`), not a persisted column. The §12 claim the persisted record must support — `jobs_lost` in the same tick — is asserted.
+- `decided_at` on a swept row is `applyReview`'s wall clock, not the tick's `now`; the deadline comparison uses the tick's `now`. Consistent with every other decision path; accepted.
+
+## P5 brief (next phase)
+
+Read §10, §14's P5 row, §13's P5 mandate, §15 and §16. P5 is the queue UI, the copy/doc sweep and
+seed data; it adds no new decision paths.
+
+- `src/app/reviews/page.tsx`: tabs by kind; requester; `expires_at` for takeovers; the
+  `expired`/`cancelled` filters that match the P0 constraint; reject takes a note that lands in
+  `job_history.details`. Its "Mark for Rework" currently sends `{status:"doing"}` → 400, and its
+  GET shape does not match `ReviewItem`.
+- `src/app/jobs/[jobId]/page.tsx`: hide or relabel the completion **Approve** for the assignee and
+  route it through `PUT /api/reviews/[reviewId]`; the API half of the self-approval fix is P2's.
+  Guard the P3 **Release** button on `todo`/`doing` (or accept that it expires the row) and fix the
+  ex-owner 403 copy the page shows verbatim.
+- Board/my-jobs: `BacklogSection` ignores the `pendingTakeoverBy` it already receives; render it if
+  the sweep keeps the field.
+- Copy/docs/seed: `approved_by` is always NULL; a helper's approval is labelled `leader`; the
+  §12 `reviewed_at` wording is verify-only; the Generate-now payload now carries
+  `takeoversExpired` but no UI mentions it. Seed data for a review queue that looks real.
+- Tests: no completion percentage leaks to a non-leader; the queue's filters match the constraint;
+  the owner's copy never says "approve". The repo still has no component-test harness — do not
+  rebuild it for a copy assertion; a pure helper + node test is the established pattern.
 
 ---
 
-## Known, not P3's business
+## Known, not P4's business
 
+- **The reconcile `REMOVED_FROM_SLATE` freeze is bounded but not self-cleaning.** A job whose task
+  left a slate while a takeover was pending stays open until the next reconcile edit (or the
+  slate's next generation) after the request is decided; nothing on a tick re-runs reconcile.
+  Accepted as the consequence of the 2 Dec freeze, recorded here so P5 copy can explain it if the
+  queue surfaces the job.
+- `takeoversExpired` is visibility on the run result only. `scheduler_runs` has no column for it and
+  P4 added no migration; the persisted claim §12 actually needs (`jobs_lost` in the same tick) is
+  asserted.
 - `jobPayload` in `src/app/api/jobs/[jobId]/route.ts` now runs one reviews read after every
   successful PUT. If that read throws, a status change that already committed answers 500; the
   write is not rolled back. Low risk on the same connection, accepted because the alternative was
@@ -231,8 +267,8 @@ Read §8, §11, §12's expiry cases, §13's P4 mandate and §14's P4 row.
 - Stale takeover approval is briefly `approved` before flipping to `expired`; a crash between the
   two leaves an approved row that never moved work, and P4's scan only looks at `pending`.
   Not abusable (no move, no payout); recorded as a preference.
-- `.reviews/` is an untracked review artifact at the repo root (now holding the P3 review); not
-  committed.
+- `.reviews/` is an untracked review artifact at the repo root (now holding the P3 and P4 reviews);
+  not committed.
 
 ---
 
