@@ -3,8 +3,8 @@
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
 **As of 2 Dec 2026 (UTC):** ownership, takeovers and the review queue **P0–P5 are complete and
-reviewed on `feat/reviews-queue`**; **the plan is complete**, not merged and not pushed. `main` is
-still `2d965df`; the branch's baseline commits fix its red suite and anchor the week fixtures. P5
+reviewed; the plan is complete and merged to `main`** (`b76c75e`). `main` now includes the baseline
+commits that fixed its red suite and anchored the week fixtures; `production` is untouched. P5
 ships the queue: a flat camelCase contract gated to adult approvers, kind tabs and all five status
 filters, a reject note in history, requester Withdraw on the job page, completion decisions through
 `PUT /api/reviews`, and completion rates leader-only in both the API and the reports page. P4 ships
@@ -48,9 +48,10 @@ any slate/rotation edit (reconcile).
 
 ## Recent history worth keeping
 
-- **Ownership/reviews P0–P5** are complete on `feat/reviews-queue` (P0 schema + single writer, P1
-  completions, P2 takeovers, P3 owner release, P4 expiry + retirement freeze, P5 queue/docs/seed);
-  nothing pushed or merged. The remaining seams are in `docs/agents/next.md` §4 and the handoff.
+- **Ownership/reviews P0–P5** are complete and merged to `main` at `b76c75e` (P0 schema + single
+  writer, P1 completions, P2 takeovers, P3 owner release, P4 expiry + retirement freeze, P5
+  queue/docs/seed); `production` untouched. The remaining seams are in `docs/agents/next.md` §4 and
+  the handoff.
 - **Generation P0–P8** merged to `main` (P0–P5 at `8c62cde`, P6–P8 after it). The phase branches
   (`feat/day-boundary`, `feat/recurrence-modes`, `feat/retirement-lost`, `fix/review-p3-p4`,
   `feat/generation-tick`, `feat/reconcile-backlog-docs`) are all contained in `main` and safe to

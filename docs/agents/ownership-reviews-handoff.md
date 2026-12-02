@@ -8,13 +8,13 @@ and §16 first. Decisions O1–O11 are settled; do not re-open one in a diff —
 | | |
 |---|---|
 | Branch | `feat/reviews-queue`, based on `main` `2d965df` |
-| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** → `760b856` UTC day-key → `6864563` **P2** → `208cb09` **P3** → `f8ebdc3` **P4** → `57d42e2` **P5** |
-| State | **P0–P5 complete and reviewed. The plan is complete; nothing merged or pushed.** |
-| Pushed / merged | No. Nothing pushed; `main` and `production` untouched. |
+| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** → `760b856` UTC day-key → `6864563` **P2** → `208cb09` **P3** → `f8ebdc3` **P4** → `57d42e2` **P5** → merged at `b76c75e` |
+| State | **P0–P5 complete and reviewed. The plan is complete and merged to `main`.** |
+| Pushed / merged | Merged to `main` at `b76c75e` and pushed to `origin/main`; `production` untouched. |
 | Gate on this branch | 48 files / **602 tests**, `America/Los_Angeles` **and** `Asia/Tokyo`; build clean with the 3 known warnings |
 
-`fix/main-red-baseline` points at `97aecbf`; `feat/reviews-queue` already contains it, so merging
-`feat/reviews-queue` alone is enough.
+`fix/main-red-baseline` points at `97aecbf`; the `feat/reviews-queue` merge into `main` contains it,
+so no separate merge is needed.
 
 ---
 
