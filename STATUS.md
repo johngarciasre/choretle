@@ -12,19 +12,17 @@ expiry-before-retirement and the retirement freeze; P3 ships owner release. One 
 recorded, not built: no UI calls `POST /api/jobs/[jobId]/takeover`, so a person still cannot ask to
 take a chore from a screen (the plan's §10 listed no ask button).
 
-- Design and settled decisions for the new work (O1–O11): `/home/fezzik/.opencode/plan/ownership-reviews.md`.
-  Session handoff, the post-P5 gaps and the open decisions: `docs/agents/ownership-reviews-handoff.md`.
-- Generation design (D1–D27): `/home/fezzik/.opencode/plan/generation-trigger.md`.
-  Its checklist is fully ticked and its §0 records what each phase actually landed.
+Both projects are archived. The completed design/handoff documents are under
+`docs/agents/archive/` (with the plan files at `/home/fezzik/.opencode/plan/archive/`); nothing
+there is live guidance. The live documents are:
+
 - What is unverified or deferred: `docs/agents/gaps.md`.
 - What to do next: `docs/agents/next.md`.
 
 ## Test suite
 
-**602 tests across 48 files on `feat/reviews-queue`.** Green in the pinned
-`America/Los_Angeles` and in `Asia/Tokyo`. `main` itself is still at `2d965df`, and its suite is red
-until the baseline commits land. `npm run build` clean apart from three known Turbopack warnings
-(see gaps).
+**602 tests across 48 files on `main`.** Green in the pinned `America/Los_Angeles` and in
+`Asia/Tokyo`. `npm run build` clean apart from three known Turbopack warnings (see gaps).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
 rotation, scoring, transitions, streaks, the day boundary, backlog split).
@@ -50,12 +48,11 @@ any slate/rotation edit (reconcile).
 
 - **Ownership/reviews P0–P5** are complete and merged to `main` at `b76c75e` (P0 schema + single
   writer, P1 completions, P2 takeovers, P3 owner release, P4 expiry + retirement freeze, P5
-  queue/docs/seed); `production` untouched. The remaining seams are in `docs/agents/next.md` §4 and
-  the handoff.
-- **Generation P0–P8** merged to `main` (P0–P5 at `8c62cde`, P6–P8 after it). The phase branches
-  (`feat/day-boundary`, `feat/recurrence-modes`, `feat/retirement-lost`, `fix/review-p3-p4`,
-  `feat/generation-tick`, `feat/reconcile-backlog-docs`) are all contained in `main` and safe to
-  delete.
+  queue/docs/seed); `production` untouched. The remaining seams are in `docs/agents/next.md` §4.
+  The session handoff is archived at `docs/agents/archive/ownership-reviews/handoff.md`.
+- **Generation P0–P8** merged to `main` (P0–P5 at `8c62cde`, P6–P8 after it). Its phase branches
+  have been deleted; the per-phase map is archived at
+  `docs/agents/archive/generation/history.md`.
 - Three review passes over P3–P7 found bugs that had already passed their own green suites —
   most had a regression test added. That is why every phase gets reviewed before the next starts.
 

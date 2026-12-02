@@ -1,7 +1,7 @@
 # Chore generation — what each phase landed
 
 Historical record of the P0–P8 effort (Nov 2026). **The design and its settled decisions D1–D27 are
-in `/home/fezzik/.opencode/plan/generation-trigger.md`**, whose §0 has the per-phase detail and the
+in `/home/fezzik/.opencode/plan/archive/generation-trigger.md`**, whose §0 has the per-phase detail and the
 checklist. This file is the short map: what lives where, so you can find a module without reading the
 whole plan.
 

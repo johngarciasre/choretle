@@ -27,7 +27,7 @@ is either unproven, or a decision someone made and wrote down.
   `UNTOUCHED`, so a pending takeover never pinned a job from tick retirement. P4 must either teach
   retirement about pending reviews or drop the "same tick retires it" claim/test. The §9-vs-§5
   contradiction was resolved on 1 Dec 2026: `UNTOUCHED` ignores the three non-moving takeover
-  history actions. Details in `docs/agents/ownership-reviews-handoff.md`.
+  history actions. Details in `docs/agents/archive/ownership-reviews/handoff.md`.
 
 ## Deliberately deferred, with the reason
 

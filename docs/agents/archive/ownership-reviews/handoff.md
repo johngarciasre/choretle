@@ -1,6 +1,6 @@
 # Ownership, takeovers and the review queue — session handoff
 
-**Plan:** `/home/fezzik/.opencode/plan/ownership-reviews.md`. Read §0, §3 (O1–O11), §13, §14
+**Plan (archived):** `/home/fezzik/.opencode/plan/archive/ownership-reviews.md`. Read §0, §3 (O1–O11), §13, §14
 and §16 first. Decisions O1–O11 are settled; do not re-open one in a diff — stop and ask.
 
 **As of 2 Dec 2026 (UTC):**
@@ -259,8 +259,8 @@ P5 semantics:
 - Stale takeover approval is briefly `approved` before flipping to `expired`; a crash between the
   two leaves an approved row that never moved work, and P4's scan only looks at `pending`.
   Not abusable (no move, no payout); recorded as a preference.
-- `.reviews/` is an untracked review artifact at the repo root (holding the P3, P4 and P5 reviews);
-  not committed.
+- `.reviews/` held the P3, P4 and P5 review notes as an untracked repo-root artifact and was not
+  committed; it has since been moved to `/home/fezzik/.opencode/archive/ownership-reviews-reviews/`.
 
 ---
 

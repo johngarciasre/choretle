@@ -6,7 +6,7 @@ what the code does now, not what it was missing.
 **Originally written:** Nov 29, 2026, as an audit of an app in which nothing
 created chores.
 
-**Plan of record:** `/home/fezzik/.opencode/plan/generation-trigger.md`. Its header
+**Plan of record (archived):** `/home/fezzik/.opencode/plan/archive/generation-trigger.md`. Its header
 puts notifications, teams, swap meet, slate archival, foreign keys and the
 role→authority vocabulary sweep **out of scope**, and that is exactly the boundary
 of what is still open here.
