@@ -8,7 +8,7 @@ import PhotoCarousel from "@/components/PhotoCarousel";
 import PhotoUploadModal from "@/components/PhotoUploadModal";
 import { error } from "@/lib/logger";
 import { statusStyle } from "@/lib/statusColor";
-import { OWNER_RELEASE_LABEL, takeoverRequestPrompt } from "@/lib/reviewCopy";
+import { OWNER_RELEASE_LABEL, isRequester, takeoverRequestPrompt } from "@/lib/reviewCopy";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
 interface PendingReview {
@@ -55,9 +55,13 @@ interface HistoryEntry {
 
 const jobId = typeof window !== "undefined" ? new URL(window.location.href).pathname.split("/")[2] : "";
 
-let cachedSession: { householdId: string; role: string; userId: string } | null = null;
+let cachedSession: { householdId: string; userId: string; canApprove: boolean } | null = null;
 
-async function getSession(): Promise<{ householdId: string; role: string; userId: string }> {
+async function getSession(): Promise<{
+  householdId: string;
+  userId: string;
+  canApprove: boolean;
+}> {
   if (cachedSession) return cachedSession;
   const authRes = await fetch("/api/auth/me", { credentials: "include" });
   if (!authRes.ok) throw new Error("Not authenticated");
@@ -66,8 +70,10 @@ async function getSession(): Promise<{ householdId: string; role: string; userId
   if (!householdId) throw new Error("No household ID");
   cachedSession = {
     householdId,
-    role: authData.user?.role || "child",
     userId: authData.user?.id || "",
+    // Authority, resolved by the routes' own predicate (D26). The page must not
+    // re-derive "may I decide this?" from the role string.
+    canApprove: Boolean(authData.canApprove),
   };
   return cachedSession;
 }
@@ -110,18 +116,20 @@ export default function JobPage() {
   const [comments, setComments] = useState<Comment[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [photos, setPhotos] = useState<JobPhoto[]>([]);
-  const [role, setRole] = useState("child");
+  const [canApprove, setCanApprove] = useState(false);
   const [userId, setUserId] = useState("");
   const [loading, setLoading] = useState(true);
   const [commentText, setCommentText] = useState("");
   const [showUpload, setShowUpload] = useState(false);
   const [releasing, setReleasing] = useState(false);
   const [releaseError, setReleaseError] = useState<string | null>(null);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!jobId) return;
     if (typeof window !== "undefined") document.title = "Choretle - Job Details";
-    getSession().then((s) => { setRole(s.role); setUserId(s.userId); }).catch(() => {});
+    getSession().then((s) => { setCanApprove(s.canApprove); setUserId(s.userId); }).catch(() => {});
     Promise.all([fetchJob(), fetchPhotos("job", jobId)]).then(([jobData, photoData]) => {
       if (jobData) {
         setJob(jobData);
@@ -201,6 +209,82 @@ export default function JobPage() {
     }
   };
 
+  // A completion review is decided through `PUT /api/reviews/[reviewId]`, not
+  // through the job's status route: deciding the row and paying the job are one
+  // writer's job (O2). The assignee never sees these buttons (plan §10) — the
+  // API refuses self-approval as well.
+  const handleReviewDecision = async (
+    reviewId: string,
+    decision: "approved" | "rejected",
+  ) => {
+    if (!job) return;
+    setReviewError(null);
+
+    try {
+      const { householdId } = await getSession();
+      const res = await fetch(`/api/reviews/${reviewId}?householdId=${householdId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: decision }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && res.status !== 409) {
+        setReviewError(data.error || "Failed to decide this review.");
+        return;
+      }
+
+      // Success or 409: the server has news, so show its current state rather
+      // than guessing (the row may already have been decided elsewhere).
+      const fresh = await fetchJob();
+      if (fresh) {
+        setJob(fresh);
+        setComments(fresh.comments || []);
+        setHistory(fresh.jobHistory || []);
+      }
+      if (!res.ok) {
+        setReviewError(data.error || "This review changed while you were looking.");
+      }
+    } catch (err) {
+      error({ err }, "Failed to decide review");
+      setReviewError("Failed to decide this review.");
+    }
+  };
+
+  // O8: withdrawal is the requester's own lever, for either kind, and it is the
+  // only queue action a kid or tablet session can reach — the queue itself is
+  // gated to adult approvers. The endpoint is a `cancelled` transition, so the
+  // row keeps the record of who asked and took it back.
+  const handleWithdraw = async (reviewId: string) => {
+    if (!job) return;
+    setWithdrawing(true);
+    setReviewError(null);
+
+    try {
+      const { householdId } = await getSession();
+      const res = await fetch(`/api/reviews/${reviewId}?householdId=${householdId}`, {
+        method: "DELETE",
+      });
+      const data = await res.json().catch(() => ({}));
+
+      // Either way the server has news: refetch so a 409 shows the current row.
+      const fresh = await fetchJob();
+      if (fresh) {
+        setJob(fresh);
+        setComments(fresh.comments || []);
+        setHistory(fresh.jobHistory || []);
+      }
+      if (!res.ok) {
+        setReviewError(data.error || "This request changed while you were looking.");
+      }
+    } catch (err) {
+      error({ err }, "Failed to withdraw request");
+      setReviewError("Failed to withdraw this request.");
+    } finally {
+      setWithdrawing(false);
+    }
+  };
+
   const handleAddComment = async () => {
     if (!jobId || !commentText.trim()) return;
 
@@ -219,8 +303,6 @@ export default function JobPage() {
     }
   };
 
-  const isReviewer = role === "parent" || role === "admin";
-
   if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
   if (loading) return <PageLoader label="Loading job..." />;
   if (!job) return <EmptyState icon={<span className="text-2xl">📝</span>} title="Job not found" message="The job you're looking for doesn't exist." />;
@@ -229,6 +311,7 @@ export default function JobPage() {
   // the job; the button is the current assignee's alone. Leaders decide from the
   // queue (P5), so this block has no Approve/Reject.
   const pendingTakeover = (job.pendingReviews || []).find((r) => r.kind === "takeover");
+  const pendingCompletion = (job.pendingReviews || []).find((r) => r.kind === "completion");
 
   return (
     <PageShell>
@@ -276,7 +359,7 @@ export default function JobPage() {
             )}
             {job.status === "doing" && (
               <>
-                {job.verifyRequired && !isReviewer ? (
+                {job.verifyRequired && !canApprove ? (
                   <Button variant="success" onClick={() => handleStatusChange("under_review")}>
                     Submit for Review
                   </Button>
@@ -291,20 +374,39 @@ export default function JobPage() {
               </>
             )}
             {job.status === "under_review" && (
-              isReviewer ? (
-                <>
-                  <Button variant="success" onClick={() => handleStatusChange("done")}>
-                    Approve
+              <>
+                {canApprove && job.assignedTo !== userId && pendingCompletion ? (
+                  <>
+                    <Button
+                      variant="success"
+                      onClick={() => handleReviewDecision(pendingCompletion.id, "approved")}
+                    >
+                      Approve
+                    </Button>
+                    <Button
+                      variant="grape"
+                      onClick={() => handleReviewDecision(pendingCompletion.id, "rejected")}
+                    >
+                      Send Back
+                    </Button>
+                  </>
+                ) : (
+                  <p className="text-sm text-ink/60 font-medium">
+                    Waiting for someone to review this chore.
+                  </p>
+                )}
+                {/* O8: the submitter can take their own submission back even
+                    from a PIN session, where the adult-gated queue is closed. */}
+                {pendingCompletion && isRequester(pendingCompletion.requestedBy, userId) && (
+                  <Button
+                    variant="ghost"
+                    disabled={withdrawing}
+                    onClick={() => handleWithdraw(pendingCompletion.id)}
+                  >
+                    Withdraw
                   </Button>
-                  <Button variant="grape" onClick={() => handleStatusChange("doing")}>
-                    Send Back
-                  </Button>
-                </>
-              ) : (
-                <p className="text-sm text-ink/60 font-medium">
-                  Waiting for a parent to review this chore.
-                </p>
-              )
+                )}
+              </>
             )}
             {job.status === "done" && (
               <>
@@ -323,13 +425,26 @@ export default function JobPage() {
               <p className="text-sm text-ink/60 font-medium">
                 {takeoverRequestPrompt(pendingTakeover.requestedByName)}
               </p>
-              {userId && job.assignedTo === userId && (
+              {userId && job.assignedTo === userId &&
+                (job.status === "todo" || job.status === "doing") && (
                 <Button
                   variant="grape"
                   disabled={releasing}
                   onClick={() => handleRelease(pendingTakeover.id)}
                 >
                   {OWNER_RELEASE_LABEL}
+                </Button>
+              )}
+              {/* O8: the asker withdraws their own request. A takeover can be
+                  asked from a shared board by a PIN session that cannot read the
+                  adult-only queue, so the job page is the only Withdraw it has. */}
+              {isRequester(pendingTakeover.requestedBy, userId) && (
+                <Button
+                  variant="ghost"
+                  disabled={withdrawing}
+                  onClick={() => handleWithdraw(pendingTakeover.id)}
+                >
+                  Withdraw
                 </Button>
               )}
             </div>
@@ -339,6 +454,9 @@ export default function JobPage() {
               so the message has to survive it. */}
           {releaseError && (
             <p className="text-sm text-coral font-medium">{releaseError}</p>
+          )}
+          {reviewError && (
+            <p className="text-sm text-coral font-medium">{reviewError}</p>
           )}
         </Card>
 

@@ -48,6 +48,17 @@ is either unproven, or a decision someone made and wrote down.
 - **No screenshots.** P8 listed them; the repo has no capture tooling and `docs/quick-start/` predates
   the scheduler. `docs/CHORE_GENERATION.md` says so rather than linking images that do not exist.
 
+## Ownership reviews — recorded after P5, not fixed
+
+- **`reviews.approved_by` is NULL on every `applyReview` approval.** The decider is `reviewer_id`; the plan's §4 note that `approved_by` "always equals `reviewer_id`" is stale. Nothing reads the column.
+- **A helper's approval is recorded as `decision_source = 'leader'`.** The column has no helper value (`leader | owner | requester | system`), so the audit label overstates the role even though the authority (`canApprove`) is correct.
+- **`reviewed_at` is stamped only for `verify_required` jobs.** The plan's §12 wording ("reviewed_at set" on approval) is verify-only in practice; a review approval of a non-verify job leaves the column alone.
+- **The takeover request has no UI caller.** `POST /api/jobs/[jobId]/takeover` is implemented and tested, but no page posts to it — §10 did not list an "ask to take this" button. The queue can render a takeover row; nothing in the app can create one in real use yet.
+- **`takeoversExpired` is not rendered.** P4 put the count on `TickResult`/`UnitResult`/`HouseholdDay` and `POST /api/schedules/tick` returns it, but the dashboard's Generate-now message ignores it; `scheduler_runs` has no column for it either.
+- **The queue is gated to `canApprove`; the reports completion rate to `canAuthor`.** The queue is for adult parents/helpers, the percentage for leaders only. Both are deliberate; a future surface must not reuse one predicate for the other.
+- **An `under_review` job with no pending completion row has no job-page decision button.** The P5 page is row-driven: Approve/Send Back need the review id and go through `applyReview` (O2), so a pre-P1 `under_review` job — or a submit whose review insert failed after the status write — shows only "Waiting…". A leader can still move it with `PUT /api/jobs/[jobId] {status:'doing'}` or complete it directly. A pre-merge data check should create the missing pending row or send the job back once.
+- **Open questions from the plan's §15 remain open.** Auto-approved completion cooling-off/digest; a household setting for who decides takeovers (owner/helper vs `canAuthor`); owner reject is deliberately absent; an owner release a leader disagrees with is not expressible; a completion decided mid-review pays the *current* `assigned_to`; credit correction needs a ledger and `done` stays terminal. Do not promise any of these in copy.
+
 ## Things that look like bugs but are decisions
 
 - **A missed day is never backfilled.** Generation targets the household's *current* day (D8); a unit

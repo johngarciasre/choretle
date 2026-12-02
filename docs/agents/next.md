@@ -42,6 +42,17 @@ independent axes (authority, credential, PII policy) and the PIN-plus-restricted
 - Gate `GET /api/jobs?listId=` on `isRestrictedSession` like the detail route.
 - Add the `restricted_board_scope` control to the household settings page.
 
+## 4. Review queue follow-ups (after P5)
+
+The queue is now real; these are the seams left open, detailed in `gaps.md`:
+
+- **No UI calls `POST /api/jobs/[jobId]/takeover`.** The endpoint exists and is tested; a person still cannot ask to take a chore from a screen. That is the first thing to add if takeovers are meant to be used.
+- **`decision_source` has no `helper` value.** A helper's approval is labelled `leader`. Either add a value (migration + check constraint) or document the label as "adult approver" wherever it is shown.
+- **`reviews.approved_by` is always NULL** on `applyReview` approvals; the decider is `reviewer_id`. Decide whether to drop the column or backfill it before anyone reads it.
+- **`reviewed_at` is verify-only.** If approval of any submitted job should stamp it, change `completeJob()`, not the review writer.
+- **`takeoversExpired` has no surface.** It rides the tick result but no page shows it; a Generate-now line or a leader digest is the natural first reader.
+- **Open policy questions** (plan §15): cooling-off/digest for auto-approvals, a household takeover-decider setting, owner reject, an owner release a leader disagrees with, and credit correction. None is promised by the current copy.
+
 ## Out of scope for this codebase, deliberately
 
 Notifications and delivery channels, teams, swap meet integration, slate deletion/archival, foreign

@@ -2,7 +2,7 @@ import { withTenant } from "@/lib/with-tenant";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
-import { verifyAuth } from "@/lib/auth";
+import { verifyAuth, canAuthor } from "@/lib/auth";
 import { suspendTenant } from "@/db/tenant";
 import { getHouseholdTimezone } from "@/lib/db/service";
 import { addDaysToLocalDate, startOfLocalDay, todayIn } from "@/lib/schedule";
@@ -24,6 +24,11 @@ async function GET(request: NextRequest) {
 
     const rawDb = getDb();
     if (!rawDb) return NextResponse.json({ error: "Database not available" }, { status: 503 });
+
+    // §13/P5: no completion percentage leaks to a non-leader. The number is a
+    // judgement about the household's follow-through; helpers and PIN sessions
+    // do not get it, and the key is absent rather than null.
+    const showRates = canAuthor(auth);
 
     const { searchParams } = new URL(request.url);
     const type = searchParams.get("type") || "daily";
@@ -128,12 +133,22 @@ async function GET(request: NextRequest) {
              WHERE j.slate_task_id IN (SELECT id FROM slate_tasks WHERE task_id = ?)
                AND j.list_id IN (SELECT id FROM lists WHERE household_id = ?)`
           ).get(task.id, householdId) as any;
+          const total = stats?.total || 0;
+          const done = stats?.done || 0;
+          const lost = stats?.lost || 0;
+          // Same rule as the range tab: the percentage is a leader's view. The
+          // reports page renders only a key the server sent, so omitting it here
+          // is what keeps the per-task tab from leaking the number to a helper.
+          const live = Math.max(total - lost, 0);
           taskStats.push({
             taskId: task.id,
             name: task.name,
-            total: stats?.total || 0,
-            done: stats?.done || 0,
-            lost: stats?.lost || 0,
+            total,
+            done,
+            lost,
+            ...(showRates
+              ? { completionRate: live > 0 ? Math.round((done / live) * 100) : 0 }
+              : {}),
           });
         }
         return NextResponse.json({ type: "task", stats: taskStats });
@@ -182,7 +197,9 @@ async function GET(request: NextRequest) {
             totalJobs: total,
             completedJobs: done,
             lostJobs: lost,
-            completionRate: live > 0 ? Math.round((done / live) * 100) : 0,
+            ...(showRates
+              ? { completionRate: live > 0 ? Math.round((done / live) * 100) : 0 }
+              : {}),
           });
         }
 

@@ -66,7 +66,7 @@ DELETE handler implemented at line 128. Verifies auth, checks team membership, d
 ### 13. localStorage for familyId (10 instances) — **FIXED**
 Family ID now fetched from `/api/auth/me` instead of client-side localStorage in all affected pages:
 - `src/app/slates/page.tsx` — replaced 4 reads with `getFamilyId()` helper
-- `src/app/reviews/page.tsx` — replaced 2 reads with `getFamilyId()` helper
+- `src/app/reviews/page.tsx` — no family-id read at all now; the queue API scopes rows to the session's household, and the page only asks `/api/auth/me` for `userId`/`canAuthor`/`canApprove` to decide which buttons to show
 - `src/app/swap-meet/page.tsx` — replaced localStorage read with `getFamilyId()` helper; fallback shows "Join a Family" CTA
 - `src/app/family/FamilyPage.tsx` — removed redundant localStorage useEffect (already gets familyId from `/api/auth/me`)
 

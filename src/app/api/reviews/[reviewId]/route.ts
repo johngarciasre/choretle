@@ -124,7 +124,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ reviewI
       } else if (canAuthor(auth)) {
         source = "leader";
       } else {
-        return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+        return NextResponse.json({ error: "Only the current owner or a leader can decide this request." }, { status: 403 });
       }
     } else {
       return NextResponse.json({ error: "Unknown review kind" }, { status: 400 });

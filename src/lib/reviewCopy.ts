@@ -30,3 +30,28 @@ export function takeoverRequestPrompt(name: string | null | undefined): string {
 export function takeoverBoardMarker(name: string | null | undefined): string {
   return `${displayName(name)} asked to take this`;
 }
+
+/**
+ * A takeover's date label in the queue. The deadline is not an expiry unless
+ * the row actually expired: an approved/rejected/cancelled takeover still has
+ * `expires_at`, and calling that "Expired at" would state a false outcome.
+ */
+export function takeoverDeadlineLabel(status: string): string {
+  return status === "expired" ? "Expired" : "Deadline";
+}
+
+/**
+ * The reject form's submit label. A completion goes back to `doing`; a takeover
+ * is declined and nothing moves, so "Send Back" would be a lie.
+ */
+export function rejectActionLabel(kind: "completion" | "takeover"): string {
+  return kind === "takeover" ? "Decline" : "Send Back";
+}
+
+/** O8: the requester, and only the requester, may withdraw a pending item. */
+export function isRequester(
+  requestedBy: string | null | undefined,
+  userId: string | null | undefined,
+): boolean {
+  return Boolean(userId) && requestedBy === userId;
+}

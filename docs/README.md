@@ -34,7 +34,7 @@ This is the recommended setup flow for a brand-new family:
 | [Slates](pages/slates.md) | Chore templates grouping tasks for rotation |
 | [Rotations](pages/rotations.md) | Drag-and-drop board assigning chores to members |
 | [Reports](pages/reports.md) | Statistics and breakdowns of completed work |
-| [Reviews](pages/reviews.md) | Queue for jobs requiring verification |
+| [Reviews](pages/reviews.md) | Review queue for completion submissions and takeover requests |
 | [Swap Meet](pages/swap-meet.md) | Share slates with other families |
 | [Family](pages/family.md) | Settings, members, teams, tags, and theme |
 | [Profile](pages/profile.md) | Individual member stats, streaks, and achievements |

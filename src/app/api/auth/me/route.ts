@@ -1,6 +1,6 @@
 import { withTenant } from "@/lib/with-tenant";
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAuth, verifyPicker, canAuthor } from "@/lib/auth";
+import { verifyAuth, verifyPicker, canApprove, canAuthor } from "@/lib/auth";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { noCache } from "@/lib/http";
@@ -71,6 +71,7 @@ async function GET(request: NextRequest) {
         // client never has to re-derive "may I configure this household?" from
         // the role string.
         canAuthor: canAuthor(auth),
+        canApprove: canApprove(auth),
         households: households.map((row) => ({ id: row.household_id, name: row.name, role: row.role })),
       }),
     );

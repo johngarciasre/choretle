@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ChevronDown, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { statusStyle } from "@/lib/statusColor";
+import { takeoverBoardMarker } from "@/lib/reviewCopy";
 import type { BacklogCounts } from "@/lib/backlog";
 
 /**
@@ -27,6 +28,8 @@ export interface BacklogJob {
   dueDate?: string | null;
   slate_name?: string | null;
   taskName?: string | null;
+  /** Requester's name when a takeover is pending; omitted by non-kanban routes. */
+  pendingTakeoverBy?: string | null;
 }
 
 export type { BacklogCounts };
@@ -81,6 +84,11 @@ function BacklogRow({ job }: { job: BacklogJob }) {
     >
       <span className={cn("h-2 w-2 rounded-full shrink-0", style.dot)} aria-hidden />
       <span className="flex-1 truncate text-sm font-bold text-ink/70">{job.name}</span>
+      {job.pendingTakeoverBy && (
+        <span className="shrink-0 text-xs text-ink/40">
+          {takeoverBoardMarker(job.pendingTakeoverBy)}
+        </span>
+      )}
       {due && <span className="shrink-0 text-xs text-ink/40">due {due}</span>}
       {typeof job.points === "number" && job.points > 0 && (
         <span className="flex shrink-0 items-center gap-1 text-xs font-bold text-ink/50">
