@@ -272,4 +272,7 @@ P5 semantics:
   `src/**`, `db/**` or `scripts/**`.
 - Discovery goes through `explore`; briefs carry explicit `file:line` refs.
 - Gate: `npm run test:run && TZ=Asia/Tokyo npm run test:run && npm run build` (3 known Turbopack
-  warnings are expected). `production` is read-only.
+  warnings are expected). `production` is read-only. On this host the default-worker suite can hit
+  PGlite `resetDb` hook timeouts; HEAD shows the same, so it is environmental — retry on a quiet
+  machine, and use `--maxWorkers=4` only to diagnose (it is not the gate). A vitest worker cap is the
+  durable fix if it recurs.
