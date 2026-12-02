@@ -49,6 +49,23 @@ export type ReviewDecision = "approved" | "rejected" | "cancelled" | "expired";
 /** Who is entitled to this decision. Recorded; the caller checks the authority. */
 export type ReviewSource = "leader" | "owner" | "requester" | "system";
 
+/**
+ * How long a takeover request stays open (O6): ownership defaults to "no", so
+ * an abandoned request must never auto-approve. P4's expiry scan reads this
+ * same TTL.
+ */
+export const TAKEOVER_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The `expires_at` for a takeover request made at `now` (an ISO string or a
+ * `Date`), as an ISO string. Shared with P4's expiry scan so "expired" and
+ * "not yet expired" can never disagree about the boundary.
+ */
+export function takeoverExpiresAt(now: Date | string = new Date()): string {
+  const base = typeof now === "string" ? new Date(now) : now;
+  return new Date(base.getTime() + TAKEOVER_TTL_MS).toISOString();
+}
+
 export interface ApplyReviewOptions {
   /** Session user; null for the tick. */
   actorId: string | null;
@@ -305,6 +322,37 @@ export async function resolvePendingReviewsForCompletedJob(jobId: string): Promi
       actorId: null,
       source: "system",
       reason: "job completed",
+    });
+  }
+}
+
+/**
+ * O7's counterpart on the direct path: a leader reassigning `assigned_to` through
+ * `PUT /api/jobs/[jobId]` must cancel any pending takeover on that job, or the
+ * request would later approve against an owner the job no longer has and pay the
+ * wrong person. Every cancellation still goes through `applyReview`, so there is
+ * exactly one writer of a decision.
+ *
+ * The request may already have been decided by a racing approval — that caller
+ * sees `applied: false` and the race itself is resolved by `applyReview`'s
+ * compare-and-set. This loop simply clears whatever is still pending.
+ */
+export async function cancelPendingTakeoversForJob(
+  jobId: string,
+  options: { actorId: string | null; source: ReviewSource; reason?: string },
+): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+
+  const pending = (await db
+    .prepare(`SELECT id FROM reviews WHERE job_id = ? AND kind = 'takeover' AND status = 'pending'`)
+    .all(jobId)) as any[];
+
+  for (const row of pending) {
+    await applyReview(row.id, "cancelled", {
+      actorId: options.actorId,
+      source: options.source,
+      reason: options.reason,
     });
   }
 }

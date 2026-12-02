@@ -73,6 +73,11 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ reviewI
       );
     }
 
+    // The **kind decides the rules**, not the completion self-approval check
+    // first: a takeover approval needs a different authority, and P3's owner
+    // release must not be 403'd by the completion rule. Cancelling stays the
+    // same for both kinds — the requester withdraws (O8), a leader clears a
+    // stuck row (resolved 1 Dec 2026).
     let source: ReviewSource;
     if (status === "cancelled") {
       const resolved = cancelSource(review, auth);
@@ -80,7 +85,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ reviewI
         return NextResponse.json({ error: "Not allowed to cancel this review" }, { status: 403 });
       }
       source = resolved;
-    } else {
+    } else if (review.kind === "completion") {
       // Approving is parent/helper work, and never from a PIN session.
       if (!canApprove(auth)) {
         return NextResponse.json({ error: "Parent or helper access required" }, { status: 403 });
@@ -88,13 +93,6 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ reviewI
       // "I did it and I approve it" is refused even for a leader (§6).
       if (auth.userId === job.assigned_to) {
         return NextResponse.json({ error: "You cannot approve your own work" }, { status: 403 });
-      }
-      // P1 owns completion decisions only; takeover decisions arrive in P2/P3.
-      if (review.kind !== "completion") {
-        return NextResponse.json(
-          { error: "Takeover decisions are not available yet" },
-          { status: 400 },
-        );
       }
       // A submission review is a proposal about the `under_review` state. The
       // job route can take a job out of review directly (`under_review -> doing`,
@@ -110,6 +108,18 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ reviewI
         );
       }
       source = "leader";
+    } else if (review.kind === "takeover") {
+      // Moving work between people is authoring (O3): `canAuthor` only in P2,
+      // for both approve and reject. Do **not** run `canApprove` or the
+      // completion self-approval check here — P3 adds the owner-release path
+      // (`kind = 'takeover' && auth.userId === job.assigned_to`), which this
+      // route must not pre-empt with a 403.
+      if (!canAuthor(auth)) {
+        return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+      }
+      source = "leader";
+    } else {
+      return NextResponse.json({ error: "Unknown review kind" }, { status: 400 });
     }
 
     // One writer (O2): the decision, its effect and its history row are all

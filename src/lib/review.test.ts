@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { getDb, resetDb } from "@/db";
-import { applyReview } from "@/lib/review";
+import { applyReview, TAKEOVER_TTL_MS, takeoverExpiresAt } from "@/lib/review";
 import * as reviewModule from "@/lib/review";
 import { completeJob } from "@/lib/jobCompletion";
 
@@ -575,5 +575,15 @@ describe("O7: completeJob resolves pending reviews on the job", () => {
     expect(await pointsOf(seed.alice, seed.householdId)).toBe(5);
 
     spy.mockRestore();
+  });
+});
+
+describe("takeover TTL (§7, shared with P4)", () => {
+  it("is 24 hours and adds it to an explicit instant", () => {
+    expect(TAKEOVER_TTL_MS).toBe(24 * 60 * 60 * 1000);
+    expect(takeoverExpiresAt("2026-12-01T00:00:00.000Z")).toBe("2026-12-02T00:00:00.000Z");
+    expect(takeoverExpiresAt(new Date("2026-12-01T12:00:00.000Z"))).toBe(
+      "2026-12-02T12:00:00.000Z",
+    );
   });
 });

@@ -603,7 +603,7 @@ describe("P1: completion reviews", () => {
     expect((await historyRows(jobId)).map((row) => row.action)).not.toContain("review_rejected");
   });
 
-  it("refuses to approve a submission that a direct Send Back left in doing", async () => {
+  it("Send Back rejects the pending submission, so a later approval is a 409", async () => {
     const leader = new TestHarness();
     const { householdId } = await signInAndGetHousehold(leader);
     const kidId = await addHouseholdMember(householdId, "child", "Review Kid");
@@ -613,14 +613,17 @@ describe("P1: completion reviews", () => {
     await submitChore(kid, jobId);
     const reviewId = await pendingReviewId(jobId);
 
-    // The job page's "Send Back" moves the job directly; the submission review
-    // is left pending because that route is not a review decision.
+    // P2 (resolved 1 Dec 2026): the job page's "Send Back" is a review decision.
+    // It rejects the proposal through `applyReview`, so the job returns to
+    // doing with a `review_rejected` history row and no pending row is left.
     expect(
       (await leader.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId })).status,
     ).toBe(200);
-    expect((await reviewRows(jobId))[0].status).toBe("pending");
+    expect((await reviewRows(jobId))[0].status).toBe("rejected");
+    expect((await jobRow(jobId)).status).toBe("doing");
+    expect((await historyRows(jobId)).map((row) => row.action)).toContain("review_rejected");
 
-    // The stale row must not pay a job that is no longer submitted.
+    // The decided row must not pay a job that is no longer submitted.
     const staleApprove = await leader.invokeHandler(
       "/api/reviews/[reviewId]",
       "PUT",
@@ -628,20 +631,18 @@ describe("P1: completion reviews", () => {
       { reviewId },
     );
     expect(staleApprove.status).toBe(409);
-    expect(staleApprove.body.error).toBe("This submission is no longer under review");
     expect((await jobRow(jobId)).status).toBe("doing");
     expect(await pointsOf(kidId, householdId)).toBe(0);
 
-    // It can still be cleared, the same way any stuck row is cleared.
+    // And it is not a pending row any more, so the withdrawal verb is a 409 too.
     const cleared = await leader.invokeHandler(
       "/api/reviews/[reviewId]",
       "DELETE",
       undefined,
       { reviewId },
     );
-    expect(cleared.status).toBe(200);
-    expect((await reviewRows(jobId))[0].status).toBe("cancelled");
-    expect((await jobRow(jobId)).status).toBe("doing");
+    expect(cleared.status).toBe(409);
+    expect((await reviewRows(jobId))[0].status).toBe("rejected");
   });
 
   it("a resubmission after a Send Back cannot 500 on idx_reviews_pending_kind", async () => {
@@ -654,9 +655,16 @@ describe("P1: completion reviews", () => {
     await submitChore(kid, jobId);
     await leader.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
 
-    // The first pending row is still there, so the insert collides with the
-    // partial unique index. `ON CONFLICT DO NOTHING` keeps the status change
-    // that just succeeded from turning into a 500.
+    // Send Back decides the row now (P2), so recreate the shape the guard is
+    // for: a pending completion on a `doing` job (a legacy row, or two
+    // submissions racing). The direct write is the only way to produce it.
+    await getDb()!
+      .prepare(`update reviews set status = 'pending' where job_id = ?`)
+      .run(jobId);
+
+    // The pending row is still there, so the insert collides with the partial
+    // unique index. `ON CONFLICT DO NOTHING` keeps the status change that just
+    // succeeded from turning into a 500.
     const resubmit = await kid.invokeHandler(
       "/api/jobs/[jobId]",
       "PUT",
@@ -666,35 +674,6 @@ describe("P1: completion reviews", () => {
     expect(resubmit.status).toBe(200);
     expect((await jobRow(jobId)).status).toBe("under_review");
     expect((await reviewRows(jobId)).filter((row) => row.status === "pending")).toHaveLength(1);
-  });
-
-  it("refuses approve/reject of a takeover row until P2 (O3)", async () => {
-    const leader = new TestHarness();
-    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
-    const kidId = await addHouseholdMember(householdId, "child", "Review Kid");
-    const jobId = await createChore(leader, householdId, kidId);
-
-    const now = new Date().toISOString();
-    const takeoverId = `rev-${crypto.randomUUID()}`;
-    await getDb()!
-      .prepare(
-        `insert into reviews (id, job_id, household_id, kind, requested_by, from_assignee, to_assignee, status, created_at, updated_at)
-         values (?, ?, ?, 'takeover', ?, ?, ?, 'pending', ?, ?)`,
-      )
-      .run(takeoverId, jobId, householdId, leaderId, kidId, leaderId, now, now);
-
-    for (const status of ["approved", "rejected"]) {
-      const res = await leader.invokeHandler(
-        "/api/reviews/[reviewId]",
-        "PUT",
-        { status },
-        { reviewId: takeoverId },
-      );
-      expect(res.status, `takeover ${status}`).toBe(400);
-    }
-
-    expect((await reviewRows(jobId))[0].status).toBe("pending");
-    expect((await jobRow(jobId)).assigned_to).toBe(kidId);
   });
 
   it("resolves the review when its job was deleted, instead of failing the decision", async () => {

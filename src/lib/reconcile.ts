@@ -94,9 +94,21 @@ const RETIRABLE_STATUSES: readonly string[] = ["todo", "doing"];
  * Only a **pending** review counts. Reviews are real now (ownership-reviews
  * plan), and a row that has been decided is history: a rejected or expired
  * takeover must not freeze its job from reconcile forever.
+ *
+ * `job_history` is still a touch, with one deliberate exception: a takeover
+ * decision that **moved no work** (`takeover_rejected`, `takeover_withdrawn`,
+ * `takeover_expired`) must not lock its job either. §16.10 keeps writing those
+ * rows, so the only way a rejected/expired takeover can leave the job
+ * untouched is for those three actions not to count. `takeover_approved` does
+ * count — the work moved. Completion `review_rejected`/`review_withdrawn` count
+ * too, because the status moved with them.
  */
 const UNTOUCHED = `jobs.status = 'todo'
-      AND NOT EXISTS (SELECT 1 FROM job_history h WHERE h.job_id = jobs.id)
+      AND NOT EXISTS (
+        SELECT 1 FROM job_history h
+         WHERE h.job_id = jobs.id
+           AND h.action NOT IN ('takeover_rejected', 'takeover_withdrawn', 'takeover_expired')
+      )
       AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.job_id = jobs.id)
       AND NOT EXISTS (SELECT 1 FROM photos p WHERE p.object_type = 'job' AND p.object_id = jobs.id)
       AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = jobs.id AND r.status = 'pending')`;
