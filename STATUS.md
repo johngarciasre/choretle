@@ -2,17 +2,17 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
-**As of 1 Dec 2026:** ownership, takeovers and the review queue **P0 and P1 are complete and
-reviewed on `feat/reviews-queue`**, not merged and not pushed. `main` is still `2d965df`, and its
-suite is red on today's date (3 fixture failures); the branch's two baseline commits fix that and
-anchor the week fixtures. **P2 is next; P2–P5 are not started.** P1 ships completion reviews:
-submitting creates one pending row, decisions go through `applyReview`, withdrawal cancels, and
-`POST /api/reviews` is gone. The human has ruled that §6's direct-completion leader path stands; the
-self-approval bypass through `PUT /api/jobs {done}` is a recorded P2/P5 open item, not silently
-fixed — see `docs/agents/ownership-reviews-handoff.md` decisions 4–5.
+**As of 2 Dec 2026 (UTC):** ownership, takeovers and the review queue **P0–P3 are complete and
+reviewed on `feat/reviews-queue`**, not merged and not pushed. `main` is still `2d965df`; the
+branch's baseline commits fix its red suite and anchor the week fixtures. **P4 is next; P4–P5 are
+not started.** P3 ships owner release: the current assignee approves a takeover of their own work
+with `decision_source='owner'`, the job page shows "<name> would like to take this" with a
+**Release** button for the assignee only, and the board carries `pendingTakeoverBy`. The P3
+reviewer found and fixed one real defect: a status click replaced the job payload and hid the
+release, so every successful `PUT /api/jobs/[jobId]` now returns `pendingReviews` too.
 
 - Design and settled decisions for the new work (O1–O11): `/home/fezzik/.opencode/plan/ownership-reviews.md`.
-  Session handoff, P1 brief and the open decisions: `docs/agents/ownership-reviews-handoff.md`.
+  Session handoff, the P4 brief and the open decisions: `docs/agents/ownership-reviews-handoff.md`.
 - Generation design (D1–D27): `/home/fezzik/.opencode/plan/generation-trigger.md`.
   Its checklist is fully ticked and its §0 records what each phase actually landed.
 - What is unverified or deferred: `docs/agents/gaps.md`.
@@ -20,10 +20,10 @@ fixed — see `docs/agents/ownership-reviews-handoff.md` decisions 4–5.
 
 ## Test suite
 
-**487 tests on `fix/main-red-baseline`; 534 across 45 files on `feat/reviews-queue`.** Both green in
-the pinned `America/Los_Angeles` and in `Asia/Tokyo`. `main` itself is still at `2d965df` and its
-suite is red on 1 Dec 2026 until the baseline branch lands. `npm run build` clean apart from three
-known Turbopack warnings (see gaps).
+**570 tests across 47 files on `feat/reviews-queue`.** Green in the pinned
+`America/Los_Angeles` and in `Asia/Tokyo`. `main` itself is still at `2d965df`, and its suite is red
+until the baseline commits land. `npm run build` clean apart from three known Turbopack warnings
+(see gaps).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
 rotation, scoring, transitions, streaks, the day boundary, backlog split).

@@ -8,10 +8,10 @@ and §16 first. Decisions O1–O11 are settled; do not re-open one in a diff —
 | | |
 |---|---|
 | Branch | `feat/reviews-queue`, based on `main` `2d965df` |
-| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** → `760b856` UTC day-key → `6864563` **P2** |
-| State | **P0–P2 complete and reviewed.** P3 is next. P3–P5 not started. |
+| Commits | `1aeda83` baseline fix → `97aecbf` test-week anchor → `601dc9b` **P0** → `3955c3f` **P1** → `760b856` UTC day-key → `6864563` **P2** → `208cb09` **P3** |
+| State | **P0–P3 complete and reviewed.** P4 is next. P4–P5 not started. |
 | Pushed / merged | No. Nothing pushed; `main` and `production` untouched. |
-| Gate on this branch | 46 files / **558 tests**, `America/Los_Angeles` **and** `Asia/Tokyo`; build clean with the 3 known warnings |
+| Gate on this branch | 47 files / **570 tests**, `America/Los_Angeles` **and** `Asia/Tokyo`; build clean with the 3 known warnings |
 
 `fix/main-red-baseline` points at `97aecbf`; `feat/reviews-queue` already contains it, so merging
 `feat/reviews-queue` alone is enough.
@@ -109,6 +109,15 @@ P1 semantics (P2 changed the permission order, Send Back and takeover handling; 
   Fresh PGlite/CI is fine.
 - P5 UI: hide/relabel the job-page Approve for the assignee and route it through
   `PUT /api/reviews/[reviewId]`; the API half of the self-approval fix is P2's.
+- P5 UI, from the P3 review: the Release button is offered on an `under_review`/`done` job where
+  clicking it can only `expire` the row (§11 behaviour, wrong promise) — guard it on
+  `todo`/`doing`, or let P4's expiry clear the request first. The ex-owner 403 says "Parent access
+  required" and the page shows it verbatim.
+- P5 board sweep: backlog rows carry `pendingTakeoverBy` but `BacklogSection.tsx` does not render
+  it; the job page and `my-jobs` each hand-type the job/review shapes (four copies total), and the
+  job GET sends `fromAssignee`/`toAssignee` the page never reads.
+- Test gap: no true owner-vs-leader concurrency case. PGlite serialises, so the sequential
+  release-after-reject 409 is the real guard; do not pretend a concurrent test proves more.
 
 ---
 
@@ -139,37 +148,58 @@ P1 semantics (P2 changed the permission order, Send Back and takeover handling; 
 | `src/lib/reconcile.ts` | `UNTOUCHED` ignores the three non-moving takeover actions; `takeover_approved` and completion decisions still count as a touch. |
 | Tests | `src/__tests__/integration/takeover-reviews.test.ts` (18 cases incl. the reviewer's race and unique-index regressions), updated Send Back case in `completion-reviews.test.ts`, 2 real-history `UNTOUCHED` cases in `reconcile.test.ts`, TTL unit test in `review.test.ts`. |
 
-Semantics P3–P5 depend on:
+P2 semantics P3–P5 depend on:
 
-- The review route's **kind-first** order is what lets P3 add `kind='takeover' && auth.userId === job.assigned_to` → `decision_source='owner'` without a 403.
+- The review route's **kind-first** order splits permission by kind. P3's owner arm now sits there: on `approved`, a non-null current `job.assigned_to === auth.userId` → `owner` (checked before `canAuthor`); otherwise `canAuthor` → `leader`; otherwise `403`. `rejected` stays `canAuthor` only (owner reject is absent, §15).
 - `applyReview`'s compare-and-set is unchanged: approval moves `assigned_to` only while the job is open, still owned by `from_assignee`, and `to_assignee` still a member. Stale → row `expired`, no move.
 - Direct reassignment now cancels pending takeovers. A request approved after an out-of-band reassignment still resolves `expired` inside the CAS.
 - Send Back no longer leaves a pending completion row. A later approval of the same row is `409` because the row is decided.
 - A pending completion review blocks only a **non-author assignee's** direct `done`. The leader path still pays once through `completeJob`, and O7 resolves the row `approved`/`system`.
 - Leader can cancel a takeover (`cancelSource` unchanged), recorded as `takeover_withdrawn` with source `leader`.
 
-## P3 brief (next phase)
+## P3 — what exists
 
-Read §3 (O4), §7's decision paragraph, §10's job page and kanban rows, §11's "owner releases after a
-leader rejected" case, §12's owner-release tests and §14's P3 row.
+| File | What it does |
+|---|---|
+| `src/app/api/reviews/[reviewId]/route.ts` | Takeover arm (`:111-132`): on `approved`, non-null current `job.assigned_to === auth.userId` → `decision_source='owner'`, checked **before** `canAuthor`; otherwise `canAuthor` → `leader`; otherwise `403`. `rejected` stays `canAuthor` only; owner reject is deliberately absent (§15). `cancelled`, `completion` and unknown-kind arms unchanged. |
+| `src/app/api/jobs/[jobId]/route.ts` | GET returns `pendingReviews` (camelCase: `id`, `kind`, `requestedBy`, `requestedByName`, `fromAssignee`, `toAssignee`, `expiresAt`, `status`), read after the restricted read gate. `loadPendingReviews` is shared, and `jobPayload` adds it to every successful PUT return, read **after** the write — including the completion row a Submit just created (reviewer fix). |
+| `src/app/jobs/[jobId]/page.tsx` | `getSession` keeps `userId`; the status card shows "<name> would like to take this" to any reader, and **Release** only when `job.assignedTo === userId`. `handleRelease` PUTs `{status:'approved'}` and refetches on success or 409. The completion Approve/Send Back block and `isReviewer` are untouched (P5). |
+| `src/app/api/jobs/kanban/route.ts` | One correlated scalar subquery → `pendingTakeoverBy` (requester name, `null` when none) on today's and backlog rows; `LIMIT 1` is exact against the partial unique index. |
+| `src/components/KanbanBoard.tsx`, `src/app/my-jobs/page.tsx` | `KanbanJob.pendingTakeoverBy`; quiet `text-xs text-ink/40` line "<name> asked to take this"; no button, no colour. |
+| `src/lib/reviewCopy.ts` (+ `.test.ts`) | Pure copy module (`Release`, prompt, marker) because there is no component-test harness; the unit test pins "Release" and the absence of "approve". |
+| Tests | `src/__tests__/integration/takeover-reviews.test.ts` is now 29 cases: owner release, PIN-session owner, leader-owner → `owner`, leader-owner reject → `leader`, ex-owner 403, release-after-reject 409, owner-cannot-reject 403, job GET `pendingReviews`, kanban `pendingTakeoverBy`, and the PUT-payload regression. |
 
-- `PUT /api/reviews/[reviewId]` `approved` on a `takeover`: `canAuthor(auth)` **or**
-  `auth.userId === jobs.assigned_to` → `decision_source='owner'`. The kind-first branch already
-  exists at `src/app/api/reviews/[reviewId]/route.ts`; add the owner arm there, not in a new route.
-  A leader who is also the owner still records `owner` for this path.
-- `src/app/jobs/[jobId]/page.tsx`: pending takeover block with requester name and **Release** for the
-  assignee. Copy is "Alice would like to take this" / **Release**, never "Approve" (§10).
-- `src/components/KanbanBoard.tsx` / `my-jobs`: quiet marker "Alice asked to take this"; add
-  `pendingTakeoverBy` (name only) to `GET /api/jobs/kanban` so no N+1. `GET /api/jobs/[jobId]` should
-  return the job's pending reviews if the page needs them.
-- Tests from §12: owner release moves with `decision_source='owner'`; owner is also a leader → still
-  `owner`; a non-owner cannot release; an owner who no longer owns cannot; owner release after a
-  leader rejected is `409`; the owner's button copy never says "approve".
-- **Do not start P4 in the same run** unless the human says so.
+P3 semantics P4–P5 depend on:
+
+- Owner release checks the **current** `assigned_to`, not `from_assignee`. An out-of-band move leaves the actor at a 403; if the job moved but the actor still owns it, `applyReview`'s CAS expires the row and moves nothing (§11).
+- A leader-owner approving records `owner`; the same person rejecting records `leader`. A consumer must not infer "this was a leader decision" from the person's role.
+- `GET /api/jobs/[jobId]` and every successful `PUT` now carry `pendingReviews`. The job page replaces its whole `job` with the PUT payload, so the two must stay in step (this is what the P3 review fixed).
+- A pending takeover can outlive a `doing → under_review` submit. Release on an `under_review` job is a 200 with the row `expired` and no move; P4's expiry is the cleaner answer.
+
+## P4 brief (next phase)
+
+Read §8, §11, §12's expiry cases, §13's P4 mandate and §14's P4 row.
+
+- `expireTakeovers(householdId, now)` in `src/lib/review.ts`, called from `runHouseholdDay()` in
+  `src/lib/tick.ts` **before** retirement. Each row with `status='pending'`, `kind='takeover'`,
+  `expires_at <= now`: `status='expired'`, `decision_source='system'`, `reviewer_id=NULL`, a
+  `takeover_expired` history row. Reuse `takeoverExpiresAt`'s clock discipline; no `::date`.
+- Run-record visibility: §12 asks that the *same* tick's run record count what expiry unfroze, not
+  just the next day's.
+- **Open before writing:** §8's premise is false as the code stands — `markLostJobs` never consults
+  reviews or `UNTOUCHED`, so expiring a request does not change what the same tick retires. P4 needs
+  the human to choose: teach retirement about pending reviews, or drop §8's same-tick claim and its
+  test. Do not silently implement either.
+- **Do not start P5 in the same run** unless the human says so.
 
 ---
 
-## Known, not P2's business
+## Known, not P3's business
+
+- `jobPayload` in `src/app/api/jobs/[jobId]/route.ts` now runs one reviews read after every
+  successful PUT. If that read throws, a status change that already committed answers 500; the
+  write is not rolled back. Low risk on the same connection, accepted because the alternative was
+  an untestable client merge. A later cleanup can read before the write or tolerate the failure.
 
 - **Direct reassignment is not atomic with the status CAS** (`src/app/api/jobs/[jobId]/route.ts`):
   the `assigned_to` UPDATE and the later `WHERE id = ? AND status = ?` write are separate
@@ -201,7 +231,8 @@ leader rejected" case, §12's owner-release tests and §14's P3 row.
 - Stale takeover approval is briefly `approved` before flipping to `expired`; a crash between the
   two leaves an approved row that never moved work, and P4's scan only looks at `pending`.
   Not abusable (no move, no payout); recorded as a preference.
-- `.reviews/` is an untracked review artifact at the repo root; not committed.
+- `.reviews/` is an untracked review artifact at the repo root (now holding the P3 review); not
+  committed.
 
 ---
 
