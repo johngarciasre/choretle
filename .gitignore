@@ -61,3 +61,6 @@ supabase/
 data/*.db
 data/*.db-wal
 data/*.db-shm
+
+# Agent workspace (dispatcher plans + review notes)
+.reviews/
