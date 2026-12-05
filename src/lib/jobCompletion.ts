@@ -41,6 +41,18 @@ export interface CompleteJobOptions {
   reason?: string;
   /** Who to credit in `job_history`; null for a system transition. */
   actorId?: string | null;
+  /**
+   * Explicit claimant for an unassigned job, for a caller that already knows
+   * who did the work — `applyReview` approving a completion.
+   *
+   * `undefined` keeps the default resolution (a submitted job credits its
+   * review requester or history submitter, otherwise the actor). A `string`
+   * claims to exactly that person regardless of the job's current status, which
+   * is what survives a send-back racing the approval. `null` says the caller
+   * knows there is no requester: try the history submitter, then refuse — never
+   * fall back to `actorId`, or an approver would be paid for someone else's work.
+   */
+  claimToId?: string | null;
 }
 
 export async function completeJob(
@@ -78,7 +90,26 @@ export async function completeJob(
   // approver.
   let claimTarget: string | null = null;
   if (!before.assigned_to) {
-    if (before.status === "under_review") {
+    const historySubmitter = async (): Promise<string | null> => {
+      // The legacy collection route can move a job to `under_review` without
+      // writing a review row; its submitter is still in history.
+      const history = (await db
+        .prepare(
+          `SELECT user_id FROM job_history
+            WHERE job_id = ? AND action = 'status_doing_to_under_review'
+              AND user_id IS NOT NULL
+            ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(jobId)) as any;
+      return history?.user_id ?? null;
+    };
+
+    if (options.claimToId !== undefined) {
+      // A review decision names the worker explicitly. It must not depend on
+      // the status read here: a send-back can move `under_review -> doing`
+      // between deciding the row and completing it.
+      claimTarget = options.claimToId ?? (await historySubmitter());
+    } else if (before.status === "under_review") {
       // Pending covers the tick's auto-approval; approved covers a human
       // decision, because `applyReview` decides the row before calling here.
       const review = (await db
@@ -92,19 +123,7 @@ export async function completeJob(
         .get(jobId)) as any;
       claimTarget = review?.requested_by ?? null;
 
-      if (!claimTarget) {
-        // The legacy collection route can move a job to `under_review` without
-        // writing a review row; its submitter is still in history.
-        const history = (await db
-          .prepare(
-            `SELECT user_id FROM job_history
-              WHERE job_id = ? AND action = 'status_doing_to_under_review'
-                AND user_id IS NOT NULL
-              ORDER BY created_at DESC LIMIT 1`,
-          )
-          .get(jobId)) as any;
-        claimTarget = history?.user_id ?? null;
-      }
+      if (!claimTarget) claimTarget = await historySubmitter();
     } else {
       // todo/doing: the actor completed it directly. Never a stale review.
       claimTarget = options.actorId ?? null;

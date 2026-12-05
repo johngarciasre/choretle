@@ -201,6 +201,7 @@ export async function applyReview(
       // now-`done` job.
       const completed = await completeJob(jobId, {
         actorId: options.actorId,
+        claimToId: review.requested_by ?? null,
         reason: details,
       });
       return {

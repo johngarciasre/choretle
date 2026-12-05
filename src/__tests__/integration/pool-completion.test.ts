@@ -7,11 +7,12 @@
  * is also the person to claim an unassigned job for — including when a leader
  * approves later or the tick auto-approves it.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, signInAsChild } from "./fixtures";
 import { completeJob } from "@/lib/jobCompletion";
+import * as completionModule from "@/lib/jobCompletion";
 import { markLostJobs } from "@/lib/retirement";
 import { addDaysToLocalDate, calendarDateOf, startOfLocalDay, todayIn } from "@/lib/schedule";
 
@@ -189,6 +190,41 @@ describe("completing a pool chore", () => {
     expect(row.assigned_to).toBe(childId);
     expect(await pointsOf(childId)).toBe(9);
     expect(await pointsOf(leaderId)).toBe(0);
+  });
+
+  it("pays the requester even if a send-back moves the job to doing mid-approval", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Scrub the sink", points: 8 });
+    const jobId = created.body.id;
+    const { harness: child, childId } = await signInAsChild(householdId);
+
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+    const detail = await parent.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
+    const reviewId = detail.body.pendingReviews[0].id;
+
+    // The race, made deterministic: `applyReview` decides the review, then a
+    // send-back moves the job to `doing` before `completeJob` runs. The payer
+    // must come from the review, not from the job's status at that instant.
+    const realComplete = completionModule.completeJob;
+    const spy = vi.spyOn(completionModule, "completeJob").mockImplementationOnce(async (id, a, b) => {
+      await getDb()!.prepare(`UPDATE jobs SET status = 'doing' WHERE id = ?`).run(id);
+      return realComplete(id, a as any, b as any);
+    });
+
+    try {
+      const approved = await parent.invokeHandler("/api/reviews/[reviewId]", "PUT", { status: "approved" }, { reviewId });
+      expect(approved.status).toBe(200);
+
+      const row = await jobRow(jobId);
+      expect(row.status).toBe("done");
+      expect(row.assigned_to).toBe(childId);
+      expect(await pointsOf(childId)).toBe(8);
+      expect(await pointsOf(leaderId)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("pays the requester when the tick auto-approves an unassigned submission", async () => {
