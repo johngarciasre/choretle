@@ -160,7 +160,8 @@ describe("P1: completion reviews", () => {
     );
     expect(approved.status).toBe(200);
     expect(approved.body.status).toBe("approved");
-    expect(approved.body.decision_source).toBe("leader");
+    expect(approved.body.decision_source).toBe(leaderId);
+    expect(approved.body.decision_role).toBe("leader");
     expect(approved.body.decided_at).toBeTruthy();
     expect(approved.body.reviewer_id).toBe(leaderId);
 
@@ -221,7 +222,8 @@ describe("P1: completion reviews", () => {
     );
     expect(rejected.status).toBe(200);
     expect(rejected.body.status).toBe("rejected");
-    expect(rejected.body.decision_source).toBe("leader");
+    expect(rejected.body.decision_source).toBe(leaderId);
+    expect(rejected.body.decision_role).toBe("leader");
     expect(rejected.body.reviewer_id).toBe(leaderId);
     expect(rejected.body.decided_at).toBeTruthy();
 
@@ -281,7 +283,8 @@ describe("P1: completion reviews", () => {
     const rows = await reviewRows(jobId);
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe("cancelled");
-    expect(rows[0].decision_source).toBe("requester");
+    expect(rows[0].decision_source).toBe(kidId);
+    expect(rows[0].decision_role).toBe("requester");
     expect(rows[0].reviewer_id).toBe(kidId);
     expect(rows[0].decided_at).toBeTruthy();
     expect((await jobRow(jobId)).status).toBe("doing");
@@ -314,7 +317,8 @@ describe("P1: completion reviews", () => {
     );
     expect(cancelled.status).toBe(200);
     expect(cancelled.body.status).toBe("cancelled");
-    expect(cancelled.body.decision_source).toBe("requester");
+    expect(cancelled.body.decision_source).toBe(kidId);
+    expect(cancelled.body.decision_role).toBe("requester");
     expect((await jobRow(jobId)).status).toBe("doing");
     expect(await pointsOf(kidId, householdId)).toBe(0);
   });
@@ -364,7 +368,8 @@ describe("P1: completion reviews", () => {
       { reviewId: second.id },
     );
     expect(approved.status).toBe(200);
-    expect(approved.body.decision_source).toBe("leader");
+    expect(approved.body.decision_source).toBe(leaderId);
+    expect(approved.body.decision_role).toBe("leader");
     expect(approved.body.reviewer_id).toBe(leaderId);
     expect((await jobRow(jobId)).status).toBe("done");
     expect((await jobRow(jobId)).reviewed_at).toBeTruthy();
@@ -392,7 +397,8 @@ describe("P1: completion reviews", () => {
     expect(row.status).toBe("cancelled");
     // O8's entitlement is the requester's; being a leader as well does not turn
     // a withdrawal into a leader clearing somebody else's stuck row.
-    expect(row.decision_source).toBe("requester");
+    expect(row.decision_source).toBe(leaderId);
+    expect(row.decision_role).toBe("requester");
     expect((await jobRow(jobId)).status).toBe("doing");
     expect((await historyRows(jobId)).find((h) => h.action === "review_withdrawn")!.details).toBe(
       "review completion cancelled (source: requester)",
@@ -437,7 +443,8 @@ describe("P1: completion reviews", () => {
     );
     expect(cleared.status).toBe(200);
     expect(cleared.body.status).toBe("cancelled");
-    expect(cleared.body.decision_source).toBe("leader");
+    expect(cleared.body.decision_source).toBe(leaderId);
+    expect(cleared.body.decision_role).toBe("leader");
     expect((await jobRow(jobId)).status).toBe("doing");
 
     const history = await historyRows(jobId);
@@ -690,7 +697,7 @@ describe("P1: completion reviews", () => {
 
   it("resolves the review when its job was deleted, instead of failing the decision", async () => {
     const leader = new TestHarness();
-    const { householdId } = await signInAndGetHousehold(leader);
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
     const kidId = await addHouseholdMember(householdId, "child", "Review Kid");
     const kid = await signInAs(kidId);
 
@@ -721,10 +728,11 @@ describe("P1: completion reviews", () => {
     );
     expect(cleared.status).toBe(200);
     const row = (await getDb()!
-      .prepare(`select status, decision_source from reviews where id = ?`)
+      .prepare(`select status, decision_source, decision_role from reviews where id = ?`)
       .get(reviewId)) as any;
     expect(row.status).toBe("cancelled");
-    expect(row.decision_source).toBe("leader");
+    expect(row.decision_source).toBe(leaderId);
+    expect(row.decision_role).toBe("leader");
   });
 
   it("cannot complete or move a job whose review came from another household", async () => {

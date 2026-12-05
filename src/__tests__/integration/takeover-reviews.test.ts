@@ -205,7 +205,8 @@ describe("P2: takeover requests", () => {
     const approved = await decide(leader, review.id, "approved");
     expect(approved.status).toBe(200);
     expect(approved.body.status).toBe("approved");
-    expect(approved.body.decision_source).toBe("leader");
+    expect(approved.body.decision_source).toBe(leaderId);
+    expect(approved.body.decision_role).toBe("leader");
     expect(approved.body.reviewer_id).toBe(leaderId);
 
     expect((await jobRow(jobId)).assigned_to).toBe(bobId);
@@ -231,7 +232,8 @@ describe("P2: takeover requests", () => {
 
     const approved = await decide(leader, review.id, "approved");
     expect(approved.status).toBe(200);
-    expect(approved.body.decision_source).toBe("owner");
+    expect(approved.body.decision_source).toBe(leaderId);
+    expect(approved.body.decision_role).toBe("owner");
     expect((await jobRow(jobId)).assigned_to).toBe(bobId);
     const approvedRow = (await historyRows(jobId)).find((row) => row.action === "takeover_approved")!;
     expect(approvedRow.details).toBe("review takeover approved (source: owner)");
@@ -254,7 +256,8 @@ describe("P2: takeover requests", () => {
 
     const rejected = await decide(leader, review.id, "rejected");
     expect(rejected.status).toBe(200);
-    expect(rejected.body.decision_source).toBe("leader");
+    expect(rejected.body.decision_source).toBe(leaderId);
+    expect(rejected.body.decision_role).toBe("leader");
     expect(rejected.body.reviewer_id).toBe(leaderId);
     expect((await jobRow(jobId)).assigned_to).toBe(leaderId);
     const rejectedRow = (await historyRows(jobId)).find((row) => row.action === "takeover_rejected")!;
@@ -278,7 +281,8 @@ describe("P2: takeover requests", () => {
     const released = await decide(alice, review.id, "approved");
     expect(released.status).toBe(200);
     expect(released.body.status).toBe("approved");
-    expect(released.body.decision_source).toBe("owner");
+    expect(released.body.decision_source).toBe(aliceId);
+    expect(released.body.decision_role).toBe("owner");
     expect(released.body.reviewer_id).toBe(aliceId);
 
     expect((await jobRow(jobId)).assigned_to).toBe(bobId);
@@ -305,7 +309,8 @@ describe("P2: takeover requests", () => {
 
     const released = await decide(alice, review.id, "approved");
     expect(released.status).toBe(200);
-    expect(released.body.decision_source).toBe("owner");
+    expect(released.body.decision_source).toBe(aliceId);
+    expect(released.body.decision_role).toBe("owner");
     expect((await jobRow(jobId)).assigned_to).toBe(bobId);
   });
 
@@ -452,13 +457,14 @@ describe("P2: takeover requests", () => {
     // And the release still works from the state that response carries.
     const released = await decide(alice, started.body.job.pendingReviews[0].id, "approved");
     expect(released.status).toBe(200);
-    expect(released.body.decision_source).toBe("owner");
+    expect(released.body.decision_source).toBe(aliceId);
+    expect(released.body.decision_role).toBe("owner");
     expect((await jobRow(jobId)).assigned_to).toBe(bobId);
   });
 
   it("a leader's rejection moves nothing, decides the row, and allows a new request", async () => {
     const leader = new TestHarness();
-    const { householdId } = await signInAndGetHousehold(leader);
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
     const aliceId = await addHouseholdMember(householdId, "child", "Alice");
     const bobId = await addHouseholdMember(householdId, "child", "Bob");
     const bob = await signInAs(bobId);
@@ -470,7 +476,8 @@ describe("P2: takeover requests", () => {
     const rejected = await decide(leader, review.id, "rejected");
     expect(rejected.status).toBe(200);
     expect(rejected.body.status).toBe("rejected");
-    expect(rejected.body.decision_source).toBe("leader");
+    expect(rejected.body.decision_source).toBe(leaderId);
+    expect(rejected.body.decision_role).toBe("leader");
 
     expect((await jobRow(jobId)).assigned_to).toBe(aliceId);
     expect((await historyRows(jobId)).find((row) => row.action === "takeover_rejected")).toBeTruthy();
@@ -501,7 +508,8 @@ describe("P2: takeover requests", () => {
 
     const row = (await reviewRows(jobId))[0];
     expect(row.status).toBe("cancelled");
-    expect(row.decision_source).toBe("requester");
+    expect(row.decision_source).toBe(bobId);
+    expect(row.decision_role).toBe("requester");
     expect((await jobRow(jobId)).assigned_to).toBe(aliceId);
     expect((await historyRows(jobId)).find((h) => h.action === "takeover_withdrawn")).toBeTruthy();
 
@@ -670,7 +678,8 @@ describe("P2: takeover requests", () => {
 
     const takeover = (await reviewRows(jobId)).find((row) => row.id === review.id)!;
     expect(takeover.status).toBe("cancelled");
-    expect(takeover.decision_source).toBe("system");
+    expect(takeover.decision_source).toBeNull();
+    expect(takeover.decision_role).toBe("system");
     expect((await historyRows(jobId)).find((h) => h.action === "takeover_withdrawn")).toBeTruthy();
 
     // A later approval finds nothing pending: 409, and still one payout.
@@ -726,7 +735,8 @@ describe("P2: takeover requests", () => {
 
     const takeover = (await reviewRows(jobId)).find((row) => row.id === review.id)!;
     expect(takeover.status).toBe("cancelled");
-    expect(takeover.decision_source).toBe("leader");
+    expect(takeover.decision_source).toBe(leaderId);
+    expect(takeover.decision_role).toBe("leader");
 
     const reassigned = (await historyRows(jobId)).find((row) => row.action === "reassigned")!;
     expect(reassigned.user_id).toBe(leaderId);
@@ -752,7 +762,8 @@ describe("P2: takeover requests", () => {
     const approved = await decide(leader, review.id, "approved");
     expect(approved.status).toBe(200);
     expect(approved.body.status).toBe("expired");
-    expect(approved.body.decision_source).toBe("system");
+    expect(approved.body.decision_source).toBeNull();
+    expect(approved.body.decision_role).toBe("system");
 
     expect((await jobRow(jobId)).assigned_to).toBe(carolId);
     const expired = (await historyRows(jobId)).find((row) => row.action === "takeover_expired")!;
@@ -761,7 +772,7 @@ describe("P2: takeover requests", () => {
 
   it("lets a leader cancel a pending takeover without moving work", async () => {
     const leader = new TestHarness();
-    const { householdId } = await signInAndGetHousehold(leader);
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
     const aliceId = await addHouseholdMember(householdId, "child", "Alice");
     const bobId = await addHouseholdMember(householdId, "child", "Bob");
     const bob = await signInAs(bobId);
@@ -780,13 +791,14 @@ describe("P2: takeover requests", () => {
 
     const row = (await reviewRows(jobId))[0];
     expect(row.status).toBe("cancelled");
-    expect(row.decision_source).toBe("leader");
+    expect(row.decision_source).toBe(leaderId);
+    expect(row.decision_role).toBe("leader");
     expect((await jobRow(jobId)).assigned_to).toBe(aliceId);
   });
 
   it("Send Back decides the pending completion review as a rejection, once", async () => {
     const leader = new TestHarness();
-    const { householdId } = await signInAndGetHousehold(leader);
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
     const aliceId = await addHouseholdMember(householdId, "child", "Alice");
     const alice = await signInAs(aliceId);
 
@@ -806,7 +818,8 @@ describe("P2: takeover requests", () => {
 
     const row = (await reviewRows(jobId)).find((r) => r.id === completion.id)!;
     expect(row.status).toBe("rejected");
-    expect(row.decision_source).toBe("leader");
+    expect(row.decision_source).toBe(leaderId);
+    expect(row.decision_role).toBe("leader");
 
     const history = await historyRows(jobId);
     expect(history.filter((h) => h.action === "review_rejected")).toHaveLength(1);
@@ -902,7 +915,8 @@ describe("P2: takeover requests", () => {
 
     const resolved = (await reviewRows(jobId)).find((r) => r.id === completion.id)!;
     expect(resolved.status).toBe("approved");
-    expect(resolved.decision_source).toBe("system");
+    expect(resolved.decision_source).toBeNull();
+    expect(resolved.decision_role).toBe("system");
   });
 });
 
@@ -936,7 +950,8 @@ describe("P4: the takeover expiry sweep", () => {
 
     const expired = (await reviewRows(jobId)).find((row) => row.id === oldReview.id)!;
     expect(expired.status).toBe("expired");
-    expect(expired.decision_source).toBe("system");
+    expect(expired.decision_source).toBeNull();
+    expect(expired.decision_role).toBe("system");
 
     // The partial unique index only blocks a *pending* row, so the job is open
     // to a fresh ask rather than frozen behind an expired one.

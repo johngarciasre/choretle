@@ -468,7 +468,8 @@ describe("retirement honours a pending takeover (P4)", () => {
 
     const takeover = await reviewById(takeoverId);
     expect(takeover.status).toBe("cancelled");
-    expect(takeover.decision_source).toBe("system");
+    expect(takeover.decision_source).toBeNull();
+    expect(takeover.decision_role).toBe("system");
   });
 
   it("does not lose a stale one-off job whose owner has asked to hand it over", async () => {

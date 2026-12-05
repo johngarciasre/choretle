@@ -163,13 +163,28 @@ export async function applyReview(
   // immutable for the life of a row, so this read cannot go stale in a way that
   // matters.
   const known = (await db
-    .prepare(`SELECT kind FROM reviews WHERE id = ?`)
+    .prepare(`SELECT kind, household_id FROM reviews WHERE id = ?`)
     .get(reviewId)) as any;
   if (!known) return { review: null, applied: false, changedJobId: null };
   if (known.kind === "completion" && decision === "expired") {
     throw new Error(
       "applyReview: completion reviews do not expire (O6) — approve, reject or withdraw instead",
     );
+  }
+
+  // The source is a capability, not a display label. `decision_role` is what a
+  // human sees, and `helper` can only be derived from the actor's membership.
+  const decisionSource = options.source === "system" ? null : options.actorId;
+  let decisionRole: "leader" | "helper" | "owner" | "requester" | "system";
+  if (!decisionSource) {
+    decisionRole = "system";
+  } else if (options.source === "owner" || options.source === "requester") {
+    decisionRole = options.source;
+  } else {
+    const membership = (await db
+      .prepare(`SELECT role FROM memberships WHERE user_id = ? AND household_id = ?`)
+      .get(decisionSource, known.household_id)) as any;
+    decisionRole = membership?.role === "helper" ? "helper" : "leader";
   }
 
   const now = new Date().toISOString();
@@ -180,11 +195,20 @@ export async function applyReview(
   const review = (await db
     .prepare(
       `UPDATE reviews
-          SET status = ?, decided_at = ?, decision_source = ?, reviewer_id = ?, updated_at = ?
+          SET status = ?, decided_at = ?, decision_source = ?, reviewer_id = ?,
+              decision_role = ?, updated_at = ?
         WHERE id = ? AND status = 'pending'
         RETURNING *`,
     )
-    .get(decision, now, options.source, options.actorId, now, reviewId)) as any;
+    .get(
+      decision,
+      now,
+      decisionSource,
+      options.actorId,
+      decisionRole,
+      now,
+      reviewId,
+    )) as any;
   if (!review) return { review: null, applied: false, changedJobId: null };
 
   const kind: ReviewKind = review.kind;
@@ -266,7 +290,8 @@ export async function applyReview(
     const expired = (await db
       .prepare(
         `UPDATE reviews
-            SET status = 'expired', decision_source = 'system', reviewer_id = NULL, updated_at = ?
+            SET status = 'expired', decision_source = NULL, reviewer_id = NULL,
+                decision_role = 'system', updated_at = ?
           WHERE id = ? AND status = 'approved'
           RETURNING *`,
       )

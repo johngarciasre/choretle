@@ -173,7 +173,8 @@ describe("applyReview (single writer, §5)", () => {
 
     const review = await reviewRow(reviewId);
     expect(review.status).toBe("approved");
-    expect(review.decision_source).toBe("leader");
+    expect(review.decision_source).toBe(seed.leader);
+    expect(review.decision_role).toBe("leader");
     expect(review.reviewer_id).toBe(seed.leader);
     expect(review.decided_at).toBeTruthy();
 
@@ -192,6 +193,29 @@ describe("applyReview (single writer, §5)", () => {
     expect(again.applied).toBe(false);
     expect(again.changedJobId).toBeNull();
     expect(await pointsOf(seed.alice, seed.householdId)).toBe(5);
+  });
+
+  it("derives the helper label from the actor's membership role", async () => {
+    const seed = await seedHousehold({ jobStatus: "under_review", points: 5 });
+    const helperId = `user-${crypto.randomUUID()}`;
+    await getDb()!
+      .prepare(`INSERT INTO users (id, email, name) VALUES (?, ?, 'Helper')`)
+      .run(helperId, `${helperId}@example.test`);
+    await getDb()!
+      .prepare(`INSERT INTO memberships (id, household_id, user_id, role) VALUES (?, ?, ?, 'helper')`)
+      .run(`mem-${crypto.randomUUID()}`, seed.householdId, helperId);
+    const reviewId = await addReview({ householdId: seed.householdId, jobId: seed.jobId });
+
+    const result = await applyReview(reviewId, "approved", {
+      actorId: helperId,
+      source: "leader",
+    });
+
+    expect(result.applied).toBe(true);
+    const review = await reviewRow(reviewId);
+    expect(review.decision_source).toBe(helperId);
+    expect(review.decision_role).toBe("helper");
+    expect(review.reviewer_id).toBe(helperId);
   });
 
   for (const [decision, action] of [
@@ -216,6 +240,9 @@ describe("applyReview (single writer, §5)", () => {
       expect(job.reviewed_at).toBeNull();
       expect(await pointsOf(seed.alice, seed.householdId)).toBe(0);
       expect((await reviewRow(reviewId)).status).toBe(decision);
+      const decided = await reviewRow(reviewId);
+      expect(decided.decision_source).toBe(seed.leader);
+      expect(decided.decision_role).toBe(decision === "cancelled" ? "requester" : "leader");
 
       const history = await historyRows(seed.jobId);
       expect(history).toHaveLength(1);
@@ -296,7 +323,8 @@ describe("applyReview (single writer, §5)", () => {
 
     const review = await reviewRow(reviewId);
     expect(review.status).toBe("expired");
-    expect(review.decision_source).toBe("system");
+    expect(review.decision_source).toBeNull();
+    expect(review.decision_role).toBe("system");
     expect(review.reviewer_id).toBeNull();
 
     const history = await historyRows(seed.jobId);
@@ -412,7 +440,8 @@ describe("applyReview (single writer, §5)", () => {
 
     const review = await reviewRow(reviewId);
     expect(review.status).toBe("expired");
-    expect(review.decision_source).toBe("system");
+    expect(review.decision_source).toBeNull();
+    expect(review.decision_role).toBe("system");
 
     expect((await historyRows(seed.jobId)).map((row) => row.action)).toContain(
       "takeover_expired",
@@ -492,11 +521,13 @@ describe("O7: completeJob resolves pending reviews on the job", () => {
     // Both rows are resolved, through the one writer.
     const completion = await reviewRow(completionId);
     expect(completion.status).toBe("approved");
-    expect(completion.decision_source).toBe("system");
+    expect(completion.decision_source).toBeNull();
+    expect(completion.decision_role).toBe("system");
 
     const takeover = await reviewRow(takeoverId);
     expect(takeover.status).toBe("cancelled");
-    expect(takeover.decision_source).toBe("system");
+    expect(takeover.decision_source).toBeNull();
+    expect(takeover.decision_role).toBe("system");
 
     // One payout history row, and no nested duplicate from the completion
     // approval. `completeJob` owns this row (its semantics are unchanged); the
@@ -536,7 +567,8 @@ describe("O7: completeJob resolves pending reviews on the job", () => {
 
     const review = await reviewRow(reviewId);
     expect(review.status).toBe("approved");
-    expect(review.decision_source).toBe("system");
+    expect(review.decision_source).toBeNull();
+    expect(review.decision_role).toBe("system");
     expect(review.reviewer_id).toBeNull();
 
     const history = await historyRows(seed.jobId);
@@ -618,7 +650,8 @@ describe("expireTakeovers (§8)", () => {
     expect(count).toBe(1);
     const review = await reviewRow(reviewId);
     expect(review.status).toBe("expired");
-    expect(review.decision_source).toBe("system");
+    expect(review.decision_source).toBeNull();
+    expect(review.decision_role).toBe("system");
     expect(review.reviewer_id).toBeNull();
     expect(review.decided_at).toBeTruthy();
 
