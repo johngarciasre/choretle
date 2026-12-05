@@ -19,6 +19,11 @@ function clampBoost(boostPct: number | null | undefined): number {
   return Math.min(MAX_BOOST_PCT, Math.max(0, numberOrZero(boostPct)));
 }
 
+/** A rate is a percentage; a negative rate is zero, never a credit. */
+function nonNegativePct(pct: number | null | undefined): number {
+  return Math.max(0, numberOrZero(pct));
+}
+
 /**
  * The final score for completed work and both fees: the pre-boost amount is
  * clamped at zero, then boosted and floored.
@@ -30,12 +35,12 @@ export function resolveJobPoints(base: number, adjustment: number, boostPct: num
 
 /** Assignment fee: a percentage of the value, rounded down, never negative. */
 export function assignmentFee(value: number, pct: number): number {
-  return Math.floor((Math.max(0, numberOrZero(value)) * numberOrZero(pct)) / 100);
+  return Math.floor((Math.max(0, numberOrZero(value)) * nonNegativePct(pct)) / 100);
 }
 
 /** Verification fee: same shape as the assignment fee. */
 export function verificationFee(score: number, pct: number): number {
-  return Math.floor((Math.max(0, numberOrZero(score)) * numberOrZero(pct)) / 100);
+  return Math.floor((Math.max(0, numberOrZero(score)) * nonNegativePct(pct)) / 100);
 }
 
 /**
@@ -44,18 +49,18 @@ export function verificationFee(score: number, pct: number): number {
  */
 export function lossPenalty(base: number, adjustment: number, pct: number): number {
   const adjusted = Math.max(0, numberOrZero(base) + numberOrZero(adjustment));
-  return Math.ceil((adjusted * numberOrZero(pct)) / 100);
+  return Math.ceil((adjusted * nonNegativePct(pct)) / 100);
 }
 
 /** Un-completion worker penalty: same shape as the loss penalty. */
 export function uncompletionWorkerPenalty(base: number, adjustment: number, pct: number): number {
   const adjusted = Math.max(0, numberOrZero(base) + numberOrZero(adjustment));
-  return Math.ceil((adjusted * numberOrZero(pct)) / 100);
+  return Math.ceil((adjusted * nonNegativePct(pct)) / 100);
 }
 
 /** False-verification penalty: a percentage of the fee being reversed, rounded up. */
 export function falseVerificationPenalty(fee: number, pct: number): number {
-  return Math.ceil((Math.max(0, numberOrZero(fee)) * numberOrZero(pct)) / 100);
+  return Math.ceil((Math.max(0, numberOrZero(fee)) * nonNegativePct(pct)) / 100);
 }
 
 /**

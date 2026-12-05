@@ -62,6 +62,11 @@ describe("fees", () => {
     expect(verificationFee(-10, 25)).toBe(0);
     expect(verificationFee(null as any, 25)).toBe(0);
   });
+
+  it("treats a negative percentage as zero, never a credit", () => {
+    expect(assignmentFee(10, -25)).toBe(0);
+    expect(verificationFee(10, -25)).toBe(0);
+  });
 });
 
 describe("penalties", () => {
@@ -96,6 +101,12 @@ describe("penalties", () => {
     expect(lossPenalty(10, 0, 25)).toBe(3);
     // Lost, self-assigned: worker -3 and the +1 extra is applied separately.
     expect(lossPenalty(10, 0, 25) + 1).toBe(4);
+  });
+
+  it("treats a negative penalty percentage as zero, never a credit", () => {
+    expect(lossPenalty(10, 0, -25)).toBe(0);
+    expect(uncompletionWorkerPenalty(10, 0, -25)).toBe(0);
+    expect(falseVerificationPenalty(2, -100)).toBe(0);
   });
 });
 
