@@ -102,14 +102,6 @@ export async function getUserByEmail(email: string) {
   return res || null;
 }
 
-export async function updateUserPoints(id: string, points: number) {
-  const rawDb = await ensureDb();
-  if (!rawDb) return null;
-  await rawDb.prepare(`UPDATE memberships SET points_total = ? WHERE user_id = ?`).run(points, id);
-  const res = await rawDb.prepare(`SELECT id, email, name, avatar_url, birth_year, created_at, updated_at FROM users WHERE id = ?`).get(id) as any;
-  return res || null;
-}
-
 // ─── Profile ────────────────────────────────────────────────────────
 export async function getProfileByUserId(userId: string) {
   const rawDb = await ensureDb();

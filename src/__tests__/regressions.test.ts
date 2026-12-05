@@ -222,7 +222,7 @@ describe("audit regressions", () => {
     // pay-once guard, `completed_at` and history. A second writer that marks a
     // job done without paying it makes terminal, unpayable work. Transitions
     // live only in `src/lib/jobStatus.ts`, and points are not calculated here.
-    for (const name of ["updateJobStatus", "canTransition", "getValidNextStatuses", "calculateJobPoints"]) {
+    for (const name of ["updateJobStatus", "canTransition", "getValidNextStatuses", "calculateJobPoints", "updateUserPoints"]) {
       expect(name in dbService, name).toBe(false);
     }
   });

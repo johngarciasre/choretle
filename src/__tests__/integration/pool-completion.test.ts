@@ -32,6 +32,19 @@ async function historyActions(jobId: string): Promise<string[]> {
   return rows.map((row) => row.action);
 }
 
+async function ledgerRowsFor(jobId: string): Promise<any[]> {
+  return (await getDb()!
+    .prepare(`SELECT * FROM points_ledger WHERE job_id = ? ORDER BY created_at`)
+    .all(jobId)) as any[];
+}
+
+async function ledgerSum(userId: string): Promise<number> {
+  const row = (await getDb()!
+    .prepare(`SELECT coalesce(sum(points), 0)::int AS n FROM points_ledger WHERE user_id = ?`)
+    .get(userId)) as any;
+  return row.n;
+}
+
 /** The fixture household is America/New_York; anchor on its next Tuesday. */
 function nextTuesday(): string {
   let day = addDaysToLocalDate(todayIn("America/New_York"), 2);
@@ -66,8 +79,21 @@ describe("completing a pool chore", () => {
     const row = await jobRow(jobId);
     expect(row.status).toBe("done");
     expect(row.assigned_to).toBe(childId);
+    expect(row.assigned_by).toBe(childId);
     expect(row.completed_at).toBeTruthy();
     expect(await pointsOf(childId)).toBe(12);
+
+    const ledger = await ledgerRowsFor(jobId);
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toMatchObject({
+      user_id: childId,
+      kind: "work",
+      points: 12,
+      cycle: 0,
+      actor_id: childId,
+      source: "completion",
+    });
+    expect(await ledgerSum(childId)).toBe(await pointsOf(childId));
 
     // A second completion is a no-op: `done` is terminal and the payout stayed once.
     const again = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
@@ -213,6 +239,15 @@ describe("completing a pool chore", () => {
     expect(row.assigned_to).toBe(childId);
     expect(await pointsOf(childId)).toBe(9);
     expect(await pointsOf(leaderId)).toBe(0);
+    const ledger = await ledgerRowsFor(jobId);
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toMatchObject({
+      user_id: childId,
+      kind: "work",
+      points: 9,
+      actor_id: leaderId,
+      source: "completion",
+    });
   });
 
   it("pays the requester even if a send-back moves the job to doing mid-approval", async () => {
@@ -309,6 +344,48 @@ describe("completing a pool chore", () => {
     expect(row.assigned_to).toBe(childId);
     expect(await pointsOf(childId)).toBe(6);
     expect(await pointsOf(leaderId)).toBe(0);
+  });
+
+  it("records no ledger row when points are disabled, but still completes", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET points_enabled = false WHERE household_id = ?`)
+      .run(householdId);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Free chore", points: 5 });
+    const jobId = created.body.id;
+    const { harness: child, childId } = await signInAsChild(householdId);
+
+    const done = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+
+    expect(done.status).toBe(200);
+    expect((await jobRow(jobId)).status).toBe("done");
+    expect((await jobRow(jobId)).assigned_to).toBe(childId);
+    expect(await pointsOf(childId)).toBe(0);
+    expect(await ledgerRowsFor(jobId)).toHaveLength(0);
+  });
+
+  it("leaves an assigned job's assigned_by untouched on completion", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);
+    const { harness: child, childId } = await signInAsChild(householdId);
+    const created = await parent.invokeHandler("/api/jobs", "POST", {
+      name: "Already assigned",
+      points: 5,
+      assignedTo: childId,
+    });
+    const jobId = created.body.id;
+    // Manual create/reassign records the assigner from P1c; simulate that here.
+    await getDb()!.prepare(`UPDATE jobs SET assigned_by = ? WHERE id = ?`).run(leaderId, jobId);
+
+    const done = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+
+    expect(done.status).toBe(200);
+    const row = await jobRow(jobId);
+    expect(row.status).toBe("done");
+    expect(row.assigned_to).toBe(childId);
+    expect(row.assigned_by).toBe(leaderId);
+    expect(await pointsOf(childId)).toBe(5);
   });
 
   it("refuses to complete an unassigned chore that has nobody to pay", async () => {

@@ -19,6 +19,7 @@
  * still only one writer; see the note on that call for why it cannot recurse.
  */
 import { getDb } from "@/db";
+import { awardPoints } from "@/lib/points/award";
 import { resolvePendingReviewsForCompletedJob } from "@/lib/review";
 import { error as logError } from "@/lib/logger.server";
 
@@ -142,12 +143,13 @@ export async function completeJob(
     `UPDATE jobs
         SET status = 'done',
             assigned_to = COALESCE(assigned_to, ?),
+            assigned_by = CASE WHEN assigned_to IS NULL THEN ? ELSE assigned_by END,
             completed_at = coalesce(completed_at, ?),
             reviewed_at = CASE WHEN verify_required = 1 AND reviewed_at IS NULL THEN ? ELSE reviewed_at END,
             updated_at = ?
       WHERE id = ? AND status IN ('todo', 'doing', 'under_review')
       RETURNING *`,
-  ).get(claimTarget, now, now, now, jobId) as any;
+  ).get(claimTarget, claimTarget, now, now, now, jobId) as any;
 
   // Lost the race, or the job was retired out from under us: `lost` is
   // terminal (D4/D9) and pays nothing, so it must not reach the payout below.
@@ -194,10 +196,19 @@ export async function completeJob(
   if (firstCompletion && updated.assigned_to) {
     const list = await db.prepare(`SELECT household_id FROM lists WHERE id = ?`).get(updated.list_id) as any;
     if (list?.household_id) {
-      pointsAwarded = updated.points || 0;
-      await db.prepare(
-        `UPDATE memberships SET points_total = points_total + ? WHERE user_id = ? AND household_id = ?`,
-      ).run(pointsAwarded, updated.assigned_to, list.household_id);
+      const award = await awardPoints({
+        db,
+        householdId: list.household_id,
+        userId: updated.assigned_to,
+        kind: "work",
+        points: updated.points ?? 0,
+        jobId: updated.id,
+        cycle: updated.completion_cycle ?? 0,
+        actorId: options.actorId ?? null,
+        source: options.auto ? "auto_approval" : "completion",
+        note: `Completed ${updated.name ?? jobId}`,
+      });
+      pointsAwarded = award.pointsAwarded;
     }
   }
 

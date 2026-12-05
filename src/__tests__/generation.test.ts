@@ -344,6 +344,16 @@ describe("completeJob is the only place a job pays out (P1)", () => {
     const points = await getDb()!.prepare(`SELECT points_total FROM memberships WHERE user_id = ? AND household_id = ?`).get(userId, householdId) as any;
     expect(points.points_total).toBe(5);
 
+    const ledger = await getDb()!
+      .prepare(`SELECT * FROM points_ledger WHERE job_id = ? AND kind = 'work'`)
+      .all(jobId) as any[];
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toMatchObject({ user_id: userId, points: 5, cycle: 0, source: "completion" });
+    const ledgerSum = await getDb()!
+      .prepare(`SELECT coalesce(sum(points), 0)::int AS n FROM points_ledger WHERE user_id = ? AND household_id = ?`)
+      .get(userId, householdId) as any;
+    expect(ledgerSum.n).toBe(points.points_total);
+
     const history = await getDb()!.prepare(`SELECT action FROM job_history WHERE job_id = ?`).all(jobId) as any[];
     expect(history).toHaveLength(1);
     expect(history[0].action).toBe("status_todo_to_done");

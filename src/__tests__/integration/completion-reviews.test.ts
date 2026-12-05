@@ -170,6 +170,18 @@ describe("P1: completion reviews", () => {
     expect(job.reviewed_at).toBeTruthy();
     expect(await pointsOf(kidId, householdId)).toBe(5);
 
+    const ledger = (await getDb()!
+      .prepare(`select * from points_ledger where job_id = ? and kind = 'work'`)
+      .all(jobId)) as any[];
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toMatchObject({
+      user_id: kidId,
+      points: 5,
+      cycle: 0,
+      actor_id: leaderId,
+      source: "completion",
+    });
+
     // One payout, once: a replay is a 409 and changes no points.
     const replay = await leader.invokeHandler(
       "/api/reviews/[reviewId]",
