@@ -306,14 +306,17 @@ describe("retirement: a slate that is gone (D4)", () => {
     const day = await generateForSlateDay(slateId, householdId, TUE);
     await getDb().prepare(`UPDATE slates SET is_active = 0 WHERE id = ?`).run(slateId);
 
-    const pointsBefore = await pointsOf(userId);
-    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 1, autoApproved: 0 });
+    await getDb()
+      .prepare(`UPDATE memberships SET points_total = 11 WHERE user_id = ? AND household_id = ?`)
+      .run(userId, householdId);
+    expect((await markLostJobs(householdId, WED))).toEqual({ lost: 1, autoApproved: 0 });
 
     const job = await jobRow(day.created[0].id);
     expect(job.status).toBe("lost");
     expect((await historyFor(job.id))[0]).toMatchObject({ action: "lost", details: "slate_inactive" });
-    // `slate_inactive` is administrative: the assignee neither gains nor loses.
-    expect(await pointsOf(userId)).toBe(pointsBefore);
+    // `slate_inactive` is administrative: the assignee neither gains nor loses,
+    // and a reset-to-zero would fail this nonzero assertion.
+    expect(await pointsOf(userId)).toBe(11);
 
     const list = (await getDb().prepare(`SELECT status FROM lists WHERE id = ?`).get(day.created[0].listId)) as any;
     expect(list.status).toBe("closed");

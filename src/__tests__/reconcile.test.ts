@@ -192,10 +192,11 @@ describe("reconcile on slate edit (§8)", () => {
     await saveTasks(harness, slateId, taskIds);
 
     const trash = (await todayJobs(slateId)).find((job) => job.name === "Trash");
-    // Give it an owner so "the loss moved no points" is measurable.
+    // Give it an owner with a nonzero balance, so a reset-to-zero is caught too.
     const assignee = await addHouseholdMember(householdId, "child", "Owner");
     await getDb()!.prepare(`UPDATE jobs SET assigned_to = ? WHERE id = ?`).run(assignee, trash.id);
-    const pointsBefore = await pointsOf(assignee);
+    await getDb()!.prepare(`UPDATE memberships SET points_total = 11 WHERE user_id = ?`).run(assignee);
+    expect(await pointsOf(assignee)).toBe(11);
     const started = await harness.invokeHandler(
       "/api/jobs/[jobId]",
       "PUT",
@@ -215,7 +216,8 @@ describe("reconcile on slate edit (§8)", () => {
       details: REMOVED_FROM_SLATE,
     });
     // `removed_from_slate` is administrative: no penalty, no fee, no movement.
-    expect(await pointsOf(assignee)).toBe(pointsBefore);
+    // 11 is seeded so a reset-to-zero would fail this assertion.
+    expect(await pointsOf(assignee)).toBe(11);
 
     // A later edit that changes the task's points must not re-price lost work.
     await getDb()!.prepare(`UPDATE tasks SET points = 99`).run();
