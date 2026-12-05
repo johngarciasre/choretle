@@ -488,7 +488,7 @@ describe("points pricing snapshots", () => {
   it("gives a pool job no adjustment or boost", async () => {
     const harness = new TestHarness();
     await signInAndGetHousehold(harness);
-    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+    const { taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
     await getDb()!.prepare(`UPDATE tasks SET points = 10 WHERE id = ?`).run(taskIds[0]);
 
     const generated = await generate(harness);

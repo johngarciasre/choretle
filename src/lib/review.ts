@@ -318,8 +318,9 @@ export async function applyReview(
  *
  * - every pending `takeover` becomes `cancelled` (reason "job completed");
  * - a still-pending `completion` becomes `approved` with
- *   `decision_source = 'system'`, so the tick's auto-approval resolves the row
- *   it just paid for instead of leaving it in the queue.
+ *   `decision_source = NULL` and `decision_role = 'system'`, so the tick's
+ *   auto-approval resolves the row it just paid for instead of leaving it in the
+ *   queue.
  *
  * Routed through `applyReview` so there is exactly one writer. **This cannot
  * recurse:** `completeJob` calls this only after it has moved the job to `done`,
@@ -357,10 +358,10 @@ export async function resolvePendingReviewsForCompletedJob(jobId: string): Promi
  *
  * A request whose deadline has passed is never approved — ownership defaults to
  * "no". Every row is decided through `applyReview`, so the row, its
- * `decision_source = 'system'`, its null reviewer and its `takeover_expired`
- * history row all get the one implementation. The `status = 'pending'` guard in
- * `applyReview` makes a second sweep a no-op: the row is already decided, so it
- * is not counted.
+ * `decision_source = NULL`, `decision_role = 'system'`, null reviewer and its
+ * `takeover_expired` history row all get the one implementation. The
+ * `status = 'pending'` guard in `applyReview` makes a second sweep a no-op: the
+ * row is already decided, so it is not counted.
  *
  * `now` is a parameter, the same `string | Date` shape as `takeoverExpiresAt`,
  * and is never read from the clock here; the tick hands over its own instant so
