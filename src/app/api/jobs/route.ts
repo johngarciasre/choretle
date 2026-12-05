@@ -103,6 +103,17 @@ async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Parent access required" }, { status: 403 });
     }
 
+    // Either branch may name an assignee, and it must be one of ours. Validate
+    // before the one-off branch writes the hidden list.
+    if (body?.assignedTo) {
+      const member = await rawDb.prepare(
+        `SELECT user_id FROM memberships WHERE user_id = ? AND household_id = ?`
+      ).get(body.assignedTo, auth.householdId);
+      if (!member) {
+        return NextResponse.json({ error: "assignedTo must be a member of your household" }, { status: 400 });
+      }
+    }
+
     // No listId means a one-off chore, created directly instead of by a slate.
     const forList = Boolean(body?.listId);
     let listId = body?.listId as string | undefined;
@@ -120,16 +131,6 @@ async function POST(request: NextRequest) {
 
     // Adding a chore to a generated list is authoring, exactly like creating a
     // one-off; the check above already refused anyone who cannot author.
-    // Either branch may name an assignee, and it must be one of ours.
-    if (body?.assignedTo) {
-      const member = await rawDb.prepare(
-        `SELECT user_id FROM memberships WHERE user_id = ? AND household_id = ?`
-      ).get(body.assignedTo, auth.householdId);
-      if (!member) {
-        return NextResponse.json({ error: "assignedTo must be a member of your household" }, { status: 400 });
-      }
-    }
-
     // A job may point at a slate task, and that task must belong to this household.
     let slateTaskPoints: number | null = null;
     if (body.slateTaskId) {

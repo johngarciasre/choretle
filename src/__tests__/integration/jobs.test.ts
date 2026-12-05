@@ -191,6 +191,25 @@ describe("Jobs API Integration", () => {
     expect(hidden).toBeUndefined();
   });
 
+  it("POST /api/jobs refuses a one-off with a foreign assignee before creating its list", async () => {
+    const other = new TestHarness();
+    const otherIdentity = await signInAndGetHousehold(other, "other@choretle.dev");
+
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+
+    const res = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "Foreign one-off", assignedTo: otherIdentity.userId,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("assignedTo must be a member of your household");
+    const hidden = await getDb()!
+      .prepare(`SELECT id FROM lists WHERE household_id = ? AND slate_id = ?`)
+      .get(householdId, `one-off-${householdId}`);
+    expect(hidden).toBeUndefined();
+  });
+
   it("POST /api/jobs with a listId refuses an assignee from another household", async () => {
     const other = new TestHarness();
     const otherIdentity = await signInAndGetHousehold(other, "other@choretle.dev");
