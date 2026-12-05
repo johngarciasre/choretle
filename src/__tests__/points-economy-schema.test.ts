@@ -213,11 +213,43 @@ describe("points economy schema (migration 006)", () => {
     expect(jobIndex).toContain("UNIQUE");
     expect(jobIndex).toContain("(job_id, kind, cycle)");
     expect(jobIndex).toContain("job_id IS NOT NULL");
+    expect(jobIndex).toContain("verification");
+    expect(jobIndex).toContain("verification_reversal");
 
     const reviewIndex = await indexDef("idx_points_ledger_review_kind");
     expect(reviewIndex).toContain("UNIQUE");
     expect(reviewIndex).toContain("(review_id, kind)");
     expect(reviewIndex).toContain("review_id IS NOT NULL");
+  });
+
+  it("scopes the verification uniqueness to the review, not the job", async () => {
+    await seedHousehold("hh-ledger");
+
+    const insert = (id: string, kind: string, jobId: string | null, reviewId: string | null) =>
+      getDb()!
+        .prepare(
+          `INSERT INTO points_ledger (id, household_id, user_id, job_id, review_id, kind, points, cycle)
+           VALUES (?, 'hh-ledger', 'u-ledger', ?, ?, ?, 1, 0)`,
+        )
+        .run(id, jobId, reviewId, kind);
+
+    // A job-scoped kind is still one row per (job, kind, cycle).
+    await insert("pl-work-1", "work", "job-1", null);
+    await expect(insert("pl-work-2", "work", "job-1", null)).rejects.toThrow();
+
+    // Two decisions on one job/cycle are two reviews, so both fees land.
+    await insert("pl-ver-1", "verification", "job-1", "rev-1");
+    await insert("pl-ver-2", "verification", "job-1", "rev-2");
+    const count = (await getDb()!
+      .prepare(
+        `SELECT count(*)::int AS n FROM points_ledger
+          WHERE job_id = 'job-1' AND kind = 'verification'`,
+      )
+      .get()) as any;
+    expect(count.n).toBe(2);
+
+    // The same review cannot pay twice.
+    await expect(insert("pl-ver-3", "verification", "job-1", "rev-1")).rejects.toThrow();
   });
 
   it("rejects values the plan forbids", async () => {

@@ -96,11 +96,17 @@ create table if not exists points_ledger (
 create index if not exists idx_points_ledger_household_user_created
   on points_ledger (household_id, user_id, created_at);
 
-create unique index if not exists idx_points_ledger_job_kind_cycle
-  on points_ledger (job_id, kind, cycle) where job_id is not null;
-
 create unique index if not exists idx_points_ledger_review_kind
   on points_ledger (review_id, kind) where review_id is not null;
+
+-- Verification is review-scoped, not job-scoped: a reject + resubmit + approve
+-- cycle legitimately writes two `verification` rows for one job/cycle. Drop the
+-- old definition first so a re-exec upgrades an existing database.
+drop index if exists idx_points_ledger_job_kind_cycle;
+create unique index if not exists idx_points_ledger_job_kind_cycle
+  on points_ledger (job_id, kind, cycle)
+  where job_id is not null
+    and kind not in ('verification', 'verification_reversal');
 
 -- ─── Household settings ─────────────────────────────────────────────────────
 --
