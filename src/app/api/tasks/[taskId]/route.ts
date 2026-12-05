@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { verifyAuth, canAuthor } from "@/lib/auth";
+import { hasOwnPoints, normalizePointValue } from "@/lib/points/input";
 
 async function GET(request: NextRequest, { params }: { params: Promise<{ taskId: string }> }) {
   try {
@@ -35,7 +36,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ taskId:
 
     return NextResponse.json({
       id: taskWithTags.id, name: taskWithTags.name, description: taskWithTags.description,
-      points: taskWithTags.points || 0, icon: taskWithTags.icon, archtype: taskWithTags.archtype,
+      points: taskWithTags.points ?? null, icon: taskWithTags.icon, archtype: taskWithTags.archtype,
       verifyRequired: !!taskWithTags.verify_required, tagIds: tags, schedule: taskWithTags.schedule,
       tags: (tagDetails || []).map((t: any) => ({ id: t.id, name: t.name, color: t.color })),
       subtasks: (subtasks || []).map((s: any) => ({
@@ -80,10 +81,29 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ taskId:
       }
     }
 
-    // Update task
-    const updates: string[] = ["name = ?", "description = ?", "points = ?", "icon = ?", "verify_required = ?", "schedule = ?", "updated_at = ?"];
+    // Update task. An omitted `points` keeps the stored value; explicit null
+    // clears it and 0 stays an explicit zero.
+    const pointsPresent = hasOwnPoints(body);
+    const updates: string[] = [
+      "name = ?",
+      "description = ?",
+      `points = CASE WHEN ?::boolean THEN ?::integer ELSE points END`,
+      "icon = ?",
+      "verify_required = ?",
+      "schedule = ?",
+      "updated_at = ?",
+    ];
     const scheduleStr = typeof schedule === "string" ? schedule : JSON.stringify(schedule);
-    const values: any[] = [name || "", description || null, points || 0, icon || null, verifyRequired ? 1 : 0, scheduleStr || null, new Date().toISOString()];
+    const values: any[] = [
+      name || "",
+      description || null,
+      pointsPresent,
+      pointsPresent ? normalizePointValue(points) : null,
+      icon || null,
+      verifyRequired ? 1 : 0,
+      scheduleStr || null,
+      new Date().toISOString(),
+    ];
     values.push(taskId, householdId);
     await rawDb.prepare(`UPDATE tasks SET ${updates.join(", ")} WHERE id = ? AND household_id = ?`).run(...values);
 
@@ -109,7 +129,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ taskId:
 
     return NextResponse.json({
       id: updatedTaskWithTags.id, name: updatedTaskWithTags.name, description: updatedTaskWithTags.description,
-      points: updatedTaskWithTags.points || 0, icon: updatedTaskWithTags.icon,
+      points: updatedTaskWithTags.points ?? null, icon: updatedTaskWithTags.icon,
       verifyRequired: !!updatedTaskWithTags.verify_required, tagIds: tagIds, schedule: updatedTaskWithTags.schedule,
       tags: (tagDetails || []).map((t: any) => ({ id: t.id, name: t.name, color: t.color })),
     });
