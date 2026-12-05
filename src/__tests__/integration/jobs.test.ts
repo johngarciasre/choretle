@@ -144,6 +144,22 @@ describe("Jobs API Integration", () => {
     expect(await jobCountNamed(listId, "Self-awarded bonus")).toBe(0);
   });
 
+  it("POST /api/jobs refuses a child's one-off before creating its hidden list", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const { harness: child } = await signInAsChild(householdId);
+
+    const res = await child.invokeHandler("/api/jobs", "POST", { name: "Sneaky one-off" });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("Parent access required");
+    // The hidden one-off list is a write; a refused request must not perform it.
+    const hidden = await getDb()!
+      .prepare(`SELECT id FROM lists WHERE household_id = ? AND slate_id = ?`)
+      .get(householdId, `one-off-${householdId}`);
+    expect(hidden).toBeUndefined();
+  });
+
   it("POST /api/jobs with a listId refuses an assignee from another household", async () => {
     const other = new TestHarness();
     const otherIdentity = await signInAndGetHousehold(other, "other@choretle.dev");

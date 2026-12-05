@@ -96,6 +96,12 @@ async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Database not available" }, { status: 503 });
     }
 
+    // Authoring is leader-only, adult session only. Authorize before any write:
+    // creating a one-off also creates the household's hidden list.
+    if (!canAuthor(auth)) {
+      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+    }
+
     // No listId means a one-off chore, created directly instead of by a slate.
     const forList = Boolean(body?.listId);
     let listId = body?.listId as string | undefined;
@@ -112,12 +118,7 @@ async function POST(request: NextRequest) {
     }
 
     // Adding a chore to a generated list is authoring, exactly like creating a
-    // one-off. Without this a restricted session could post arbitrary points and
-    // an arbitrary assignee straight into a slate's list — a minting hole.
-    if (!canAuthor(auth)) {
-      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
-    }
-
+    // one-off; the check above already refused anyone who cannot author.
     // Either branch may name an assignee, and it must be one of ours.
     if (body?.assignedTo) {
       const member = await rawDb.prepare(
