@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { resetDb, getDb } from "@/db";
-import { loadPricingContext } from "./pricing";
+import { loadPricingContext, pricingFor } from "./pricing";
 
 async function seed(): Promise<void> {
   await getDb()!.prepare(`INSERT INTO households (id, name, slug) VALUES ('hh-price', 'P', 'p')`).run();
@@ -47,6 +47,18 @@ describe("loadPricingContext", () => {
 
     expect(context.adjustments.size).toBe(0);
     expect(context.boosts.size).toBe(2);
+  });
+
+  it("prices through one closure: pool is zero, boost off is zero, maps apply", async () => {
+    const context = await loadPricingContext(getDb(), "hh-price", ["st-1"]);
+    const price = pricingFor(context);
+
+    expect(price("st-1", null)).toEqual({ adjustment: 0, boostPct: 0 });
+    expect(price("st-1", "u-a")).toEqual({ adjustment: 5, boostPct: 20 });
+    expect(price("st-2", "u-a")).toEqual({ adjustment: 0, boostPct: 20 });
+
+    context.boostEnabled = false;
+    expect(price("st-1", "u-a")).toEqual({ adjustment: 5, boostPct: 0 });
   });
 
   it("reports boost off without discarding the stored percentages", async () => {

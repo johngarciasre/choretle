@@ -16,6 +16,22 @@ export interface PricingContext {
   adjustments: Map<string, number>;
 }
 
+export type PricingFn = (
+  slateTaskId: string,
+  userId: string | null,
+) => { adjustment: number; boostPct: number };
+
+/** The one reading of a pricing context: a pool job has no person to price. */
+export function pricingFor(context: PricingContext): PricingFn {
+  return (slateTaskId, userId) => {
+    if (!userId) return { adjustment: 0, boostPct: 0 };
+    return {
+      adjustment: context.adjustments.get(`${slateTaskId}:${userId}`) ?? 0,
+      boostPct: context.boostEnabled ? context.boosts.get(userId) ?? 0 : 0,
+    };
+  };
+}
+
 export async function loadPricingContext(
   db: any,
   householdId: string,

@@ -18,7 +18,7 @@ import { calendarDateOf, shouldGenerateOnDate, startOfLocalDay, todayIn } from "
 import { getRotationForDate } from "./rotation";
 import { error as logError, warn as logWarn } from "./logger.server";
 import { resolveJobPoints } from "@/lib/points/score";
-import { loadPricingContext } from "@/lib/points/pricing";
+import { loadPricingContext, pricingFor, type PricingFn } from "@/lib/points/pricing";
 
 // ─── Types ──────────────────────────────────────────────────────────
 
@@ -59,11 +59,6 @@ export interface PlannedJob {
   slot: string;
   assignedTo: string | null;
 }
-
-export type PricingFn = (
-  slateTaskId: string,
-  userId: string | null,
-) => { adjustment: number; boostPct: number };
 
 
 const EMPTY: SlateDayResult = { created: [], existing: 0, unassigned: 0 };
@@ -269,16 +264,7 @@ export async function generateForSlateDay(
     householdId,
     dueTasks.map((task: any) => task.slateTaskId),
   );
-  const pricing: PricingFn = (slateTaskId, userId) => {
-    if (!userId) return { adjustment: 0, boostPct: 0 };
-    return {
-      adjustment: pricingContext.adjustments.get(`${slateTaskId}:${userId}`) ?? 0,
-      boostPct: pricingContext.boostEnabled
-        ? pricingContext.boosts.get(userId) ?? 0
-        : 0,
-    };
-  };
-  const planned = planSlateJobs(slate, dueTasks, rotations, priorOccurrences, pricing);
+  const planned = planSlateJobs(slate, dueTasks, rotations, priorOccurrences, pricingFor(pricingContext));
   if (planned.length === 0) return EMPTY;
 
   const created = await withTx(async (db) => {

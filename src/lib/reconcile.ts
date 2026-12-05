@@ -46,8 +46,8 @@ import {
   getSlateById,
   resolveSlateTaskSet,
 } from "@/lib/db/service";
-import { generateForSlateDay, normalizeRotations, planSlateJobs, tasksForDay, type PlannedJob, type PricingFn } from "@/lib/slateAutoGen";
-import { loadPricingContext } from "@/lib/points/pricing";
+import { generateForSlateDay, normalizeRotations, planSlateJobs, tasksForDay, type PlannedJob } from "@/lib/slateAutoGen";
+import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
 import { resolveLostJob } from "@/lib/jobLoss";
 import { shouldGenerateList } from "@/lib/points";
 import { calendarDateOf, todayIn } from "@/lib/schedule";
@@ -239,16 +239,7 @@ export async function reconcileSlateToday(
     householdId,
     dueTasks.map((task: any) => task.slateTaskId),
   );
-  const pricing: PricingFn = (slateTaskId, userId) => {
-    if (!userId) return { adjustment: 0, boostPct: 0 };
-    return {
-      adjustment: pricingContext.adjustments.get(`${slateTaskId}:${userId}`) ?? 0,
-      boostPct: pricingContext.boostEnabled
-        ? pricingContext.boosts.get(userId) ?? 0
-        : 0,
-    };
-  };
-  const planned = planSlateJobs(slate, dueTasks, rotations, await countListsBefore(slateId, localDate), pricing);
+  const planned = planSlateJobs(slate, dueTasks, rotations, await countListsBefore(slateId, localDate), pricingFor(pricingContext));
 
   const onSlate = new Set<string>(slateTasks.map((task: any) => task.slateTaskId));
 
