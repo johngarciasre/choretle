@@ -136,6 +136,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ reviewI
       actorId: auth.userId,
       source,
       reason: typeof notes === "string" && notes.trim() ? notes : undefined,
+      viaReviewEndpoint: review.kind === "completion",
     });
     if (!result.applied) {
       return NextResponse.json({ error: "This review has already been decided" }, { status: 409 });

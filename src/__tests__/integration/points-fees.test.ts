@@ -267,6 +267,42 @@ describe("verification fee", () => {
     expect((await ledgerFor(jobId)).filter((row) => row.kind === "verification")).toHaveLength(0);
   });
 
+  it("pays no verification fee on a Send Back through the job route", async () => {
+    const leader = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
+    const { harness: kid, childId } = await signInAsChild(householdId);
+    const jobId = await createJob(leader, householdId, { points: 10, assignedTo: childId, verify: true });
+    await submit(kid, jobId);
+
+    const sentBack = await leader.invokeHandler(
+      "/api/jobs/[jobId]",
+      "PUT",
+      { status: "doing" },
+      { jobId },
+    );
+    expect(sentBack.status).toBe(200);
+    expect((await ledgerFor(jobId)).filter((row) => row.kind === "verification")).toHaveLength(0);
+    expect(await pointsOf(leaderId, householdId)).toBe(0);
+  });
+
+  it("pays a requester no fee for withdrawing a pool submission through the job route", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const { harness: kid, childId } = await signInAsChild(householdId);
+    const jobId = await createJob(leader, householdId, { points: 10, verify: true });
+    await submit(kid, jobId);
+
+    const sentBack = await kid.invokeHandler(
+      "/api/jobs/[jobId]",
+      "PUT",
+      { status: "doing" },
+      { jobId },
+    );
+    expect(sentBack.status).toBe(200);
+    expect((await ledgerFor(jobId)).filter((row) => row.kind === "verification")).toHaveLength(0);
+    expect(await pointsOf(childId, householdId)).toBe(0);
+  });
+
   it("pays no verification fee on a direct done", async () => {
     const leader = new TestHarness();
     const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);

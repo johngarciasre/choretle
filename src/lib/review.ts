@@ -77,6 +77,12 @@ export interface ApplyReviewOptions {
   source: ReviewSource;
   /** Free text from the decider, appended to the history detail. */
   reason?: string;
+  /**
+   * True only for `PUT /api/reviews`. The verification fee is paid for a human
+   * completion decision through that endpoint alone; a Send Back or other
+   * internal decision changes the row and the job but pays no fee.
+   */
+  viaReviewEndpoint?: boolean;
 }
 
 export interface ApplyReviewResult {
@@ -230,6 +236,7 @@ export async function applyReview(
         )
         .get(jobId)) as any;
       if (
+        options.viaReviewEndpoint === true &&
         options.source !== "system" &&
         options.actorId &&
         job &&

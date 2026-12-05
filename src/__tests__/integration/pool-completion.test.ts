@@ -340,9 +340,9 @@ describe("completing a pool chore", () => {
     expect(row.assigned_to).toBe(bobId);
     expect(await pointsOf(bobId)).toBe(8); // 7 work + 1 self-assignment fee
     expect(await pointsOf(aliceId)).toBe(0);
-    // Two human decisions on this job: Alice's send-back (rejected) and the
-    // final approval, each floor(7 × 25%) = 1 to the leader.
-    expect(await pointsOf(leaderId)).toBe(2);
+    // Only the approval through /api/reviews pays a verification fee; the
+    // collection Send Back that resolved Alice's row pays none.
+    expect(await pointsOf(leaderId)).toBe(1);
   });
 
   it("pays the requester when the tick auto-approves an unassigned submission", async () => {
