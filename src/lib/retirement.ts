@@ -83,12 +83,16 @@ interface RetirableJob {
  * decided by a concurrent caller) out of reach. Returns whether it happened.
  */
 export async function retireJob(
-  db: any,
+  _db: any,
   jobId: string,
   reason: string,
   now: string = new Date().toISOString(),
 ): Promise<boolean> {
-  return resolveLostJob(db, jobId, reason as LossReason, now);
+  // The exported path is called outside any transaction. Wrap the status write,
+  // history and ledger awards so a failure cannot leave a half-applied loss.
+  // Production callers inside their own transaction call `resolveLostJob`
+  // directly; `withTx` cannot nest on PGlite.
+  return withTx((tx) => resolveLostJob(tx, jobId, reason as LossReason, now));
 }
 
 export async function markLostJobs(
