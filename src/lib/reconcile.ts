@@ -47,7 +47,7 @@ import {
   resolveSlateTaskSet,
 } from "@/lib/db/service";
 import { generateForSlateDay, normalizeRotations, planSlateJobs, tasksForDay, type PlannedJob } from "@/lib/slateAutoGen";
-import { retireJob } from "@/lib/retirement";
+import { resolveLostJob } from "@/lib/jobLoss";
 import { shouldGenerateList } from "@/lib/points";
 import { calendarDateOf, todayIn } from "@/lib/schedule";
 import { error as logError, info as logInfo } from "@/lib/logger.server";
@@ -442,8 +442,9 @@ export async function reconcileSlateToday(
     for (const jobId of losses) {
       // One implementation of "retire as lost", shared with retirement: the
       // token in `details` is what the digest groups on, exactly as its reasons
-      // are ("superseded", "slate_inactive", "stale").
-      if (await retireJob(db, jobId, REMOVED_FROM_SLATE, nowISO)) lost += 1;
+      // are ("superseded", "slate_inactive", "stale"). `removed_from_slate` is
+      // administrative and stays neutral.
+      if (await resolveLostJob(db, jobId, REMOVED_FROM_SLATE, nowISO)) lost += 1;
     }
 
     // §8 asks for the `list_task` to go with a removed job. It is one row per
