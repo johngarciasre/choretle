@@ -6,6 +6,7 @@ import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { clientKey, clearAttempts, tooManyAttempts } from "@/lib/rate-limit";
 import { getMembership } from "@/lib/membership";
+import { ensureHouseholdPointsSettings } from "@/lib/points/settings";
 
 function hasSupabaseConfig(): boolean {
   return !!(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
@@ -91,6 +92,7 @@ async function POST(request: NextRequest) {
              values (?, ?, ?, 0, false, ?, ?)`,
           )
           .run(householdId, `${user.email?.split("@")[0] || "My"}'s Household`, householdId, now, now);
+        await ensureHouseholdPointsSettings(db, householdId);
         await db
           .prepare(`insert into users (id, email, name, avatar_url, created_at, updated_at) values (?, ?, ?, NULL, ?, ?)`)
           .run(userId, user.email || null, name, now, now);
