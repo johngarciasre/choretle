@@ -31,7 +31,39 @@ async function totalOf(userId = "u-award"): Promise<number> {
 }
 
 async function ledgerRows(): Promise<any[]> {
-  return (await getDb()!.prepare(`SELECT * FROM points_ledger ORDER BY created_at`).all()) as any[];
+  return (await getDb()!.prepare(`SELECT * FROM points_ledger ORDER BY created_at, id`).all()) as any[];
+}
+
+async function configure(overrides: {
+  negativeBalanceEnabled?: boolean;
+  negativeFromLost?: boolean;
+  negativeFromUndos?: boolean;
+}): Promise<void> {
+  await getDb()!
+    .prepare(
+      `INSERT INTO household_points_settings (household_id) VALUES ('hh-award')
+       ON CONFLICT (household_id) DO NOTHING`,
+    )
+    .run();
+  await getDb()!
+    .prepare(
+      `UPDATE household_points_settings
+          SET negative_balance_enabled = ?,
+              negative_from_lost = ?,
+              negative_from_undos = ?
+        WHERE household_id = 'hh-award'`,
+    )
+    .run(
+      overrides.negativeBalanceEnabled ?? true,
+      overrides.negativeFromLost ?? true,
+      overrides.negativeFromUndos ?? true,
+    );
+}
+
+async function setTotal(points: number): Promise<void> {
+  await getDb()!
+    .prepare(`UPDATE memberships SET points_total = ? WHERE user_id = 'u-award'`)
+    .run(points);
 }
 
 describe("awardPoints", () => {
@@ -189,6 +221,120 @@ describe("awardPoints", () => {
 
     expect(await ledgerRows()).toHaveLength(0);
     expect(await totalOf()).toBe(0);
+  });
+
+  it("auto-forgives a new lost debit when the source is off, and marks it covered", async () => {
+    await configure({ negativeFromLost: false });
+
+    const result = await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "loss_penalty",
+      points: -3,
+    });
+
+    expect(result).toMatchObject({ awarded: true, pointsAwarded: -3 });
+    expect(await totalOf()).toBe(0);
+    const rows = await ledgerRows();
+    const debit = rows.find((row) => row.kind === "loss_penalty")!;
+    const forgiveness = rows.find((row) => row.kind === "forgiveness")!;
+    expect(debit).toMatchObject({ points: -3, covered_points: 3, covered_by: forgiveness.id });
+    expect(forgiveness).toMatchObject({
+      points: 3,
+      source: "auto_forgiveness",
+      actor_id: null,
+      note: expect.stringContaining("negative_from_lost"),
+    });
+    expect(rows.reduce((sum, row) => sum + row.points, 0)).toBe(await totalOf());
+  });
+
+  it("auto-forgives an undo debit under negative_from_undos", async () => {
+    await configure({ negativeFromUndos: false });
+
+    await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "work_reversal",
+      points: -4,
+    });
+
+    expect(await totalOf()).toBe(0);
+    expect((await ledgerRows()).find((row) => row.kind === "forgiveness")).toMatchObject({
+      points: 4,
+      note: expect.stringContaining("negative_from_undos"),
+    });
+  });
+
+  it("turns both sub-sources off with the parent switch", async () => {
+    await configure({ negativeBalanceEnabled: false });
+
+    await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "loss_penalty",
+      points: -3,
+    });
+
+    expect(await totalOf()).toBe(0);
+    expect((await ledgerRows()).filter((row) => row.kind === "forgiveness")).toHaveLength(1);
+  });
+
+  it("leaves a debit alone when its source is on", async () => {
+    await configure({ negativeFromLost: true });
+
+    await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "loss_penalty",
+      points: -3,
+    });
+
+    expect(await totalOf()).toBe(-3);
+    expect((await ledgerRows()).filter((row) => row.kind === "forgiveness")).toHaveLength(0);
+  });
+
+  it("forgives only the new row, not points already re-earned", async () => {
+    await configure({ negativeFromLost: false });
+    await setTotal(2);
+
+    await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "loss_penalty",
+      points: -5,
+    });
+
+    expect(await totalOf()).toBe(0);
+    const debit = (await ledgerRows()).find((row) => row.kind === "loss_penalty")!;
+    expect(debit).toMatchObject({ points: -5, covered_points: 3 });
+  });
+
+  it("leaves prior debt untouched when a new debit is auto-forgiven", async () => {
+    await configure({ negativeFromLost: true });
+    await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "loss_penalty",
+      points: -2,
+      jobId: "job-old",
+    });
+    await configure({ negativeFromLost: false });
+
+    await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "loss_penalty",
+      points: -5,
+      jobId: "job-new",
+    });
+
+    expect(await totalOf()).toBe(-2);
+    const rows = await ledgerRows();
+    const oldDebit = rows.find((row) => row.job_id === "job-old")!;
+    const newDebit = rows.find((row) => row.job_id === "job-new")!;
+    expect(oldDebit).toMatchObject({ points: -2, covered_points: 0 });
+    expect(newDebit).toMatchObject({ points: -5, covered_points: 5 });
+    expect(rows.reduce((sum, row) => sum + row.points, 0)).toBe(await totalOf());
   });
 
   it("keeps the ledger sum equal to the cached total after a mix", async () => {

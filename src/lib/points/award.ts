@@ -14,6 +14,8 @@
  */
 import { getDb, withTx } from "@/db";
 import { getHouseholdPointsSettings } from "./settings";
+import { categoryForNegativeKind, negativeSourceAllowed } from "./ledger";
+import { allocateCoverageToRow } from "./coverage";
 
 export type LedgerKind =
   | "work"
@@ -68,6 +70,7 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
 
   const write = async (db: any): Promise<AwardResult> => {
     const ledgerId = `pl-${crypto.randomUUID()}`;
+    const createdAt = input.now ?? new Date().toISOString();
     const created = (await db
       .prepare(
         `INSERT INTO points_ledger
@@ -89,7 +92,7 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
         input.actorId ?? null,
         input.source ?? null,
         input.note ?? null,
-        input.now ?? new Date().toISOString(),
+        createdAt,
       )) as any;
 
     // A unique conflict is a no-op on purpose: the award already exists, so the
@@ -104,6 +107,48 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
       .run(created.points, input.userId, input.householdId);
     if (moved.changes === 0) {
       throw new Error("awardPoints: membership vanished while awarding points");
+    }
+
+    // Automatic forgiveness: a new debit whose source is switched off is
+    // immediately offset, but only by its own amount. Pre-existing debt in the
+    // same or another category stays; the balance may remain negative.
+    const category = categoryForNegativeKind(input.kind);
+    if (created.points < 0 && category && !negativeSourceAllowed(settings, category)) {
+      const balanceRow = (await db
+        .prepare(
+          `SELECT points_total FROM memberships WHERE user_id = ? AND household_id = ?`,
+        )
+        .get(input.userId, input.householdId)) as any;
+      const balanceAfter = balanceRow?.points_total ?? 0;
+      const refund = Math.min(Math.abs(created.points), Math.max(0, -balanceAfter));
+      if (refund > 0) {
+        const forgivenessId = `pl-${crypto.randomUUID()}`;
+        const flag = category === "lost" ? "negative_from_lost" : "negative_from_undos";
+        await db
+          .prepare(
+            `INSERT INTO points_ledger
+               (id, household_id, user_id, kind, points, cycle, source, note, created_at)
+             VALUES (?, ?, ?, 'forgiveness', ?, 0, 'auto_forgiveness', ?, ?)`,
+          )
+          .run(
+            forgivenessId,
+            input.householdId,
+            input.userId,
+            refund,
+            `Auto-forgiveness: ${flag} is disabled`,
+            createdAt,
+          );
+        const refunded = await db
+          .prepare(
+            `UPDATE memberships SET points_total = points_total + ?
+              WHERE user_id = ? AND household_id = ?`,
+          )
+          .run(refund, input.userId, input.householdId);
+        if (refunded.changes === 0) {
+          throw new Error("awardPoints: membership vanished during automatic forgiveness");
+        }
+        await allocateCoverageToRow(db, created.id, refund, forgivenessId);
+      }
     }
 
     return { awarded: true, ledgerId: created.id, pointsAwarded: created.points };
