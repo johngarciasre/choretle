@@ -90,8 +90,13 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ reviewI
       if (!canApprove(auth)) {
         return NextResponse.json({ error: "Parent or helper access required" }, { status: 403 });
       }
-      // "I did it and I approve it" is refused even for a leader (§6).
-      if (auth.userId === job.assigned_to) {
+      // "I did it and I approve it" is refused even for a leader (§6). A legacy
+      // unassigned submission has no `assigned_to`, so its pending asker is the
+      // worker whose own approval would pay them.
+      if (
+        auth.userId === job.assigned_to ||
+        (!job.assigned_to && auth.userId === review.requested_by)
+      ) {
         return NextResponse.json({ error: "You cannot approve your own work" }, { status: 403 });
       }
       // A submission review is a proposal about the `under_review` state. The

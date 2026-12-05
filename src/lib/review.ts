@@ -240,7 +240,10 @@ export async function applyReview(
         options.source !== "system" &&
         options.actorId &&
         job &&
-        job.assigned_to !== options.actorId
+        job.assigned_to !== options.actorId &&
+        // A legacy unassigned submission has no owner to compare, but the
+        // requester approving it is still self-dealing (the route 403s it).
+        !(job.assigned_to === null && options.actorId === review.requested_by)
       ) {
         const settings = await getHouseholdPointsSettings(review.household_id, db);
         if (settings.feesEnabled) {
