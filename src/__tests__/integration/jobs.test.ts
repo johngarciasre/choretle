@@ -329,7 +329,7 @@ describe("Jobs API Integration", () => {
 
   it("POST /api/jobs keeps the leader's points on a one-off with a slateTaskId", async () => {
     const harness = new TestHarness();
-    const { householdId } = await signInAndGetHousehold(harness);
+    await signInAndGetHousehold(harness);
     const slateTaskId = await seedSlateTask(harness, "One-off slate task", 5);
 
     // §2.1: a one-off assignment changes the job's base for that occurrence only.

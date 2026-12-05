@@ -220,7 +220,12 @@ describe("audit regressions", () => {
   it("does not expose a status writer that bypasses completeJob", async () => {
     // Completion has exactly one implementation (`completeJob`), which owns the
     // pay-once guard, `completed_at` and history. A second writer that marks a
-    // job done without paying it makes terminal, unpayable work.
-    expect("updateJobStatus" in dbService).toBe(false);
+    // job done without paying it makes terminal, unpayable work. Transitions
+    // live only in `src/lib/jobStatus.ts`, and points are not calculated here.
+    for (const name of ["updateJobStatus", "canTransition", "getValidNextStatuses", "calculateJobPoints"]) {
+      expect(name in dbService, name).toBe(false);
+    }
+    // P1/P2 routes this through the award helper; it is not dead yet.
+    expect("updateUserPoints" in dbService).toBe(true);
   });
 });

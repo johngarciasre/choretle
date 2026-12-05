@@ -16,32 +16,6 @@ async function ensureDb(): Promise<any> {
 
 function nowISO(): string { return new Date().toISOString(); }
 
-export async function canTransition(currentStatus: string, nextStatus: string): Promise<boolean> {
-  const validTransitions: Record<string, string[]> = {
-    todo: ["doing", "done"],
-    doing: ["done", "todo", "under_review"],
-    under_review: ["doing", "done"],
-  };
-  return (validTransitions[currentStatus] || []).includes(nextStatus);
-}
-
-export async function getValidNextStatuses(status: string): Promise<string[]> {
-  const validTransitions: Record<string, string[]> = {
-    todo: ["doing", "done"],
-    doing: ["done", "todo", "under_review"],
-    under_review: ["doing", "done"],
-  };
-  return validTransitions[status] || [];
-}
-
-export async function calculateJobPoints(jobData: any): Promise<number> {
-  if (!jobData) return 0;
-  const basePoints = jobData.points || 0;
-  let multiplier = 1;
-  if (jobData.status === "done") multiplier = 1.5;
-  return Math.round(basePoints * multiplier);
-}
-
 // ─── Families ────────────────────────────────────────────────────────
 export async function getHouseholdById(id: string) {
   const rawDb = await ensureDb();
