@@ -6,9 +6,13 @@
  * `done` job (history and points) or a concurrent winner is out of reach, and a
  * pending takeover freezes the job until it is decided.
  *
- * P2 will read `isPenaltyLossReason` to decide which losses carry a penalty or
- * a loss fee. P0 writes no points here: administrative losses are neutral.
+ * P2 applies the worker penalty and the loss assignment fee for penalty-eligible
+ * reasons. Administrative losses stay neutral. Both awards use the caller's
+ * `db`, so the status, history and ledger commit together.
  */
+import { awardPoints } from "@/lib/points/award";
+import { assignmentFee, lossPenalty } from "@/lib/points/score";
+import { getHouseholdPointsSettings } from "@/lib/points/settings";
 
 /** Why a job was retired. Recorded verbatim in `job_history.details`. */
 export type LossReason = "superseded" | "slate_inactive" | "stale" | "removed_from_slate";
@@ -42,10 +46,13 @@ export async function resolveLostJob(
             SELECT 1 FROM reviews r
              WHERE r.job_id = jobs.id AND r.kind = 'takeover' AND r.status = 'pending'
           )
-        RETURNING id`,
+        RETURNING id, assigned_to, assigned_by, points_base, points_adjustment,
+                  completion_cycle, list_id`,
     )
     .all(now, jobId)) as any[];
   if (updated.length === 0) return false;
+
+  const job = updated[0];
 
   await db
     .prepare(
@@ -53,5 +60,61 @@ export async function resolveLostJob(
        VALUES (?, ?, 'lost', ?, NULL, ?)`,
     )
     .run(`jh-${crypto.randomUUID()}`, jobId, reason, now);
+
+  if (isPenaltyLossReason(reason)) {
+    const list = (await db
+      .prepare(`SELECT household_id FROM lists WHERE id = ?`)
+      .get(job.list_id)) as any;
+    if (list?.household_id) {
+      const settings = await getHouseholdPointsSettings(list.household_id, db);
+      const cycle = job.completion_cycle ?? 0;
+
+      if (settings.penaltiesEnabled && job.assigned_to) {
+        let penalty = lossPenalty(
+          job.points_base ?? 0,
+          job.points_adjustment ?? 0,
+          settings.lossPenaltyPct,
+        );
+        if (job.assigned_by && job.assigned_by === job.assigned_to) {
+          penalty += settings.selfAssignLossExtraPoints;
+        }
+        if (penalty > 0) {
+          await awardPoints({
+            db,
+            householdId: list.household_id,
+            userId: job.assigned_to,
+            kind: "loss_penalty",
+            points: -penalty,
+            jobId,
+            cycle,
+            source: "loss",
+            note: `Lost (${reason})`,
+          });
+        }
+      }
+
+      // A self-assigned loss pays no fee; a rotation/system job has nobody to pay.
+      if (settings.feesEnabled && job.assigned_by && job.assigned_by !== job.assigned_to) {
+        const fee = assignmentFee(
+          (job.points_base ?? 0) + (job.points_adjustment ?? 0),
+          settings.assignmentFeePct,
+        );
+        if (fee > 0) {
+          await awardPoints({
+            db,
+            householdId: list.household_id,
+            userId: job.assigned_by,
+            kind: "assignment",
+            points: fee,
+            jobId,
+            cycle,
+            source: "loss",
+            note: `Loss assignment fee (${reason})`,
+          });
+        }
+      }
+    }
+  }
+
   return true;
 }

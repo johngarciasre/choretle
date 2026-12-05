@@ -156,8 +156,9 @@ describe("retirement: repeating work (D4)", () => {
     expect(untouched.completed_at).toBeTruthy();
     expect((await historyFor(trash.id)).filter((row) => row.action === "lost")).toHaveLength(0);
 
-    // Lost work awards nothing: only the completed chore paid out.
-    expect(await pointsOf(userId)).toBe(2);
+    // The completed chore paid 2; the lost chore added its worker penalty
+    // (ceil(2 × 25%) = 1) as a negative row.
+    expect(await pointsOf(userId)).toBe(1);
   });
 
   it("writes a job_history row with the reason, so 'where did my chore go' is answerable", async () => {
