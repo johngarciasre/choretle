@@ -148,10 +148,12 @@ on conflict (household_id) do nothing;
 
 -- ─── Backfill: review provenance ────────────────────────────────────────────
 --
--- Only undecided provenance is migrated, so a re-run cannot overwrite a role or
--- a user id that is already set. Reviewer-less rows are system decisions: there
--- is no human to name. The CASE expressions read the old row, so assigning
--- decision_source in the same UPDATE is safe.
+-- Only **decided** provenance is migrated, so a pending review keeps a NULL
+-- role and source until `applyReview` decides it. A re-run cannot overwrite a
+-- role or a user id that is already set. When the old label cannot name a human
+-- (a system decision, or no reviewer), `reviewer_id` is cleared with the source
+-- so the two agree. The CASE expressions read the old row, so assigning
+-- `decision_source`/`reviewer_id` in the same UPDATE is safe.
 update reviews
    set decision_role = case
          when decision_source = 'system' then 'system'
@@ -170,8 +172,14 @@ update reviews
          when decision_source = 'system' then null
          when reviewer_id is null then null
          else reviewer_id
+       end,
+       reviewer_id = case
+         when decision_source = 'system' then null
+         when reviewer_id is null then null
+         else reviewer_id
        end
- where decision_role is null;
+ where decision_role is null
+   and status <> 'pending';
 
 alter table reviews drop constraint if exists reviews_decision_role_check;
 alter table reviews add constraint reviews_decision_role_check

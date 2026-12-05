@@ -1,5 +1,6 @@
 /**
- * P0 of the ownership-reviews plan: migration 005.
+ * P0 of the ownership-reviews plan: migration 005, with the current head (006)
+ * re-run checked at the end.
  *
  * Schema-level assertions only: every column the review writers read, the three
  * checks, the partial unique index that stops a second pending request of one
@@ -46,7 +47,7 @@ async function insertReview(overrides: Record<string, any> = {}): Promise<Record
   return row;
 }
 
-describe("reviews schema (migration 005)", () => {
+describe("reviews schema (migrations 005 and 006)", () => {
   beforeEach(async () => {
     await resetDb();
   });

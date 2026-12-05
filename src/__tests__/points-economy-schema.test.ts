@@ -330,33 +330,81 @@ describe("points economy schema (migration 006)", () => {
     await seedMembership("m-helper", "hh-points", "u-helper", "helper", 0);
     await seedMembership("m-other", "hh-points", "u-other", "child", 0);
 
-    const leader = await seedReview({ decision_source: "leader", reviewer_id: "u-leader" });
-    const helper = await seedReview({ decision_source: "leader", reviewer_id: "u-helper" });
-    const owner = await seedReview({ decision_source: "owner", reviewer_id: "u-other" });
-    const requester = await seedReview({ decision_source: "requester", reviewer_id: "u-other" });
-    const system = await seedReview({ decision_source: "system", reviewer_id: null });
-    const orphan = await seedReview({ decision_source: null, reviewer_id: null });
-    const orphanOwner = await seedReview({ decision_source: "owner", reviewer_id: null });
+    const leader = await seedReview({ status: "approved", decision_source: "leader", reviewer_id: "u-leader" });
+    const helper = await seedReview({ status: "approved", decision_source: "leader", reviewer_id: "u-helper" });
+    const owner = await seedReview({ status: "approved", decision_source: "owner", reviewer_id: "u-other" });
+    const requester = await seedReview({ status: "rejected", decision_source: "requester", reviewer_id: "u-other" });
+    const system = await seedReview({ status: "cancelled", decision_source: "system", reviewer_id: null });
+    const orphan = await seedReview({ status: "expired", decision_source: null, reviewer_id: null });
+    const orphanOwner = await seedReview({ status: "approved", decision_source: "owner", reviewer_id: null });
+    // A legacy system label can still carry a reviewer id; the backfill must
+    // clear it so source and reviewer agree.
+    const systemWithReviewer = await seedReview({
+      status: "approved",
+      decision_source: "system",
+      reviewer_id: "u-other",
+    });
+    // Pending rows are not provenance yet: they must stay NULL until decided.
+    const pendingPlain = await seedReview({ status: "pending", decision_source: null, reviewer_id: null });
+    const pendingSpurious = await seedReview({
+      status: "pending",
+      decision_source: "leader",
+      reviewer_id: "u-leader",
+    });
 
     await getDb()!.exec(migrationSql());
 
     const byId = async (id: string) =>
       (await getDb()!
-        .prepare(`SELECT decision_role, decision_source FROM reviews WHERE id = ?`)
+        .prepare(`SELECT status, decision_role, decision_source, reviewer_id FROM reviews WHERE id = ?`)
         .get(id)) as any;
 
     expect(await byId(leader)).toMatchObject({ decision_role: "leader", decision_source: "u-leader" });
     expect(await byId(helper)).toMatchObject({ decision_role: "helper", decision_source: "u-helper" });
     expect(await byId(owner)).toMatchObject({ decision_role: "owner", decision_source: "u-other" });
     expect(await byId(requester)).toMatchObject({ decision_role: "requester", decision_source: "u-other" });
-    expect(await byId(system)).toMatchObject({ decision_role: "system", decision_source: null });
-    expect(await byId(orphan)).toMatchObject({ decision_role: "system", decision_source: null });
+    expect(await byId(system)).toMatchObject({
+      decision_role: "system",
+      decision_source: null,
+      reviewer_id: null,
+    });
+    expect(await byId(orphan)).toMatchObject({
+      decision_role: "system",
+      decision_source: null,
+      reviewer_id: null,
+    });
     // No reviewer means no human to name, whatever the old label said.
-    expect(await byId(orphanOwner)).toMatchObject({ decision_role: "system", decision_source: null });
+    expect(await byId(orphanOwner)).toMatchObject({
+      decision_role: "system",
+      decision_source: null,
+      reviewer_id: null,
+    });
+    expect(await byId(systemWithReviewer)).toMatchObject({
+      decision_role: "system",
+      decision_source: null,
+      reviewer_id: null,
+    });
+    expect(await byId(pendingPlain)).toMatchObject({
+      decision_role: null,
+      decision_source: null,
+      reviewer_id: null,
+    });
+    // A pending row is left exactly as it was, even with nonsense provenance.
+    expect(await byId(pendingSpurious)).toMatchObject({
+      decision_role: null,
+      decision_source: "leader",
+      reviewer_id: "u-leader",
+    });
 
-    // A re-run leaves an already-decided row alone.
+    // A re-run leaves an already-decided row alone and never touches a pending one.
     await getDb()!.exec(migrationSql());
     expect(await byId(helper)).toMatchObject({ decision_role: "helper", decision_source: "u-helper" });
-    expect(await byId(orphan)).toMatchObject({ decision_role: "system", decision_source: null });
+    expect(await byId(orphan)).toMatchObject({ decision_role: "system", decision_source: null, reviewer_id: null });
+    expect(await byId(pendingPlain)).toMatchObject({ decision_role: null, decision_source: null });
+    expect(await byId(pendingSpurious)).toMatchObject({
+      decision_role: null,
+      decision_source: "leader",
+      reviewer_id: "u-leader",
+    });
   });
 });
