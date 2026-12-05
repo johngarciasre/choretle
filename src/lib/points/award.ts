@@ -4,10 +4,15 @@
  * A ledger row is the record; `memberships.points_total` is a cache of the sum.
  * The unique indexes on `points_ledger` are the idempotency: a second award for
  * the same `(job_id, kind, cycle)` or `(review_id, kind)` inserts nothing and
- * changes no total. This helper never opens its own transaction, so P2 can pass
- * a transaction handle and keep the ledger row and its side effects atomic.
+ * changes no total.
+ *
+ * A caller that passes `db` owns the transaction: the insert and the membership
+ * update run on that handle, and a membership update that moves no row throws so
+ * the caller's transaction rolls back. Without `db`, the helper owns a
+ * transaction of its own, so the ledger row and the cache cannot disagree after
+ * a failure part-way through.
  */
-import { getDb } from "@/db";
+import { getDb, withTx } from "@/db";
 import { getHouseholdPointsSettings } from "./settings";
 
 export type LedgerKind =
@@ -48,47 +53,61 @@ export interface AwardResult {
 const NO_AWARD: AwardResult = { awarded: false, ledgerId: null, pointsAwarded: 0 };
 
 export async function awardPoints(input: AwardInput): Promise<AwardResult> {
-  const db = input.db ?? getDb();
-  if (!db) return NO_AWARD;
+  const rootDb = input.db ?? getDb();
+  if (!rootDb) return NO_AWARD;
 
-  const settings = await getHouseholdPointsSettings(input.householdId, db);
+  const settings = await getHouseholdPointsSettings(input.householdId, rootDb);
   if (!settings.pointsEnabled) return NO_AWARD;
 
-  const ledgerId = `pl-${crypto.randomUUID()}`;
-  const created = (await db
-    .prepare(
-      `INSERT INTO points_ledger
-         (id, household_id, user_id, job_id, review_id, kind, points, cycle,
-          actor_id, source, note, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT DO NOTHING
-       RETURNING id, points`,
-    )
-    .get(
-      ledgerId,
-      input.householdId,
-      input.userId,
-      input.jobId ?? null,
-      input.reviewId ?? null,
-      input.kind,
-      input.points,
-      input.cycle ?? 0,
-      input.actorId ?? null,
-      input.source ?? null,
-      input.note ?? null,
-      input.now ?? new Date().toISOString(),
-    )) as any;
+  // There is no cache to move for a person outside this household; writing the
+  // ledger row anyway would break the sum invariant immediately.
+  const member = await rootDb
+    .prepare(`SELECT 1 FROM memberships WHERE user_id = ? AND household_id = ?`)
+    .get(input.userId, input.householdId);
+  if (!member) return NO_AWARD;
 
-  // A unique conflict is a no-op on purpose: the award already exists, so the
-  // cache must not move again.
-  if (!created) return NO_AWARD;
+  const write = async (db: any): Promise<AwardResult> => {
+    const ledgerId = `pl-${crypto.randomUUID()}`;
+    const created = (await db
+      .prepare(
+        `INSERT INTO points_ledger
+           (id, household_id, user_id, job_id, review_id, kind, points, cycle,
+            actor_id, source, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING
+         RETURNING id, points`,
+      )
+      .get(
+        ledgerId,
+        input.householdId,
+        input.userId,
+        input.jobId ?? null,
+        input.reviewId ?? null,
+        input.kind,
+        input.points,
+        input.cycle ?? 0,
+        input.actorId ?? null,
+        input.source ?? null,
+        input.note ?? null,
+        input.now ?? new Date().toISOString(),
+      )) as any;
 
-  await db
-    .prepare(
-      `UPDATE memberships SET points_total = points_total + ?
-        WHERE user_id = ? AND household_id = ?`,
-    )
-    .run(created.points, input.userId, input.householdId);
+    // A unique conflict is a no-op on purpose: the award already exists, so the
+    // cache must not move again.
+    if (!created) return NO_AWARD;
 
-  return { awarded: true, ledgerId: created.id, pointsAwarded: created.points };
+    const moved = await db
+      .prepare(
+        `UPDATE memberships SET points_total = points_total + ?
+          WHERE user_id = ? AND household_id = ?`,
+      )
+      .run(created.points, input.userId, input.householdId);
+    if (moved.changes === 0) {
+      throw new Error("awardPoints: membership vanished while awarding points");
+    }
+
+    return { awarded: true, ledgerId: created.id, pointsAwarded: created.points };
+  };
+
+  return input.db ? write(input.db) : withTx(write);
 }

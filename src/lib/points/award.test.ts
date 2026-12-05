@@ -2,7 +2,7 @@
  * P1b: the award helper writes one ledger row and moves the cached total once.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { resetDb, getDb } from "@/db";
+import { resetDb, getDb, withTx } from "@/db";
 import { awardPoints } from "./award";
 
 async function seedHousehold(id = "hh-award"): Promise<void> {
@@ -147,6 +147,46 @@ describe("awardPoints", () => {
     });
 
     expect(result).toEqual({ awarded: false, ledgerId: null, pointsAwarded: 0 });
+    expect(await ledgerRows()).toHaveLength(0);
+    expect(await totalOf()).toBe(0);
+  });
+
+  it("writes nothing for a user who is not a member of the household", async () => {
+    const result = await awardPoints({
+      householdId: "hh-award",
+      userId: "u-outsider",
+      kind: "assignment",
+      points: 5,
+      jobId: "job-outsider",
+    });
+
+    expect(result).toEqual({ awarded: false, ledgerId: null, pointsAwarded: 0 });
+    expect(await ledgerRows()).toHaveLength(0);
+    expect(await totalOf()).toBe(0);
+  });
+
+  it("throws and rolls back when the membership update moves no row", async () => {
+    await expect(
+      withTx(async (tx) => {
+        const failingUpdate = {
+          prepare(sql: string) {
+            if (sql.includes("UPDATE memberships")) {
+              return { run: async () => ({ changes: 0, rowCount: 0 }) };
+            }
+            return tx.prepare(sql);
+          },
+        };
+        return awardPoints({
+          db: failingUpdate,
+          householdId: "hh-award",
+          userId: "u-award",
+          kind: "work",
+          points: 10,
+          jobId: "job-rollback",
+        });
+      }),
+    ).rejects.toThrow(/membership vanished/);
+
     expect(await ledgerRows()).toHaveLength(0);
     expect(await totalOf()).toBe(0);
   });
