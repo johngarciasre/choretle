@@ -97,21 +97,11 @@ async function POST(request: NextRequest) {
     }
 
     // No listId means a one-off chore, created directly instead of by a slate.
+    const forList = Boolean(body?.listId);
     let listId = body?.listId as string | undefined;
     if (!listId) {
-      if (!canAuthor(auth)) {
-        return NextResponse.json({ error: "Parent access required" }, { status: 403 });
-      }
       if (!String(body?.name || "").trim()) {
         return NextResponse.json({ error: "name is required" }, { status: 400 });
-      }
-      if (body?.assignedTo) {
-        const member = await rawDb.prepare(
-          `SELECT user_id FROM memberships WHERE user_id = ? AND household_id = ?`
-        ).get(body.assignedTo, auth.householdId);
-        if (!member) {
-          return NextResponse.json({ error: "assignedTo must be a member of your household" }, { status: 400 });
-        }
       }
       if (body?.dueDate && isNaN(new Date(body.dueDate).getTime())) {
         return NextResponse.json({ error: "Invalid due date" }, { status: 400 });
@@ -121,16 +111,47 @@ async function POST(request: NextRequest) {
       return NextResponse.json({ error: "List not found" }, { status: 404 });
     }
 
+    // Adding a chore to a generated list is authoring, exactly like creating a
+    // one-off. Without this a restricted session could post arbitrary points and
+    // an arbitrary assignee straight into a slate's list — a minting hole.
+    if (!canAuthor(auth)) {
+      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+    }
+
+    // Either branch may name an assignee, and it must be one of ours.
+    if (body?.assignedTo) {
+      const member = await rawDb.prepare(
+        `SELECT user_id FROM memberships WHERE user_id = ? AND household_id = ?`
+      ).get(body.assignedTo, auth.householdId);
+      if (!member) {
+        return NextResponse.json({ error: "assignedTo must be a member of your household" }, { status: 400 });
+      }
+    }
+
     // A job may point at a slate task, and that task must belong to this household.
-    if (body.slateTaskId && !await rawDb.prepare(
-      `SELECT st.id FROM slate_tasks st JOIN slates s ON s.id = st.slate_id WHERE st.id = ? AND s.household_id = ?`
-    ).get(body.slateTaskId, auth.householdId)) {
-      return NextResponse.json({ error: "slateTaskId must belong to your household" }, { status: 400 });
+    let slateTaskPoints: number | null = null;
+    if (body.slateTaskId) {
+      const slateTask = await rawDb.prepare(
+        `SELECT COALESCE(st.points_override, t.points, 0) AS points
+           FROM slate_tasks st
+           JOIN tasks t ON t.id = st.task_id
+           JOIN slates s ON s.id = st.slate_id
+          WHERE st.id = ? AND s.household_id = ?`
+      ).get(body.slateTaskId, auth.householdId) as any;
+      if (!slateTask) {
+        return NextResponse.json({ error: "slateTaskId must belong to your household" }, { status: 400 });
+      }
+      slateTaskPoints = Number(slateTask.points) || 0;
     }
 
     const now = new Date().toISOString();
     const jobId = `job-${crypto.randomUUID()}`;
-    const points = Number.isFinite(Number(body.points)) ? Math.trunc(Number(body.points)) : 0;
+    // A list job attached to a slate task takes that task's points; the client
+    // is never trusted with them. An ad-hoc job added to a leader's list keeps
+    // the leader's explicit amount, and a one-off keeps its current behaviour.
+    const points = forList && body.slateTaskId
+      ? slateTaskPoints ?? 0
+      : Number.isFinite(Number(body.points)) ? Math.trunc(Number(body.points)) : 0;
 
     await rawDb.prepare(
       `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, description, points, status, due_date, created_at, updated_at)

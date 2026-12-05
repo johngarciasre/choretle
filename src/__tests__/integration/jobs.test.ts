@@ -1,11 +1,47 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold, createListFixture } from "./fixtures";
+import {
+  signInAndGetHousehold,
+  signInAsChild,
+  createListFixture,
+  clearGeneratedLists,
+} from "./fixtures";
 
 async function pointsOf(userId: string): Promise<number> {
   const row = await getDb()!.prepare(`SELECT points_total FROM memberships WHERE user_id = ?`).get(userId) as any;
   return row?.points_total ?? 0;
+}
+
+/** A task wired to its own slate, optionally with a per-slate points override. */
+async function seedSlateTask(
+  harness: TestHarness,
+  name: string,
+  points: number,
+  override?: number,
+): Promise<string> {
+  const task = await harness.invokeHandler("/api/tasks", "POST", { name, points });
+  expect(task.status).toBe(200);
+  const slate = await harness.invokeHandler("/api/slates", "POST", { name: `${name} slate` });
+  expect(slate.status).toBe(201);
+  const set = await harness.invokeHandler(
+    "/api/slates/[slateId]/tasks", "PUT", { explicitTaskIds: [task.body.id] }, { slateId: slate.body.id },
+  );
+  expect(set.status).toBe(200);
+  // The tasks PUT reconciles today's list; this case seeds its own jobs.
+  await clearGeneratedLists(slate.body.id);
+  const row = await getDb()!.prepare(`SELECT id FROM slate_tasks WHERE slate_id = ?`).get(slate.body.id) as any;
+  if (override !== undefined) {
+    await getDb()!.prepare(`UPDATE slate_tasks SET points_override = ? WHERE id = ?`).run(override, row.id);
+  }
+  return row.id as string;
+}
+
+async function jobCountNamed(listId: string, name: string): Promise<number> {
+  const row = await getDb()!
+    .prepare(`SELECT count(*)::int AS n FROM jobs WHERE list_id = ? AND name = ?`)
+    .get(listId, name) as any;
+  return row.n;
 }
 
 describe("Jobs API Integration", () => {
@@ -86,6 +122,85 @@ describe("Jobs API Integration", () => {
 
     const res = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "banana" }, { jobId: created.body.id });
     expect(res.status).toBe(400);
+  });
+
+  it("POST /api/jobs with a listId refuses a child's arbitrary points and assignee", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const listId = await createListFixture(householdId);
+    const { harness: child, childId } = await signInAsChild(householdId);
+
+    const res = await child.invokeHandler("/api/jobs", "POST", {
+      listId,
+      name: "Self-awarded bonus",
+      points: 999,
+      assignedTo: childId,
+    });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("Parent access required");
+    expect(await jobCountNamed(listId, "Self-awarded bonus")).toBe(0);
+  });
+
+  it("POST /api/jobs with a listId refuses an assignee from another household", async () => {
+    const other = new TestHarness();
+    const otherIdentity = await signInAndGetHousehold(other, "other@choretle.dev");
+
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const listId = await createListFixture(householdId);
+
+    const res = await harness.invokeHandler("/api/jobs", "POST", {
+      listId,
+      name: "Foreign assignee",
+      points: 999,
+      assignedTo: otherIdentity.userId,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("assignedTo must be a member of your household");
+    expect(await jobCountNamed(listId, "Foreign assignee")).toBe(0);
+  });
+
+  it("POST /api/jobs with a listId derives points from the slate task, not the client", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const listId = await createListFixture(householdId);
+
+    const inherited = await seedSlateTask(harness, "Inherits task points", 5);
+    const overridden = await seedSlateTask(harness, "Has an override", 8, 3);
+    const zeroed = await seedSlateTask(harness, "Explicit zero", 8, 0);
+
+    const fromTask = await harness.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Inherits", points: 999, slateTaskId: inherited,
+    });
+    expect(fromTask.status).toBe(200);
+    expect(fromTask.body.points).toBe(5);
+
+    const fromOverride = await harness.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Overridden", points: 999, slateTaskId: overridden,
+    });
+    expect(fromOverride.status).toBe(200);
+    expect(fromOverride.body.points).toBe(3);
+
+    const fromZero = await harness.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Zeroed", points: 999, slateTaskId: zeroed,
+    });
+    expect(fromZero.status).toBe(200);
+    expect(fromZero.body.points).toBe(0);
+  });
+
+  it("POST /api/jobs with a listId keeps a leader's ad-hoc points", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const listId = await createListFixture(householdId);
+
+    const res = await harness.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Ad-hoc chore", points: 7,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.points).toBe(7);
   });
 
   it("GET /api/jobs does not leak another household's list", async () => {
