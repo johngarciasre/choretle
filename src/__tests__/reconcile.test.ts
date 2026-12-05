@@ -91,6 +91,13 @@ async function historyFor(jobId: string): Promise<any[]> {
     .all(jobId)) as any[];
 }
 
+async function pointsOf(userId: string): Promise<number> {
+  const row = (await getDb()!
+    .prepare(`SELECT points_total FROM memberships WHERE user_id = ?`)
+    .get(userId)) as any;
+  return row?.points_total ?? 0;
+}
+
 // ─── The five behaviours of §8 ──────────────────────────────────────
 
 describe("reconcile on slate edit (§8)", () => {
@@ -185,6 +192,10 @@ describe("reconcile on slate edit (§8)", () => {
     await saveTasks(harness, slateId, taskIds);
 
     const trash = (await todayJobs(slateId)).find((job) => job.name === "Trash");
+    // Give it an owner so "the loss moved no points" is measurable.
+    const assignee = await addHouseholdMember(householdId, "child", "Owner");
+    await getDb()!.prepare(`UPDATE jobs SET assigned_to = ? WHERE id = ?`).run(assignee, trash.id);
+    const pointsBefore = await pointsOf(assignee);
     const started = await harness.invokeHandler(
       "/api/jobs/[jobId]",
       "PUT",
@@ -203,6 +214,13 @@ describe("reconcile on slate edit (§8)", () => {
       action: "lost",
       details: REMOVED_FROM_SLATE,
     });
+    // `removed_from_slate` is administrative: no penalty, no fee, no movement.
+    expect(await pointsOf(assignee)).toBe(pointsBefore);
+
+    // A later edit that changes the task's points must not re-price lost work.
+    await getDb()!.prepare(`UPDATE tasks SET points = 99`).run();
+    await saveTasks(harness, slateId, [taskIds[1]]);
+    expect((await jobRow(trash.id)).points).toBe(trash.points);
   });
 
   it("never touches a done job, even when its task leaves the slate", async () => {
@@ -232,10 +250,16 @@ describe("reconcile on slate edit (§8)", () => {
 
     const row = await jobRow(trash.id);
     expect(row.status).toBe("done");
+    const originalPoints = row.points;
     const points = (await getDb()!
       .prepare(`SELECT points_total FROM memberships WHERE user_id = ? AND household_id = ?`)
       .get(userId, householdId)) as any;
     expect(points.points_total).toBe(2);
+
+    // A later edit that changes task points must not re-price done work.
+    await getDb()!.prepare(`UPDATE tasks SET points = 99`).run();
+    await saveTasks(harness, slateId, [taskIds[1]]);
+    expect((await jobRow(trash.id)).points).toBe(originalPoints);
   });
 
   it("is idempotent: a second reconcile adds, updates and removes nothing", async () => {

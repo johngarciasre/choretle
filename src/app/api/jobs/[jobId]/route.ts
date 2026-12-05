@@ -209,6 +209,18 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
       return NextResponse.json({ success: true, job: await jobPayload(grabbed) });
     }
 
+    // `done` and `lost` are closed: their owner and their price are history, not
+    // an editor's to move. Refuse both here, before the transition table turns a
+    // reassignment of closed work into a plausible-looking 400.
+    const changesAssignee = Boolean(assignedTo && assignedTo !== job.assigned_to);
+    const includesPoints = body.points !== undefined;
+    if ((job.status === "done" || job.status === "lost") && (changesAssignee || includesPoints)) {
+      return NextResponse.json(
+        { error: "Closed chores cannot be reassigned or re-priced." },
+        { status: 409 },
+      );
+    }
+
     if (!canTransition(job.status, status)) {
       return NextResponse.json(
         { error: `Invalid status change from "${job.status}" to "${status}"` },

@@ -6,7 +6,9 @@ import {
   signInAsChild,
   createListFixture,
   clearGeneratedLists,
+  addHouseholdMember,
 } from "./fixtures";
+import { retireJob } from "@/lib/retirement";
 
 async function pointsOf(userId: string): Promise<number> {
   const row = await getDb()!.prepare(`SELECT points_total FROM memberships WHERE user_id = ?`).get(userId) as any;
@@ -201,6 +203,62 @@ describe("Jobs API Integration", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.points).toBe(7);
+  });
+
+  it("PUT /api/jobs/[jobId] refuses to reassign a done chore", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const otherId = await addHouseholdMember(householdId, "child", "Other");
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "Finished chore", points: 5, assignedTo: userId,
+    });
+    const jobId = created.body.id;
+    const done = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+    expect(done.status).toBe(200);
+
+    const res = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing", assignedTo: otherId }, { jobId });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe("Closed chores cannot be reassigned or re-priced.");
+    const row = await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
+    expect(row.assigned_to).toBe(userId);
+    expect(row.points).toBe(5);
+  });
+
+  it("PUT /api/jobs/[jobId] refuses to reassign a lost chore", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const otherId = await addHouseholdMember(householdId, "child", "Other");
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "Abandoned chore", points: 5, assignedTo: userId,
+    });
+    const jobId = created.body.id;
+    expect(await retireJob(getDb()!, jobId, "superseded")).toBe(true);
+
+    const res = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing", assignedTo: otherId }, { jobId });
+
+    expect(res.status).toBe(409);
+    const row = await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
+    expect(row.status).toBe("lost");
+    expect(row.assigned_to).toBe(userId);
+    expect(row.points).toBe(5);
+  });
+
+  it("PUT /api/jobs/[jobId] refuses to re-price a done chore", async () => {
+    const harness = new TestHarness();
+    const { userId } = await signInAndGetHousehold(harness);
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "Priced chore", points: 5, assignedTo: userId,
+    });
+    const jobId = created.body.id;
+    await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+
+    const res = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing", points: 999 }, { jobId });
+
+    expect(res.status).toBe(409);
+    const row = await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
+    expect(row.points).toBe(5);
+    expect(await pointsOf(userId)).toBe(5);
   });
 
   it("GET /api/jobs does not leak another household's list", async () => {
