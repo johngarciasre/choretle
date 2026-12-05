@@ -218,8 +218,25 @@ async function PUT(request: NextRequest) {
       return NextResponse.json(completed.job);
     }
 
+    const now = new Date().toISOString();
     await rawDb.prepare(`UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?`)
-      .run(body.status, new Date().toISOString(), body.id);
+      .run(body.status, now, body.id);
+
+    // The legacy collection route must leave the same audit trail as the job
+    // route: the submitter of an `under_review` job is read back from here when
+    // a legacy submission has no completion review.
+    if (body.status !== job.status) {
+      await rawDb.prepare(
+        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(
+        `jh-${crypto.randomUUID()}`,
+        body.id,
+        `status_${job.status}_to_${body.status}`,
+        `Status changed from ${job.status} to ${body.status}`,
+        auth.userId,
+        now,
+      );
+    }
 
     const updated = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(body.id) as any;
     return NextResponse.json(updated);

@@ -68,9 +68,11 @@ describe("completing a pool chore", () => {
     expect(row.completed_at).toBeTruthy();
     expect(await pointsOf(childId)).toBe(12);
 
-    const actions = await historyActions(jobId);
-    expect(actions).toContain("claimed");
-    expect(actions).toContain("status_doing_to_done");
+    // A second completion is a no-op: `done` is terminal and the payout stayed once.
+    const again = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+    expect(again.status).toBe(400);
+    expect(await pointsOf(childId)).toBe(12);
+    expect((await historyActions(jobId)).filter((a) => a === "status_doing_to_done")).toHaveLength(1);
   });
 
   it("auto-claims when a todo pool chore is completed directly", async () => {
@@ -86,7 +88,84 @@ describe("completing a pool chore", () => {
     expect(row.status).toBe("done");
     expect(row.assigned_to).toBe(childId);
     expect(await pointsOf(childId)).toBe(4);
-    expect(await historyActions(created.body.id)).toContain("claimed");
+    expect(await historyActions(created.body.id)).toContain("status_todo_to_done");
+    expect(await historyActions(created.body.id)).not.toContain("claimed");
+  });
+
+  it("pays the completer, not a submitter whose review was rejected", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Sweep the porch", points: 7 });
+    const jobId = created.body.id;
+    const { harness: alice, childId: aliceId } = await signInAsChild(householdId);
+    const { harness: bob, childId: bobId } = await signInAsChild(householdId);
+
+    await alice.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    await alice.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+    const detail = await parent.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
+    const reviewId = detail.body.pendingReviews[0].id;
+    const rejected = await parent.invokeHandler("/api/reviews/[reviewId]", "PUT", { status: "rejected" }, { reviewId });
+    expect(rejected.status).toBe(200);
+    expect((await jobRow(jobId)).status).toBe("doing");
+
+    // The old submission is history. Bob did the work, so Bob is paid.
+    const done = await bob.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+
+    expect(done.status).toBe(200);
+    const row = await jobRow(jobId);
+    expect(row.status).toBe("done");
+    expect(row.assigned_to).toBe(bobId);
+    expect(await pointsOf(bobId)).toBe(7);
+    expect(await pointsOf(aliceId)).toBe(0);
+  });
+
+  it("falls back to the history submitter when under_review has no review row", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Hose the bins", points: 5 });
+    const jobId = created.body.id;
+    const { harness: child, childId } = await signInAsChild(householdId);
+
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    // The legacy collection route moves the status but creates no review row.
+    const submitted = await child.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "under_review" });
+    expect(submitted.status).toBe(200);
+    expect(await getDb()!.prepare(`SELECT count(*)::int AS n FROM reviews WHERE job_id = ?`).get(jobId))
+      .toMatchObject({ n: 0 });
+
+    const done = await parent.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "done" });
+
+    expect(done.status).toBe(200);
+    const row = await jobRow(jobId);
+    expect(row.status).toBe("done");
+    expect(row.assigned_to).toBe(childId);
+    expect(await pointsOf(childId)).toBe(5);
+    expect(await pointsOf(leaderId)).toBe(0);
+  });
+
+  it("refuses when a submitted job has no identifiable requester", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Orphan submission", points: 9 });
+    const jobId = created.body.id;
+    const { harness: child } = await signInAsChild(householdId);
+
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+    // A legacy/backfilled review with no asker, and no history to fall back on.
+    await getDb()!.prepare(`UPDATE reviews SET requested_by = NULL WHERE job_id = ? AND kind = 'completion'`).run(jobId);
+    await getDb()!.prepare(`DELETE FROM job_history WHERE job_id = ? AND action = 'status_doing_to_under_review'`).run(jobId);
+
+    const detail = await parent.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
+    const reviewId = detail.body.pendingReviews[0].id;
+    const approved = await parent.invokeHandler("/api/reviews/[reviewId]", "PUT", { status: "approved" }, { reviewId });
+    expect(approved.status).toBe(200);
+
+    expect((await jobRow(jobId)).status).toBe("under_review");
+    const members = (await getDb()!
+      .prepare(`SELECT points_total FROM memberships WHERE household_id = ?`)
+      .all(householdId)) as any[];
+    expect(members.every((m) => m.points_total === 0)).toBe(true);
   });
 
   it("pays the requester, never the approver, when a review is approved", async () => {

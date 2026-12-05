@@ -67,20 +67,49 @@ export async function completeJob(
   const now = new Date().toISOString();
 
   // A pool chore has no owner, and `done` is terminal: completing it without a
-  // claim used to leave nobody to pay. Claim it to the person who did the work:
-  // the requester of the completed submission if there is one, otherwise the
-  // actor. If neither exists there is no honest person to pay, so refuse rather
-  // than close a job that can never be paid.
+  // claim used to leave nobody to pay. Claim it to the person who did the work.
+  //
+  // Only a job that is actually in the submitted state may credit its requester.
+  // A rejected/withdrawn submission also leaves a `completion` review behind, so
+  // consulting reviews unconditionally would pay whoever submitted last time,
+  // not whoever did the work now. `requested_by` is nullable on legacy rows;
+  // those fall back to the submitter recorded in history, and if there is no
+  // identifiable person the completion is refused rather than paying the
+  // approver.
   let claimTarget: string | null = null;
   if (!before.assigned_to) {
-    const submission = (await db
-      .prepare(
-        `SELECT requested_by FROM reviews
-          WHERE job_id = ? AND kind = 'completion'
-          ORDER BY created_at DESC LIMIT 1`,
-      )
-      .get(jobId)) as any;
-    claimTarget = submission?.requested_by ?? options.actorId ?? null;
+    if (before.status === "under_review") {
+      // Pending covers the tick's auto-approval; approved covers a human
+      // decision, because `applyReview` decides the row before calling here.
+      const review = (await db
+        .prepare(
+          `SELECT requested_by FROM reviews
+            WHERE job_id = ? AND kind = 'completion'
+              AND status IN ('pending', 'approved')
+              AND requested_by IS NOT NULL
+            ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(jobId)) as any;
+      claimTarget = review?.requested_by ?? null;
+
+      if (!claimTarget) {
+        // The legacy collection route can move a job to `under_review` without
+        // writing a review row; its submitter is still in history.
+        const history = (await db
+          .prepare(
+            `SELECT user_id FROM job_history
+              WHERE job_id = ? AND action = 'status_doing_to_under_review'
+                AND user_id IS NOT NULL
+              ORDER BY created_at DESC LIMIT 1`,
+          )
+          .get(jobId)) as any;
+        claimTarget = history?.user_id ?? null;
+      }
+    } else {
+      // todo/doing: the actor completed it directly. Never a stale review.
+      claimTarget = options.actorId ?? null;
+    }
+
     if (!claimTarget) {
       logError(
         { jobId },
@@ -126,21 +155,6 @@ export async function completeJob(
     logError(
       { err: String(err), stack: (err as Error).stack, jobId },
       "[jobCompletion] O7 cleanup failed; completion still pays, pending reviews remain",
-    );
-  }
-
-  // The claim happened in the same statement that completed the job; record it
-  // before the completion row so the history reads in the order it occurred.
-  if (!before.assigned_to && updated.assigned_to) {
-    await db.prepare(
-      `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(
-      `jh-${crypto.randomUUID()}`,
-      jobId,
-      "claimed",
-      "Auto-claimed on completion",
-      claimTarget,
-      now,
     );
   }
 
