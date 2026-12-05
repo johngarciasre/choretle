@@ -227,6 +227,42 @@ describe("completing a pool chore", () => {
     }
   });
 
+  it("a collection send-back resolves the review so the next submitter is paid", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Scour the pan", points: 7 });
+    const jobId = created.body.id;
+    const { harness: alice, childId: aliceId } = await signInAsChild(householdId);
+    const { harness: bob, childId: bobId } = await signInAsChild(householdId);
+
+    await alice.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    await alice.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+
+    // Send Back through the legacy collection route must resolve Alice's row.
+    const sentBack = await parent.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "doing" });
+    expect(sentBack.status).toBe(200);
+
+    const resubmitted = await bob.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+    expect(resubmitted.status).toBe(200);
+    const pending = (await getDb()!
+      .prepare(`SELECT requested_by FROM reviews WHERE job_id = ? AND kind = 'completion' AND status = 'pending'`)
+      .all(jobId)) as any[];
+    expect(pending).toHaveLength(1);
+    expect(pending[0].requested_by).toBe(bobId);
+
+    const detail = await parent.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
+    const reviewId = detail.body.pendingReviews[0].id;
+    const approved = await parent.invokeHandler("/api/reviews/[reviewId]", "PUT", { status: "approved" }, { reviewId });
+    expect(approved.status).toBe(200);
+
+    const row = await jobRow(jobId);
+    expect(row.status).toBe("done");
+    expect(row.assigned_to).toBe(bobId);
+    expect(await pointsOf(bobId)).toBe(7);
+    expect(await pointsOf(aliceId)).toBe(0);
+    expect(await pointsOf(leaderId)).toBe(0);
+  });
+
   it("pays the requester when the tick auto-approves an unassigned submission", async () => {
     const parent = new TestHarness();
     const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);

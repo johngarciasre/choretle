@@ -6,6 +6,7 @@ import { verifyAuth, canAuthor, isRestrictedSession } from "@/lib/auth";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
 import { advanceJobStatus } from "@/lib/jobAssignment";
+import { applyReview } from "@/lib/review";
 
 /** A list is only usable when it belongs to the caller's household. */
 async function listBelongsToHousehold(rawDb: any, listId: string, householdId: string): Promise<boolean> {
@@ -229,6 +230,32 @@ async function PUT(request: NextRequest) {
     }
 
     const now = new Date().toISOString();
+
+    // Send Back is a decision, not a bare status change: resolve the pending
+    // completion proposal through the one writer, exactly as the job route
+    // does. A bare write would leave a stale pending row, and the next
+    // resubmission's `ON CONFLICT DO NOTHING` would keep paying the old asker.
+    if (job.status === "under_review" && body.status === "doing") {
+      const pending = (await rawDb
+        .prepare(
+          `SELECT id, requested_by FROM reviews WHERE job_id = ? AND kind = 'completion' AND status = 'pending'`,
+        )
+        .get(body.id)) as any;
+      if (pending) {
+        const decision = await applyReview(pending.id, "rejected", {
+          actorId: auth.userId,
+          source: auth.userId === pending.requested_by ? "requester" : "leader",
+          reason: "sent back",
+        });
+        if (decision.applied) {
+          const refreshed = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(body.id) as any;
+          return NextResponse.json(refreshed);
+        }
+        // Raced: somebody decided the row first. Fall through to the guarded
+        // advance, which answers 409 against the now-changed job.
+      }
+    }
+
     // Re-assert the status read above: a job that completed or was retired in
     // between must not be moved back open by a stale request.
     const advanced = await advanceJobStatus(rawDb, body.id, job.status, body.status, now);
