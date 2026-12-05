@@ -169,6 +169,29 @@ describe("completing a pool chore", () => {
     expect(members.every((m) => m.points_total === 0)).toBe(true);
   });
 
+  it("recovers a refused submission with a generic send-back", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Stuck submission", points: 9 });
+    const jobId = created.body.id;
+    const { harness: child } = await signInAsChild(householdId);
+
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+    await getDb()!.prepare(`UPDATE reviews SET requested_by = NULL WHERE job_id = ? AND kind = 'completion'`).run(jobId);
+    await getDb()!.prepare(`DELETE FROM job_history WHERE job_id = ? AND action = 'status_doing_to_under_review'`).run(jobId);
+
+    const detail = await parent.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
+    const reviewId = detail.body.pendingReviews[0].id;
+    await parent.invokeHandler("/api/reviews/[reviewId]", "PUT", { status: "approved" }, { reviewId });
+    expect((await jobRow(jobId)).status).toBe("under_review");
+
+    // The refusal leaves no pending row; the ordinary send-back must still work.
+    const sentBack = await parent.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    expect(sentBack.status).toBe(200);
+    expect((await jobRow(jobId)).status).toBe("doing");
+  });
+
   it("pays the requester, never the approver, when a review is approved", async () => {
     const parent = new TestHarness();
     const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);

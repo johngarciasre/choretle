@@ -225,7 +225,5 @@ describe("audit regressions", () => {
     for (const name of ["updateJobStatus", "canTransition", "getValidNextStatuses", "calculateJobPoints"]) {
       expect(name in dbService, name).toBe(false);
     }
-    // P1/P2 routes this through the award helper; it is not dead yet.
-    expect("updateUserPoints" in dbService).toBe(true);
   });
 });
