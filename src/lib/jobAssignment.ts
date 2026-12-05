@@ -13,17 +13,46 @@
 const OPEN_STATUSES = new Set(["todo", "doing", "under_review"]);
 
 /** Move an open job to a new owner, only if it is still in `expectedStatus`. */
+export interface ReassignUpdate {
+  /** The human who made the assignment; NULL is reserved for system paths. */
+  assignedBy: string;
+  /** Present only when a `todo` job is being re-priced. */
+  pointsBase?: number;
+  pointsAdjustment?: number;
+  pointsBonusPct?: number;
+  points?: number;
+}
+
 export async function reassignJob(
   db: any,
   jobId: string,
   assignedTo: string,
   expectedStatus: string,
   now: string = new Date().toISOString(),
+  update?: ReassignUpdate,
 ): Promise<boolean> {
   if (!OPEN_STATUSES.has(expectedStatus)) return false;
+
+  const fields = ["assigned_to = ?", "updated_at = ?"];
+  const values: any[] = [assignedTo, now];
+  if (update) {
+    fields.splice(1, 0, "assigned_by = ?");
+    values.splice(1, 0, update.assignedBy);
+    if (update.points !== undefined) {
+      fields.push("points_base = ?", "points_adjustment = ?", "points_bonus_pct = ?", "points = ?");
+      values.push(
+        update.pointsBase ?? 0,
+        update.pointsAdjustment ?? 0,
+        update.pointsBonusPct ?? 0,
+        update.points,
+      );
+    }
+  }
+  values.push(jobId, expectedStatus);
+
   const result = await db
-    .prepare(`UPDATE jobs SET assigned_to = ?, updated_at = ? WHERE id = ? AND status = ?`)
-    .run(assignedTo, now, jobId, expectedStatus);
+    .prepare(`UPDATE jobs SET ${fields.join(", ")} WHERE id = ? AND status = ?`)
+    .run(...values);
   return result.changes > 0;
 }
 

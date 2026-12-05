@@ -7,8 +7,10 @@ import { seesHouseholdBoard } from "@/lib/boardScope";
 import { getHouseholdBoardSettings } from "@/lib/db/service";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
-import { reassignJob } from "@/lib/jobAssignment";
+import { reassignJob, type ReassignUpdate } from "@/lib/jobAssignment";
 import { applyReview, cancelPendingTakeoversForJob } from "@/lib/review";
+import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
+import { resolveJobPoints } from "@/lib/points/score";
 
 async function verifyLocalAuth(request: NextRequest): Promise<AuthResult | { error: string }> {
   const auth = await verifyAuth(request);
@@ -197,9 +199,28 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     // Grabbing an unassigned chore: the WHERE clause keeps the check and the
     // write in one step, so two kids racing for it cannot both win.
     if (claim) {
+      const pricing = await loadPricingContext(
+        rawDb,
+        authResult.householdId,
+        job.slate_task_id ? [job.slate_task_id] : [],
+      );
+      const price = pricingFor(pricing)(job.slate_task_id ?? "", authResult.userId);
+      const pointsBase = job.points_base ?? 0;
       const claimed = await rawDb.prepare(
-        `UPDATE jobs SET assigned_to = ?, updated_at = ? WHERE id = ? AND assigned_to IS NULL AND status = 'todo'`
-      ).run(authResult.userId, now, jobId);
+        `UPDATE jobs
+            SET assigned_to = ?, assigned_by = ?,
+                points_adjustment = ?, points_bonus_pct = ?,
+                points = ?, updated_at = ?
+          WHERE id = ? AND assigned_to IS NULL AND status = 'todo'`
+      ).run(
+        authResult.userId,
+        authResult.userId,
+        price.adjustment,
+        price.boostPct,
+        resolveJobPoints(pointsBase, price.adjustment, price.boostPct),
+        now,
+        jobId,
+      );
       if (claimed.changes === 0) {
         return NextResponse.json({ error: "This chore has already been grabbed." }, { status: 409 });
       }
@@ -243,7 +264,28 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     // re-asserts the status read above, so a completion or retirement that
     // landed in between cannot have its closed row rewritten after payout.
     if (assignedTo && assignedTo !== job.assigned_to) {
-      const moved = await reassignJob(rawDb, jobId, assignedTo, job.status, now);
+      let reassignUpdate: ReassignUpdate = { assignedBy: authResult.userId };
+      // Only a `todo` row may be re-priced (§2.1). `doing`/`under_review` move
+      // owner and assigner, but their price stays locked.
+      if (job.status === "todo") {
+        const pointsBase = includesPoints && Number.isFinite(Number(body.points))
+          ? Math.trunc(Number(body.points))
+          : job.points_base ?? 0;
+        const pricing = await loadPricingContext(
+          rawDb,
+          authResult.householdId,
+          job.slate_task_id ? [job.slate_task_id] : [],
+        );
+        const price = pricingFor(pricing)(job.slate_task_id ?? "", assignedTo);
+        reassignUpdate = {
+          assignedBy: authResult.userId,
+          pointsBase,
+          pointsAdjustment: price.adjustment,
+          pointsBonusPct: price.boostPct,
+          points: resolveJobPoints(pointsBase, price.adjustment, price.boostPct),
+        };
+      }
+      const moved = await reassignJob(rawDb, jobId, assignedTo, job.status, now, reassignUpdate);
       if (!moved) {
         return NextResponse.json(
           { error: "This chore changed while you were editing; refresh and try again." },

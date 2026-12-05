@@ -8,7 +8,7 @@ import { completeJob } from "@/lib/jobCompletion";
 import { advanceJobStatus } from "@/lib/jobAssignment";
 import { applyReview } from "@/lib/review";
 import { resolveJobPoints } from "@/lib/points/score";
-import { loadPricingContext } from "@/lib/points/pricing";
+import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
 
 /** A list is only usable when it belongs to the caller's household. */
 async function listBelongsToHousehold(rawDb: any, listId: string, householdId: string): Promise<boolean> {
@@ -170,13 +170,8 @@ async function POST(request: NextRequest) {
       auth.householdId,
       slateTaskId ? [slateTaskId] : [],
     );
-    const pointsAdjustment = slateTaskId && assignedTo
-      ? pricing.adjustments.get(`${slateTaskId}:${assignedTo}`) ?? 0
-      : 0;
-    const pointsBonusPct = assignedTo && pricing.boostEnabled
-      ? pricing.boosts.get(assignedTo) ?? 0
-      : 0;
-    const points = resolveJobPoints(pointsBase, pointsAdjustment, pointsBonusPct);
+    const price = pricingFor(pricing)(slateTaskId ?? "", assignedTo);
+    const points = resolveJobPoints(pointsBase, price.adjustment, price.boostPct);
 
     await rawDb.prepare(
       `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, assigned_by, name, description,
@@ -193,8 +188,8 @@ async function POST(request: NextRequest) {
       body.description || null,
       points,
       pointsBase,
-      pointsAdjustment,
-      pointsBonusPct,
+      price.adjustment,
+      price.boostPct,
       body.dueDate ? new Date(body.dueDate).toISOString() : null,
       now,
       now,

@@ -138,14 +138,15 @@ describe("Jobs API Integration", () => {
     expect(done.status).toBe(200);
     expect(done.body.job.status).toBe("done");
     expect(done.body.job.completedAt).toBeTruthy();
-    expect(await pointsOf(userId)).toBe(10);
+    // Work 10 + the self-assignment fee floor(10 × 25%) = 2.
+    expect(await pointsOf(userId)).toBe(12);
 
     // done is terminal: no second payout, no status change
     const again = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
     expect(again.status).toBe(400);
     const reopen = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "todo" }, { jobId });
     expect(reopen.status).toBe(400);
-    expect(await pointsOf(userId)).toBe(10);
+    expect(await pointsOf(userId)).toBe(12);
   });
 
   it("PUT /api/jobs/[jobId] rejects an unknown status", async () => {
@@ -361,6 +362,150 @@ describe("Jobs API Integration", () => {
     });
   });
 
+  it("claiming a pool job re-prices for the claimant and records assigned_by", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const { harness: kid, childId } = await signInAsChild(householdId);
+    const listId = await createListFixture(householdId);
+    const slateTaskId = await seedSlateTask(leader, "Claimable", 10);
+    const created = await leader.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Pool claim", points: 10, slateTaskId,
+    });
+    expect(created.status).toBe(200);
+    const jobId = created.body.id;
+    await getDb()!
+      .prepare(
+        `UPDATE jobs SET assigned_to = NULL, assigned_by = NULL,
+                points_base = 10, points_adjustment = 0, points_bonus_pct = 0, points = 10
+          WHERE id = ?`,
+      )
+      .run(jobId);
+    await getDb()!
+      .prepare(
+        `INSERT INTO slate_task_user_adjustments (slate_task_id, user_id, adjustment)
+         VALUES (?, ?, 3)`,
+      )
+      .run(slateTaskId, childId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 10 WHERE user_id = ? AND household_id = ?`)
+      .run(childId, householdId);
+
+    const claimed = await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { claim: true }, { jobId });
+    expect(claimed.status).toBe(200);
+
+    const row = await jobRow(jobId);
+    expect(row).toMatchObject({
+      assigned_to: childId,
+      assigned_by: childId,
+      points_base: 10,
+      points_adjustment: 3,
+      points_bonus_pct: 10,
+      points: 14, // floor((10 + 3) × 1.10)
+    });
+  });
+
+  it("reassigning a todo job re-prices it for the new owner, with or without a base override", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: parentId } = await signInAndGetHousehold(parent);
+    const listId = await createListFixture(householdId);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(bobId, householdId);
+
+    const created = await parent.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Re-priced", points: 10, assignedTo: aliceId,
+    });
+    const jobId = created.body.id;
+    await getDb()!
+      .prepare(`UPDATE jobs SET points_base = 10 WHERE id = ?`)
+      .run(jobId);
+
+    const moved = await parent.invokeHandler(
+      "/api/jobs/[jobId]",
+      "PUT",
+      { status: "doing", assignedTo: bobId },
+      { jobId },
+    );
+    expect(moved.status).toBe(200);
+    expect(await jobRow(jobId)).toMatchObject({
+      assigned_to: bobId,
+      assigned_by: parentId,
+      points_base: 10,
+      points_bonus_pct: 20,
+      points: 12,
+    });
+
+    const overridden = await parent.invokeHandler("/api/jobs/[jobId]", "PUT", {
+      status: "under_review",
+      points: 99,
+    }, { jobId });
+    expect(overridden.status).toBe(200);
+    // The base only changes on a todo row; doing/under_review keep their snapshot.
+    expect(await jobRow(jobId)).toMatchObject({ points_base: 10, points: 12 });
+  });
+
+  it("overrides the base when reassigning a todo job", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: parentId } = await signInAndGetHousehold(parent);
+    const listId = await createListFixture(householdId);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const created = await parent.invokeHandler("/api/jobs", "POST", {
+      listId, name: "New base", points: 10, assignedTo: aliceId,
+    });
+    const jobId = created.body.id;
+
+    const moved = await parent.invokeHandler(
+      "/api/jobs/[jobId]",
+      "PUT",
+      { status: "doing", assignedTo: bobId, points: 20 },
+      { jobId },
+    );
+    expect(moved.status).toBe(200);
+
+    expect(await jobRow(jobId)).toMatchObject({
+      assigned_to: bobId,
+      assigned_by: parentId,
+      points_base: 20,
+      points: 20,
+    });
+  });
+
+  it("reassigning a doing job moves owner and assigner but keeps its price", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: parentId } = await signInAndGetHousehold(parent);
+    const listId = await createListFixture(householdId);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(bobId, householdId);
+    const created = await parent.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Locked price", points: 10, assignedTo: aliceId,
+    });
+    const jobId = created.body.id;
+    await getDb()!.prepare(`UPDATE jobs SET status = 'doing' WHERE id = ?`).run(jobId);
+
+    const moved = await parent.invokeHandler(
+      "/api/jobs/[jobId]",
+      "PUT",
+      { status: "under_review", assignedTo: bobId, points: 99 },
+      { jobId },
+    );
+    expect(moved.status).toBe(200);
+
+    expect(await jobRow(jobId)).toMatchObject({
+      status: "under_review",
+      assigned_to: bobId,
+      assigned_by: parentId,
+      points_base: 10,
+      points_bonus_pct: 0,
+      points: 10,
+    });
+  });
+
   it("PUT /api/jobs/[jobId] refuses to reassign a done chore", async () => {
     const harness = new TestHarness();
     const { householdId, userId } = await signInAndGetHousehold(harness);
@@ -414,7 +559,7 @@ describe("Jobs API Integration", () => {
     expect(res.status).toBe(409);
     const row = await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
     expect(row.points).toBe(5);
-    expect(await pointsOf(userId)).toBe(5);
+    expect(await pointsOf(userId)).toBe(6); // 5 work + 1 self-assignment fee
   });
 
   it("POST /api/jobs keeps the leader's points on a one-off with a slateTaskId", async () => {

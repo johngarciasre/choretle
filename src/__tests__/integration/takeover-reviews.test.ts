@@ -983,3 +983,64 @@ describe("P4: the takeover expiry sweep", () => {
     expect((await historyRows(jobId)).find((row) => row.action === "takeover_approved")).toBeUndefined();
   });
 });
+
+describe("P2a: takeover re-prices only a todo job", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("re-prices a todo job for the requester and records them as assigner", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const bob = await signInAs(bobId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(bobId, householdId);
+
+    const jobId = await createChore(leader, householdId, aliceId, { points: 10 });
+    await requestTakeover(bob, jobId);
+    const review = await pendingTakeover(jobId);
+
+    const approved = await decide(leader, review.id, "approved");
+    expect(approved.status).toBe(200);
+
+    expect(await jobRow(jobId)).toMatchObject({
+      status: "todo",
+      assigned_to: bobId,
+      assigned_by: bobId,
+      points_base: 10,
+      points_bonus_pct: 20,
+      points: 12,
+    });
+  });
+
+  it("moves a doing job without re-pricing it", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const bob = await signInAs(bobId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(bobId, householdId);
+
+    const jobId = await createChore(leader, householdId, aliceId, { points: 10 });
+    await setStatus(jobId, "doing");
+    await requestTakeover(bob, jobId);
+    const review = await pendingTakeover(jobId);
+
+    const approved = await decide(leader, review.id, "approved");
+    expect(approved.status).toBe(200);
+
+    expect(await jobRow(jobId)).toMatchObject({
+      status: "doing",
+      assigned_to: bobId,
+      assigned_by: bobId,
+      points_base: 10,
+      points_bonus_pct: 0,
+      points: 10,
+    });
+  });
+});
