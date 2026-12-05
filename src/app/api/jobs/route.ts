@@ -149,8 +149,10 @@ async function POST(request: NextRequest) {
     const now = new Date().toISOString();
     const jobId = `job-${crypto.randomUUID()}`;
     // A list job attached to a slate task takes that task's points; the client
-    // is never trusted with them. An ad-hoc job added to a leader's list keeps
-    // the leader's explicit amount, and a one-off keeps its current behaviour.
+    // is never trusted with them. An ad-hoc job added to a leader's list, and a
+    // one-off even when linked to a slate task, keep the leader's explicit
+    // amount: §2.1 lets a one-off change that occurrence's base, and this path
+    // is canAuthor-gated.
     const points = forList && body.slateTaskId
       ? slateTaskPoints ?? 0
       : Number.isFinite(Number(body.points)) ? Math.trunc(Number(body.points)) : 0;

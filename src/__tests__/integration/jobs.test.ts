@@ -308,6 +308,21 @@ describe("Jobs API Integration", () => {
     expect(await pointsOf(userId)).toBe(5);
   });
 
+  it("POST /api/jobs keeps the leader's points on a one-off with a slateTaskId", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const slateTaskId = await seedSlateTask(harness, "One-off slate task", 5);
+
+    // §2.1: a one-off assignment changes the job's base for that occurrence only.
+    // The no-list path is canAuthor-gated, so the leader's amount is deliberate.
+    const res = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "One-off with a task link", points: 999, slateTaskId,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.points).toBe(999);
+  });
+
   it("collection PUT refuses a restricted session moving another member's job", async () => {
     const parent = new TestHarness();
     const { householdId } = await signInAndGetHousehold(parent);
