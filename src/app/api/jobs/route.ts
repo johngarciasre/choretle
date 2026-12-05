@@ -2,9 +2,10 @@ import { withTenant } from "@/lib/with-tenant";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
-import { verifyAuth, canAuthor } from "@/lib/auth";
+import { verifyAuth, canAuthor, isRestrictedSession } from "@/lib/auth";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
+import { advanceJobStatus } from "@/lib/jobAssignment";
 
 /** A list is only usable when it belongs to the caller's household. */
 async function listBelongsToHousehold(rawDb: any, listId: string, householdId: string): Promise<boolean> {
@@ -200,6 +201,12 @@ async function PUT(request: NextRequest) {
     ).get(body.id, auth.householdId) as any;
     if (!job) return NextResponse.json({ error: "Job not found" }, { status: 404 });
 
+    // Writes stay personal: a restricted session may not move another member's
+    // chore through the legacy collection route either.
+    if (isRestrictedSession(auth) && job.assigned_to && job.assigned_to !== auth.userId) {
+      return NextResponse.json({ error: "Job not found" }, { status: 404 });
+    }
+
     if (!canTransition(job.status, body.status)) {
       return NextResponse.json(
         { error: `Invalid status change from "${job.status}" to "${body.status}"` },
@@ -219,8 +226,15 @@ async function PUT(request: NextRequest) {
     }
 
     const now = new Date().toISOString();
-    await rawDb.prepare(`UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?`)
-      .run(body.status, now, body.id);
+    // Re-assert the status read above: a job that completed or was retired in
+    // between must not be moved back open by a stale request.
+    const advanced = await advanceJobStatus(rawDb, body.id, job.status, body.status, now);
+    if (!advanced) {
+      return NextResponse.json(
+        { error: "This chore changed while you were editing; refresh and try again." },
+        { status: 409 },
+      );
+    }
 
     // The legacy collection route must leave the same audit trail as the job
     // route: the submitter of an `under_review` job is read back from here when

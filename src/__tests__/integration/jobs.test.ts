@@ -9,6 +9,7 @@ import {
   addHouseholdMember,
 } from "./fixtures";
 import { retireJob } from "@/lib/retirement";
+import { hashToken } from "@/lib/session";
 
 async function pointsOf(userId: string): Promise<number> {
   const row = await getDb()!.prepare(`SELECT points_total FROM memberships WHERE user_id = ?`).get(userId) as any;
@@ -44,6 +45,36 @@ async function jobCountNamed(listId: string, name: string): Promise<number> {
     .prepare(`SELECT count(*)::int AS n FROM jobs WHERE list_id = ? AND name = ?`)
     .get(listId, name) as any;
   return row.n;
+}
+
+async function jobRow(jobId: string): Promise<any> {
+  return await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId);
+}
+
+/** Give a harness a real PIN session, so `isRestrictedSession` sees a child. */
+async function giveKidSession(harness: TestHarness, householdId: string, userId: string): Promise<void> {
+  const db = getDb()!;
+  const membership = (await db
+    .prepare(`SELECT id FROM memberships WHERE user_id = ? AND household_id = ?`)
+    .get(userId, householdId)) as { id: string };
+  const token = `token-${crypto.randomUUID()}`;
+  const now = new Date();
+  await db
+    .prepare(
+      `INSERT INTO sessions (id, kind, membership_id, household_id, mode, token_hash, device_label,
+                             created_at, last_seen_at, expires_at, revoked_at)
+       VALUES (?, 'kid', ?, ?, 'own', ?, 'jobs-test', ?, ?, ?, NULL)`,
+    )
+    .run(
+      `sess-${crypto.randomUUID()}`,
+      membership.id,
+      householdId,
+      hashToken(token),
+      now.toISOString(),
+      now.toISOString(),
+      new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+    );
+  harness.getCookieJar().set("cs-kid", token);
 }
 
 describe("Jobs API Integration", () => {
@@ -275,6 +306,29 @@ describe("Jobs API Integration", () => {
     const row = await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
     expect(row.points).toBe(5);
     expect(await pointsOf(userId)).toBe(5);
+  });
+
+  it("collection PUT refuses a restricted session moving another member's job", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const listId = await createListFixture(householdId);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+    const created = await parent.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Alice's chore", points: 5, assignedTo: aliceId,
+    });
+    const jobId = created.body.id;
+
+    const bob = new TestHarness();
+    await giveKidSession(bob, householdId, bobId);
+    const denied = await bob.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "doing" });
+    expect(denied.status).toBe(404);
+    expect((await jobRow(jobId)).status).toBe("todo");
+
+    // A parent (not a restricted session) may still move it.
+    const allowed = await parent.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "doing" });
+    expect(allowed.status).toBe(200);
+    expect((await jobRow(jobId)).status).toBe("doing");
   });
 
   it("GET /api/jobs does not leak another household's list", async () => {

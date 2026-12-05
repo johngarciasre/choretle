@@ -7,6 +7,7 @@ import { seesHouseholdBoard } from "@/lib/boardScope";
 import { getHouseholdBoardSettings } from "@/lib/db/service";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
+import { reassignJob } from "@/lib/jobAssignment";
 import { applyReview, cancelPendingTakeoversForJob } from "@/lib/review";
 
 async function verifyLocalAuth(request: NextRequest): Promise<AuthResult | { error: string }> {
@@ -238,9 +239,17 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     }
 
     // Moving the chore to another person before it is closed: the assignee is
-    // written first so points go to whoever actually gets credit.
+    // written first so points go to whoever actually gets credit. The write
+    // re-asserts the status read above, so a completion or retirement that
+    // landed in between cannot have its closed row rewritten after payout.
     if (assignedTo && assignedTo !== job.assigned_to) {
-      await rawDb.prepare(`UPDATE jobs SET assigned_to = ?, updated_at = ? WHERE id = ?`).run(assignedTo, now, jobId);
+      const moved = await reassignJob(rawDb, jobId, assignedTo, job.status, now);
+      if (!moved) {
+        return NextResponse.json(
+          { error: "This chore changed while you were editing; refresh and try again." },
+          { status: 409 },
+        );
+      }
 
       // Every move writes its own audit row (§16.10); direct reassignment used
       // to be the one gap. Name both owners so "who moved this, and from whom?"
