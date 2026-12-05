@@ -20,6 +20,8 @@
  */
 import { getDb } from "@/db";
 import { awardPoints } from "@/lib/points/award";
+import { assignmentFee } from "@/lib/points/score";
+import { getHouseholdPointsSettings } from "@/lib/points/settings";
 import { resolvePendingReviewsForCompletedJob } from "@/lib/review";
 import { error as logError } from "@/lib/logger.server";
 
@@ -197,7 +199,6 @@ export async function completeJob(
     const list = await db.prepare(`SELECT household_id FROM lists WHERE id = ?`).get(updated.list_id) as any;
     if (list?.household_id) {
       const award = await awardPoints({
-        db,
         householdId: list.household_id,
         userId: updated.assigned_to,
         kind: "work",
@@ -209,6 +210,27 @@ export async function completeJob(
         note: `Completed ${updated.name ?? jobId}`,
       });
       pointsAwarded = award.pointsAwarded;
+
+      // The assignment fee is separate from the worker's pay: a self-assigned
+      // completion pays the worker as the assigner too. `assigned_by` is NULL
+      // for rotation/system work, which pays nobody a fee.
+      if (updated.assigned_by) {
+        const settings = await getHouseholdPointsSettings(list.household_id);
+        if (settings.feesEnabled) {
+          const fee = assignmentFee(updated.points ?? 0, settings.assignmentFeePct);
+          await awardPoints({
+            householdId: list.household_id,
+            userId: updated.assigned_by,
+            kind: "assignment",
+            points: fee,
+            jobId: updated.id,
+            cycle: updated.completion_cycle ?? 0,
+            actorId: options.actorId ?? null,
+            source: "completion",
+            note: `Assignment fee for ${updated.name ?? jobId}`,
+          });
+        }
+      }
     }
   }
 

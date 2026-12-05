@@ -40,6 +40,10 @@
  */
 import { getDb } from "@/db";
 import { completeJob } from "@/lib/jobCompletion";
+import { awardPoints } from "@/lib/points/award";
+import { verificationFee, resolveJobPoints } from "@/lib/points/score";
+import { getHouseholdPointsSettings } from "@/lib/points/settings";
+import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
 
 export type ReviewKind = "completion" | "takeover";
 
@@ -217,6 +221,38 @@ export async function applyReview(
 
   // ── completion ────────────────────────────────────────────────────────────
   if (kind === "completion") {
+    // A human decision on submitted work pays a verification fee, approve or
+    // reject alike, once per review. Direct/auto completions never reach here.
+    if (decision === "approved" || decision === "rejected") {
+      const job = (await db
+        .prepare(
+          `SELECT assigned_to, points, completion_cycle FROM jobs WHERE id = ?`,
+        )
+        .get(jobId)) as any;
+      if (
+        options.source !== "system" &&
+        options.actorId &&
+        job &&
+        job.assigned_to !== options.actorId
+      ) {
+        const settings = await getHouseholdPointsSettings(review.household_id, db);
+        if (settings.feesEnabled) {
+          await awardPoints({
+            householdId: review.household_id,
+            userId: options.actorId,
+            kind: "verification",
+            points: verificationFee(job.points ?? 0, settings.verificationFeePct),
+            jobId,
+            reviewId,
+            cycle: job.completion_cycle ?? 0,
+            actorId: options.actorId,
+            source: decisionRole,
+            note: `Completion ${decision}`,
+          });
+        }
+      }
+    }
+
     if (decision === "approved") {
       // Never reimplement the payout: `completeJob` is the one implementation of
       // "done", and its own O7 cleanup resolves any remaining pending item on
@@ -268,10 +304,27 @@ export async function applyReview(
   // between a read and a write. `=` deliberately, not `IS NOT DISTINCT FROM`: a
   // NULL `from_assignee` must not match a pool job (O9), and a NULL
   // `to_assignee` fails the membership check.
+  // Re-price only when the target row is still `todo`; the CASE below re-checks
+  // that at write time, so a job that became `doing` meanwhile keeps its price.
+  const targetJob = (await db
+    .prepare(`SELECT points_base, slate_task_id FROM jobs WHERE id = ?`)
+    .get(jobId)) as any;
+  const jobBase = targetJob?.points_base ?? 0;
+  const pricingContext = await loadPricingContext(
+    db,
+    review.household_id,
+    targetJob?.slate_task_id ? [targetJob.slate_task_id] : [],
+  );
+  const price = pricingFor(pricingContext)(targetJob?.slate_task_id ?? "", review.to_assignee);
+
   const moved = await db
     .prepare(
       `UPDATE jobs
-          SET assigned_to = ?, updated_at = ?
+          SET assigned_to = ?, assigned_by = ?,
+              points_adjustment = CASE WHEN status = 'todo' THEN ? ELSE points_adjustment END,
+              points_bonus_pct = CASE WHEN status = 'todo' THEN ? ELSE points_bonus_pct END,
+              points = CASE WHEN status = 'todo' THEN ? ELSE points END,
+              updated_at = ?
         WHERE id = ?
           AND status IN ('todo', 'doing')
           AND assigned_to = ?
@@ -281,7 +334,18 @@ export async function applyReview(
           )
         RETURNING id`,
     )
-    .get(review.to_assignee, now, jobId, review.from_assignee, review.to_assignee, review.household_id) as any;
+    .get(
+      review.to_assignee,
+      review.to_assignee,
+      price.adjustment,
+      price.boostPct,
+      resolveJobPoints(jobBase, price.adjustment, price.boostPct),
+      now,
+      jobId,
+      review.from_assignee,
+      review.to_assignee,
+      review.household_id,
+    ) as any;
 
   if (!moved) {
     // Stale request: resolve the row, do not move work. `decided_at` stays —

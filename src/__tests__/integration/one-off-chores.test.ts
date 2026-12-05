@@ -112,7 +112,8 @@ describe("One-off chores and the grab pool", () => {
     await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId: created.body.id });
     const done = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId: created.body.id });
     expect(done.status).toBe(200);
-    expect(await pointsOf(childId)).toBe(9);
+    // Work 9 + the self-assignment fee floor(9 × 25%) = 2.
+    expect(await pointsOf(childId)).toBe(11);
   });
 
   it("will not let another household claim the chore", async () => {

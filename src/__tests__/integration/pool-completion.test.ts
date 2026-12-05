@@ -81,16 +81,22 @@ describe("completing a pool chore", () => {
     expect(row.assigned_to).toBe(childId);
     expect(row.assigned_by).toBe(childId);
     expect(row.completed_at).toBeTruthy();
-    expect(await pointsOf(childId)).toBe(12);
+    // Work 12 + the self-assignment fee floor(12 × 25%) = 3.
+    expect(await pointsOf(childId)).toBe(15);
 
     const ledger = await ledgerRowsFor(jobId);
-    expect(ledger).toHaveLength(1);
-    expect(ledger[0]).toMatchObject({
+    expect(ledger).toHaveLength(2);
+    expect(ledger.find((row) => row.kind === "work")).toMatchObject({
       user_id: childId,
-      kind: "work",
       points: 12,
       cycle: 0,
       actor_id: childId,
+      source: "completion",
+    });
+    expect(ledger.find((row) => row.kind === "assignment")).toMatchObject({
+      user_id: childId,
+      points: 3,
+      cycle: 0,
       source: "completion",
     });
     expect(await ledgerSum(childId)).toBe(await pointsOf(childId));
@@ -98,7 +104,7 @@ describe("completing a pool chore", () => {
     // A second completion is a no-op: `done` is terminal and the payout stayed once.
     const again = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
     expect(again.status).toBe(400);
-    expect(await pointsOf(childId)).toBe(12);
+    expect(await pointsOf(childId)).toBe(15);
     expect((await historyActions(jobId)).filter((a) => a === "status_doing_to_done")).toHaveLength(1);
   });
 
@@ -114,7 +120,7 @@ describe("completing a pool chore", () => {
     const row = await jobRow(created.body.id);
     expect(row.status).toBe("done");
     expect(row.assigned_to).toBe(childId);
-    expect(await pointsOf(childId)).toBe(4);
+    expect(await pointsOf(childId)).toBe(5); // 4 work + 1 self-assignment fee
     expect(await historyActions(created.body.id)).toContain("status_todo_to_done");
     expect(await historyActions(created.body.id)).not.toContain("claimed");
   });
@@ -142,7 +148,7 @@ describe("completing a pool chore", () => {
     const row = await jobRow(jobId);
     expect(row.status).toBe("done");
     expect(row.assigned_to).toBe(bobId);
-    expect(await pointsOf(bobId)).toBe(7);
+    expect(await pointsOf(bobId)).toBe(8); // 7 work + 1 self-assignment fee
     expect(await pointsOf(aliceId)).toBe(0);
   });
 
@@ -166,7 +172,7 @@ describe("completing a pool chore", () => {
     const row = await jobRow(jobId);
     expect(row.status).toBe("done");
     expect(row.assigned_to).toBe(childId);
-    expect(await pointsOf(childId)).toBe(5);
+    expect(await pointsOf(childId)).toBe(6); // 5 work + 1 self-assignment fee
     expect(await pointsOf(leaderId)).toBe(0);
   });
 
@@ -189,10 +195,16 @@ describe("completing a pool chore", () => {
     expect(approved.status).toBe(200);
 
     expect((await jobRow(jobId)).status).toBe("under_review");
-    const members = (await getDb()!
-      .prepare(`SELECT points_total FROM memberships WHERE household_id = ?`)
-      .all(householdId)) as any[];
-    expect(members.every((m) => m.points_total === 0)).toBe(true);
+    // The completion is refused, but the approve decision still paid its
+    // verification fee (9 × 25% = 2) to the reviewer.
+    const leaderRow = (await getDb()!
+      .prepare(`SELECT points_total FROM memberships WHERE user_id = (SELECT user_id FROM memberships WHERE household_id = ? AND role = 'parent' LIMIT 1)`)
+      .get(householdId)) as any;
+    expect(leaderRow.points_total).toBe(2);
+    const childRow = (await getDb()!
+      .prepare(`SELECT points_total FROM memberships WHERE household_id = ? AND role IS NOT NULL AND user_id <> (SELECT user_id FROM memberships WHERE household_id = ? AND role = 'parent' LIMIT 1)`)
+      .get(householdId, householdId)) as any;
+    expect(childRow.points_total).toBe(0);
   });
 
   it("recovers a refused submission with a generic send-back", async () => {
@@ -237,16 +249,26 @@ describe("completing a pool chore", () => {
     const row = await jobRow(jobId);
     expect(row.status).toBe("done");
     expect(row.assigned_to).toBe(childId);
-    expect(await pointsOf(childId)).toBe(9);
-    expect(await pointsOf(leaderId)).toBe(0);
+    // Work 9 + self-assignment floor(9 × 25%) = 2; the approver earns the
+    // verification fee, not the work.
+    expect(await pointsOf(childId)).toBe(11);
+    expect(await pointsOf(leaderId)).toBe(2);
     const ledger = await ledgerRowsFor(jobId);
-    expect(ledger).toHaveLength(1);
-    expect(ledger[0]).toMatchObject({
+    expect(ledger).toHaveLength(3);
+    expect(ledger.find((row) => row.kind === "work")).toMatchObject({
       user_id: childId,
-      kind: "work",
       points: 9,
       actor_id: leaderId,
       source: "completion",
+    });
+    expect(ledger.find((row) => row.kind === "assignment")).toMatchObject({
+      user_id: childId,
+      points: 2,
+    });
+    expect(ledger.find((row) => row.kind === "verification")).toMatchObject({
+      user_id: leaderId,
+      points: 2,
+      review_id: reviewId,
     });
   });
 
@@ -278,8 +300,8 @@ describe("completing a pool chore", () => {
       const row = await jobRow(jobId);
       expect(row.status).toBe("done");
       expect(row.assigned_to).toBe(childId);
-      expect(await pointsOf(childId)).toBe(8);
-      expect(await pointsOf(leaderId)).toBe(0);
+      expect(await pointsOf(childId)).toBe(10); // 8 work + 2 self-assignment
+      expect(await pointsOf(leaderId)).toBe(2); // verification fee
     } finally {
       spy.mockRestore();
     }
@@ -316,9 +338,11 @@ describe("completing a pool chore", () => {
     const row = await jobRow(jobId);
     expect(row.status).toBe("done");
     expect(row.assigned_to).toBe(bobId);
-    expect(await pointsOf(bobId)).toBe(7);
+    expect(await pointsOf(bobId)).toBe(8); // 7 work + 1 self-assignment fee
     expect(await pointsOf(aliceId)).toBe(0);
-    expect(await pointsOf(leaderId)).toBe(0);
+    // Two human decisions on this job: Alice's send-back (rejected) and the
+    // final approval, each floor(7 × 25%) = 1 to the leader.
+    expect(await pointsOf(leaderId)).toBe(2);
   });
 
   it("pays the requester when the tick auto-approves an unassigned submission", async () => {
@@ -342,8 +366,8 @@ describe("completing a pool chore", () => {
     const row = await jobRow(jobId);
     expect(row.status).toBe("done");
     expect(row.assigned_to).toBe(childId);
-    expect(await pointsOf(childId)).toBe(6);
-    expect(await pointsOf(leaderId)).toBe(0);
+    expect(await pointsOf(childId)).toBe(7); // 6 work + 1 self-assignment
+    expect(await pointsOf(leaderId)).toBe(0); // auto-approval pays no verification fee
   });
 
   it("records no ledger row when points are disabled, but still completes", async () => {
