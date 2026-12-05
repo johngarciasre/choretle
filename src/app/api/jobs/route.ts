@@ -8,7 +8,7 @@ import { completeJob } from "@/lib/jobCompletion";
 import { advanceJobStatus } from "@/lib/jobAssignment";
 import { applyReview } from "@/lib/review";
 import { resolveJobPoints } from "@/lib/points/score";
-import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
+import { loadPricingContext, pricingFor, priceForUser } from "@/lib/points/pricing";
 
 /** A list is only usable when it belongs to the caller's household. */
 async function listBelongsToHousehold(rawDb: any, listId: string, householdId: string): Promise<boolean> {
@@ -221,7 +221,7 @@ async function PUT(request: NextRequest) {
     }
 
     const job = await rawDb.prepare(
-      `SELECT j.* FROM jobs j JOIN lists l ON j.list_id = l.id WHERE j.id = ? AND l.household_id = ?`
+      `SELECT j.*, l.household_id FROM jobs j JOIN lists l ON j.list_id = l.id WHERE j.id = ? AND l.household_id = ?`
     ).get(body.id, auth.householdId) as any;
     if (!job) return NextResponse.json({ error: "Job not found" }, { status: 404 });
 
@@ -238,6 +238,57 @@ async function PUT(request: NextRequest) {
       );
     }
 
+    const now = new Date().toISOString();
+
+    // F1: a pool job never reaches `under_review` or `done` unowned. This route
+    // has no assignee field, so a leader must use the picker (409); a restricted
+    // session taking the work is claimed to themselves, re-priced, and then the
+    // submission proceeds. A restricted `done` falls through to `completeJob`,
+    // which owns the same claim. An already-assigned job keeps the old rules.
+    if (!job.assigned_to && (body.status === "under_review" || body.status === "done")) {
+      if (body.status === "under_review") {
+        if (canAuthor(auth)) {
+          return NextResponse.json(
+            { error: "Choose an assignee before submitting or completing this pool chore." },
+            { status: 409 },
+          );
+        }
+        const price = await priceForUser(rawDb, auth.householdId, job, auth.userId);
+        const claimed = await rawDb.prepare(
+          `UPDATE jobs
+              SET assigned_to = ?, assigned_by = ?,
+                  points_adjustment = ?, points_bonus_pct = ?,
+                  points = ?, updated_at = ?
+            WHERE id = ? AND assigned_to IS NULL AND status = ?`,
+        ).run(
+          auth.userId,
+          auth.userId,
+          price.adjustment,
+          price.boostPct,
+          price.points,
+          now,
+          body.id,
+          job.status,
+        );
+        if (claimed.changes === 0) {
+          return NextResponse.json(
+            { error: "This chore changed while you were editing; refresh and try again." },
+            { status: 409 },
+          );
+        }
+        job.assigned_to = auth.userId;
+        job.assigned_by = auth.userId;
+        job.points_adjustment = price.adjustment;
+        job.points_bonus_pct = price.boostPct;
+        job.points = price.points;
+      } else if (canAuthor(auth)) {
+        return NextResponse.json(
+          { error: "Choose an assignee before submitting or completing this pool chore." },
+          { status: 409 },
+        );
+      }
+    }
+
     // `done` goes through the one payout path, or a chore could be finished
     // here with no `completed_at`, no history and no points — and then be
     // unpayable forever, because completeJob refuses an already-done job.
@@ -248,8 +299,6 @@ async function PUT(request: NextRequest) {
       }
       return NextResponse.json(completed.job);
     }
-
-    const now = new Date().toISOString();
 
     // Send Back is a decision, not a bare status change: resolve the pending
     // completion proposal through the one writer, exactly as the job route
@@ -300,6 +349,17 @@ async function PUT(request: NextRequest) {
         auth.userId,
         now,
       );
+    }
+
+    // A submission is reviewable through this route too: without the queue row,
+    // the auto-claim above would leave the work with no reviewer to approve.
+    // `ON CONFLICT DO NOTHING` mirrors the job route's resubmission guard.
+    if (body.status === "under_review") {
+      await rawDb.prepare(
+        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'completion', ?, 'pending', ?, ?)
+         ON CONFLICT DO NOTHING`,
+      ).run(`rev-${crypto.randomUUID()}`, job.household_id, body.id, auth.userId, now, now);
     }
 
     const updated = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(body.id) as any;

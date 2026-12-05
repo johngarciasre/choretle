@@ -7,6 +7,7 @@
  * or adjustment could apply.
  */
 import { getHouseholdPointsSettings } from "./settings";
+import { resolveJobPoints } from "./score";
 
 export interface PricingContext {
   boostEnabled: boolean;
@@ -65,4 +66,38 @@ export async function loadPricingContext(
   }
 
   return { boostEnabled: settings.boostEnabled, boosts, adjustments };
+}
+
+/** A priced snapshot for one person taking a job. */
+export interface JobPrice {
+  pointsBase: number;
+  adjustment: number;
+  boostPct: number;
+  points: number;
+}
+
+/**
+ * Price a job snapshot for the person taking it. The claim branch, a first
+ * assignment and the pool submit auto-claim all need the same three numbers, so
+ * the calculation lives here once.
+ */
+export async function priceForUser(
+  db: any,
+  householdId: string,
+  job: { slate_task_id?: string | null; points_base?: number | null },
+  userId: string,
+): Promise<JobPrice> {
+  const pricing = await loadPricingContext(
+    db,
+    householdId,
+    job.slate_task_id ? [job.slate_task_id] : [],
+  );
+  const price = pricingFor(pricing)(job.slate_task_id ?? "", userId);
+  const pointsBase = job.points_base ?? 0;
+  return {
+    pointsBase,
+    adjustment: price.adjustment,
+    boostPct: price.boostPct,
+    points: resolveJobPoints(pointsBase, price.adjustment, price.boostPct),
+  };
 }

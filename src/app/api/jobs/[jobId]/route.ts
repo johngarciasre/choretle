@@ -9,8 +9,9 @@ import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
 import { reassignJob, type ReassignUpdate } from "@/lib/jobAssignment";
 import { applyReview, cancelPendingTakeoversForJob } from "@/lib/review";
-import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
+import { priceForUser } from "@/lib/points/pricing";
 import { resolveJobPoints } from "@/lib/points/score";
+import { normalizePointValue } from "@/lib/points/input";
 
 async function verifyLocalAuth(request: NextRequest): Promise<AuthResult | { error: string }> {
   const auth = await verifyAuth(request);
@@ -199,13 +200,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     // Grabbing an unassigned chore: the WHERE clause keeps the check and the
     // write in one step, so two kids racing for it cannot both win.
     if (claim) {
-      const pricing = await loadPricingContext(
-        rawDb,
-        authResult.householdId,
-        job.slate_task_id ? [job.slate_task_id] : [],
-      );
-      const price = pricingFor(pricing)(job.slate_task_id ?? "", authResult.userId);
-      const pointsBase = job.points_base ?? 0;
+      const price = await priceForUser(rawDb, authResult.householdId, job, authResult.userId);
       const claimed = await rawDb.prepare(
         `UPDATE jobs
             SET assigned_to = ?, assigned_by = ?,
@@ -217,7 +212,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
         authResult.userId,
         price.adjustment,
         price.boostPct,
-        resolveJobPoints(pointsBase, price.adjustment, price.boostPct),
+        price.points,
         now,
         jobId,
       );
@@ -250,6 +245,55 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
       );
     }
 
+    // F1: a pool job may be `doing` unclaimed, but it must never reach
+    // `under_review` or `done` with nobody owning the work. A leader names the
+    // assignee (or gets a 409 for F4's picker); a non-leader taking the work is
+    // claimed to themselves, re-priced, and then proceeds. An already-assigned
+    // job keeps the existing rules.
+    if (!job.assigned_to && (status === "under_review" || status === "done")) {
+      if (status === "under_review" && !assignedTo) {
+        if (canAuthor(authResult)) {
+          return NextResponse.json(
+            { error: "Choose an assignee before submitting or completing this pool chore." },
+            { status: 409 },
+          );
+        }
+        const price = await priceForUser(rawDb, authResult.householdId, job, authResult.userId);
+        const claimed = await rawDb.prepare(
+          `UPDATE jobs
+              SET assigned_to = ?, assigned_by = ?,
+                  points_adjustment = ?, points_bonus_pct = ?,
+                  points = ?, updated_at = ?
+            WHERE id = ? AND assigned_to IS NULL AND status = ?`,
+        ).run(
+          authResult.userId,
+          authResult.userId,
+          price.adjustment,
+          price.boostPct,
+          price.points,
+          now,
+          jobId,
+          job.status,
+        );
+        if (claimed.changes === 0) {
+          return NextResponse.json(
+            { error: "This chore changed while you were editing; refresh and try again." },
+            { status: 409 },
+          );
+        }
+        job.assigned_to = authResult.userId;
+        job.assigned_by = authResult.userId;
+        job.points_adjustment = price.adjustment;
+        job.points_bonus_pct = price.boostPct;
+        job.points = price.points;
+      } else if (status === "done" && !assignedTo && canAuthor(authResult)) {
+        return NextResponse.json(
+          { error: "Choose an assignee before submitting or completing this pool chore." },
+          { status: 409 },
+        );
+      }
+    }
+
     // Chores that need verification can only be closed by a parent.
     const isReviewer = canApprove(authResult);
     if (status === "done" && job.verify_required && !isReviewer) {
@@ -265,18 +309,16 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     // landed in between cannot have its closed row rewritten after payout.
     if (assignedTo && assignedTo !== job.assigned_to) {
       let reassignUpdate: ReassignUpdate = { assignedBy: authResult.userId };
-      // Only a `todo` row may be re-priced (§2.1). `doing`/`under_review` move
-      // owner and assigner, but their price stays locked.
-      if (job.status === "todo") {
-        const pointsBase = includesPoints && Number.isFinite(Number(body.points))
-          ? Math.trunc(Number(body.points))
+      // A `todo` row re-prices, and so does a first assignment: an unassigned
+      // `doing`/`under_review` job has no snapshot for a person yet. Once a job
+      // is assigned, `doing`/`under_review` move owner and assigner but keep
+      // their price locked (§2.1).
+      if (job.status === "todo" || !job.assigned_to) {
+        const override = normalizePointValue(body.points);
+        const pointsBase = override !== null
+          ? Math.max(0, override)
           : job.points_base ?? 0;
-        const pricing = await loadPricingContext(
-          rawDb,
-          authResult.householdId,
-          job.slate_task_id ? [job.slate_task_id] : [],
-        );
-        const price = pricingFor(pricing)(job.slate_task_id ?? "", assignedTo);
+        const price = await priceForUser(rawDb, authResult.householdId, job, assignedTo);
         reassignUpdate = {
           assignedBy: authResult.userId,
           pointsBase,
@@ -330,9 +372,15 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     if (status === "done") {
       const effectiveAssignee = assignedTo && assignedTo !== job.assigned_to ? assignedTo : job.assigned_to;
       const pendingCompletion = await rawDb
-        .prepare(`SELECT 1 FROM reviews WHERE job_id = ? AND kind = 'completion' AND status = 'pending'`)
-        .get(jobId);
-      if (pendingCompletion && effectiveAssignee === authResult.userId && !canAuthor(authResult)) {
+        .prepare(`SELECT requested_by FROM reviews WHERE job_id = ? AND kind = 'completion' AND status = 'pending'`)
+        .get(jobId) as any;
+      const isOwnPendingWork =
+        !!pendingCompletion &&
+        (effectiveAssignee === authResult.userId ||
+          // A legacy unassigned submission has no assignee to compare, so the
+          // pending asker is the worker whose own approval would pay them.
+          (!job.assigned_to && pendingCompletion.requested_by === authResult.userId));
+      if (isOwnPendingWork && !canAuthor(authResult)) {
         return NextResponse.json(
           { error: "You cannot approve your own work; wait for a reviewer." },
           { status: 403 },

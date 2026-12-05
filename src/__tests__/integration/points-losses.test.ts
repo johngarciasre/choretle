@@ -156,7 +156,7 @@ describe("loss penalties and fees", () => {
 
   it("uses pre-boost base + adjustment for both penalty and fee", async () => {
     const leader = new TestHarness();
-    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
+    const { householdId } = await signInAndGetHousehold(leader);
     const { childId } = await signInAsChild(householdId);
     const jobId = await makeJob(leader, householdId, {
       points: 18,
@@ -219,5 +219,51 @@ describe("loss penalties and fees", () => {
     const byUser = new Map(sums.map((row) => [row.user_id, row.total]));
     expect(byUser.get(childId)).toBe(await pointsOf(childId, householdId));
     expect(byUser.get(leaderId)).toBe(await pointsOf(leaderId, householdId));
+  });
+
+  it("stays pre-boost when the job was boosted", async () => {
+    const leader = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
+    const { childId } = await signInAsChild(householdId);
+    const jobId = await makeJob(leader, householdId, {
+      points: 12,
+      assignedTo: childId,
+      base: 10,
+      adjustment: 0,
+      bonus: 20,
+    });
+
+    await lose(jobId);
+
+    // ceil(10 × 25%) = 3, never ceil(12 × 25%) = 3 either, but the point is the
+    // boost is not in the base; floor(10 × 25%) = 2 for the assigner.
+    expect((await ledgerFor(jobId)).find((row) => row.kind === "loss_penalty")).toMatchObject({
+      points: -3,
+    });
+    expect((await ledgerFor(jobId)).find((row) => row.kind === "assignment")).toMatchObject({
+      points: 2,
+    });
+    expect(await pointsOf(childId, householdId)).toBe(-3);
+    expect(await pointsOf(leaderId, householdId)).toBe(2);
+  });
+
+  it("pays the human assigner on an unclaimed manual pool job, with no worker penalty", async () => {
+    const leader = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
+    // Manual create records the leader as assigned_by even with no assignee.
+    const jobId = await makeJob(leader, householdId, { points: 10 });
+    expect(await getDb()!.prepare(`SELECT assigned_to FROM jobs WHERE id = ?`).get(jobId))
+      .toMatchObject({ assigned_to: null });
+
+    await lose(jobId);
+
+    expect(await pointsOf(leaderId, householdId)).toBe(2);
+    const rows = await ledgerFor(jobId);
+    expect(rows.filter((row) => row.kind === "loss_penalty")).toHaveLength(0);
+    expect(rows.find((row) => row.kind === "assignment")).toMatchObject({
+      user_id: leaderId,
+      points: 2,
+      source: "loss",
+    });
   });
 });

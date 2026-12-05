@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold, signInAsChild } from "./fixtures";
+import { addHouseholdMember, signInAndGetHousehold, signInAsChild } from "./fixtures";
 import { completeJob } from "@/lib/jobCompletion";
 import * as completionModule from "@/lib/jobCompletion";
 import { markLostJobs } from "@/lib/retirement";
@@ -57,6 +57,37 @@ const SAT = addDaysToLocalDate(TUE, 4);
 
 async function useUtcHousehold(householdId: string) {
   await getDb()!.prepare(`UPDATE households SET timezone = 'UTC' WHERE id = ?`).run(householdId);
+}
+
+/** Sign in an already-added member (helper/parent) without creating a household. */
+async function signInAsUser(userId: string): Promise<TestHarness> {
+  const row = (await getDb()!.prepare(`SELECT email FROM users WHERE id = ?`).get(userId)) as any;
+  const harness = new TestHarness();
+  const res = await harness.invokeHandler("/api/auth/signin", "POST", {
+    email: row.email,
+    password: "test",
+  });
+  expect(res.status).toBe(200);
+  return harness;
+}
+
+/** Seed the legacy state: unassigned `under_review` plus its pending review. */
+async function seedLegacySubmission(
+  householdId: string,
+  jobId: string,
+  requestedBy: string | null,
+): Promise<string> {
+  const db = getDb()!;
+  const now = new Date().toISOString();
+  await db.prepare(`UPDATE jobs SET status = 'under_review', assigned_to = NULL, assigned_by = NULL WHERE id = ?`).run(jobId);
+  const reviewId = `rev-${crypto.randomUUID()}`;
+  await db
+    .prepare(
+      `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, status, created_at, updated_at)
+       VALUES (?, ?, ?, 'completion', ?, 'pending', ?, ?)`,
+    )
+    .run(reviewId, householdId, jobId, requestedBy, now, now);
+  return reviewId;
 }
 
 describe("completing a pool chore", () => {
@@ -141,6 +172,12 @@ describe("completing a pool chore", () => {
     expect(rejected.status).toBe(200);
     expect((await jobRow(jobId)).status).toBe("doing");
 
+    // The rejected submission's auto-claim is history: a pool job that the
+    // legacy state left unassigned must pay the person who actually finishes it.
+    await getDb()!
+      .prepare(`UPDATE jobs SET assigned_to = NULL, assigned_by = NULL WHERE id = ?`)
+      .run(jobId);
+
     // The old submission is history. Bob did the work, so Bob is paid.
     const done = await bob.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
 
@@ -160,15 +197,24 @@ describe("completing a pool chore", () => {
     const { harness: child, childId } = await signInAsChild(householdId);
 
     await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
-    // The legacy collection route moves the status but creates no review row.
-    const submitted = await child.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "under_review" });
-    expect(submitted.status).toBe(200);
+    // Seed the legacy state directly: an unassigned `under_review` with no review
+    // row, but a history submitter. The route now claims pool work on submit.
+    const db = getDb()!;
+    const now = new Date().toISOString();
+    await db.prepare(`UPDATE jobs SET status = 'under_review', assigned_to = NULL, assigned_by = NULL WHERE id = ?`).run(jobId);
+    await db
+      .prepare(
+        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at)
+         VALUES (?, ?, 'status_doing_to_under_review', 'Status changed from doing to under_review', ?, ?)`,
+      )
+      .run(`jh-${crypto.randomUUID()}`, jobId, childId, now);
     expect(await getDb()!.prepare(`SELECT count(*)::int AS n FROM reviews WHERE job_id = ?`).get(jobId))
       .toMatchObject({ n: 0 });
 
-    const done = await parent.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "done" });
+    // The tick auto-approves submitted work; the history submitter is paid.
+    const done = await completeJob(jobId, { auto: true });
 
-    expect(done.status).toBe(200);
+    expect(done.firstCompletion).toBe(true);
     const row = await jobRow(jobId);
     expect(row.status).toBe("done");
     expect(row.assigned_to).toBe(childId);
@@ -184,9 +230,9 @@ describe("completing a pool chore", () => {
     const { harness: child } = await signInAsChild(householdId);
 
     await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
-    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
-    // A legacy/backfilled review with no asker, and no history to fall back on.
-    await getDb()!.prepare(`UPDATE reviews SET requested_by = NULL WHERE job_id = ? AND kind = 'completion'`).run(jobId);
+    // Legacy/backfilled state: unassigned `under_review` whose review has no
+    // asker and whose history has no submitter. No API path creates this now.
+    await seedLegacySubmission(householdId, jobId, null);
     await getDb()!.prepare(`DELETE FROM job_history WHERE job_id = ? AND action = 'status_doing_to_under_review'`).run(jobId);
 
     const detail = await parent.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
@@ -215,8 +261,7 @@ describe("completing a pool chore", () => {
     const { harness: child } = await signInAsChild(householdId);
 
     await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
-    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
-    await getDb()!.prepare(`UPDATE reviews SET requested_by = NULL WHERE job_id = ? AND kind = 'completion'`).run(jobId);
+    await seedLegacySubmission(householdId, jobId, null);
     await getDb()!.prepare(`DELETE FROM job_history WHERE job_id = ? AND action = 'status_doing_to_under_review'`).run(jobId);
 
     const detail = await parent.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
@@ -322,6 +367,11 @@ describe("completing a pool chore", () => {
     const sentBack = await parent.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "doing" });
     expect(sentBack.status).toBe(200);
 
+    // Legacy pool state for the next taker: unassigned again after the send-back.
+    await getDb()!
+      .prepare(`UPDATE jobs SET assigned_to = NULL, assigned_by = NULL WHERE id = ?`)
+      .run(jobId);
+
     const resubmitted = await bob.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
     expect(resubmitted.status).toBe(200);
     const pending = (await getDb()!
@@ -355,6 +405,10 @@ describe("completing a pool chore", () => {
 
     await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
     await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+    // Legacy unassigned submission: the tick must claim it to the requester.
+    await getDb()!
+      .prepare(`UPDATE jobs SET assigned_to = NULL, assigned_by = NULL WHERE id = ?`)
+      .run(jobId);
     // A one-off whose window closes: the tick is the only actor.
     await getDb()!.prepare(`UPDATE jobs SET created_at = ? WHERE id = ?`).run(`${TUE}T09:00:00.000Z`, jobId);
     await getDb()!
@@ -427,5 +481,208 @@ describe("completing a pool chore", () => {
       .prepare(`SELECT points_total FROM memberships WHERE household_id = ?`)
       .all(householdId)) as any[];
     expect(members.every((m) => m.points_total === 0)).toBe(true);
+  });
+
+  it("auto-claims and re-prices an unassigned pool job on submit, then pays the reviewer's fee", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Pool submit", points: 10 });
+    const jobId = created.body.id;
+    const { harness: child, childId } = await signInAsChild(householdId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(childId, householdId);
+
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    const submitted = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+    expect(submitted.status).toBe(200);
+
+    expect(await jobRow(jobId)).toMatchObject({
+      status: "under_review",
+      assigned_to: childId,
+      assigned_by: childId,
+      points_base: 10,
+      points_adjustment: 0,
+      points_bonus_pct: 20,
+      points: 12,
+    });
+    const review = (await getDb()!
+      .prepare(`SELECT requested_by, status FROM reviews WHERE job_id = ? AND kind = 'completion'`)
+      .get(jobId)) as any;
+    expect(review).toMatchObject({ requested_by: childId, status: "pending" });
+
+    // The child who did the work cannot approve it.
+    const self = await child.invokeHandler(
+      "/api/reviews/[reviewId]", "PUT", { status: "approved" },
+      { reviewId: (await getDb()!.prepare(`SELECT id FROM reviews WHERE job_id = ?`).get(jobId) as any).id },
+    );
+    expect(self.status).toBe(403);
+
+    const reviewId = (await getDb()!.prepare(`SELECT id FROM reviews WHERE job_id = ?`).get(jobId) as any).id;
+    const approved = await parent.invokeHandler(
+      "/api/reviews/[reviewId]", "PUT", { status: "approved" }, { reviewId },
+    );
+    expect(approved.status).toBe(200);
+
+    // Work 12 + self-assignment floor(12 × 25%) = 3 to the child; the leader
+    // earns the verification fee floor(12 × 25%) = 3.
+    expect(await pointsOf(childId)).toBe(15);
+    expect(await pointsOf(leaderId)).toBe(3);
+    expect((await jobRow(jobId)).status).toBe("done");
+  });
+
+  it("refuses a leader submitting or completing an unassigned pool job without an assignee", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const { childId } = await signInAsChild(householdId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(childId, householdId);
+
+    const submitJob = await parent.invokeHandler("/api/jobs", "POST", { name: "Leader pool submit", points: 10 });
+    const submitId = submitJob.body.id;
+    await parent.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId: submitId });
+    const refusedSubmit = await parent.invokeHandler(
+      "/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId: submitId },
+    );
+    expect(refusedSubmit.status).toBe(409);
+    expect(refusedSubmit.body.error).toBe(
+      "Choose an assignee before submitting or completing this pool chore.",
+    );
+    expect((await jobRow(submitId)).status).toBe("doing");
+
+    const doneJob = await parent.invokeHandler("/api/jobs", "POST", { name: "Leader pool done", points: 10 });
+    const doneId = doneJob.body.id;
+    const refusedDone = await parent.invokeHandler(
+      "/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId: doneId },
+    );
+    expect(refusedDone.status).toBe(409);
+    expect((await jobRow(doneId)).status).toBe("todo");
+
+    // Supplying an assignee assigns and re-prices first.
+    const submitted = await parent.invokeHandler(
+      "/api/jobs/[jobId]", "PUT", { status: "under_review", assignedTo: childId }, { jobId: submitId },
+    );
+    expect(submitted.status).toBe(200);
+    expect(await jobRow(submitId)).toMatchObject({
+      status: "under_review",
+      assigned_to: childId,
+      assigned_by: (await parent.invokeHandler("/api/auth/me", "GET")).body.user.id,
+      points_bonus_pct: 20,
+      points: 12,
+    });
+
+    const completed = await parent.invokeHandler(
+      "/api/jobs/[jobId]", "PUT", { status: "done", assignedTo: childId }, { jobId: doneId },
+    );
+    expect(completed.status).toBe(200);
+    expect(await jobRow(doneId)).toMatchObject({
+      status: "done",
+      assigned_to: childId,
+      points_bonus_pct: 20,
+      points: 12,
+    });
+    expect(await pointsOf(childId)).toBe(12); // no completion yet on submitId; work on doneId
+  });
+
+  it("auto-claims and re-prices a directly completed pool job, work and self-assignment fee", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Direct pool", points: 10 });
+    const jobId = created.body.id;
+    const { harness: child, childId } = await signInAsChild(householdId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(childId, householdId);
+
+    const done = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+    expect(done.status).toBe(200);
+
+    expect(await jobRow(jobId)).toMatchObject({
+      status: "done",
+      assigned_to: childId,
+      assigned_by: childId,
+      points_base: 10,
+      points_bonus_pct: 20,
+      points: 12,
+    });
+    // Work 12 + self-assignment floor(12 × 25%) = 3.
+    expect(await pointsOf(childId)).toBe(15);
+    const ledger = await ledgerRowsFor(jobId);
+    expect(ledger.find((row) => row.kind === "work")).toMatchObject({ points: 12 });
+    expect(ledger.find((row) => row.kind === "assignment")).toMatchObject({ points: 3 });
+  });
+
+  it("legacy unassigned under_review: requester 403, another leader approves and auto-claims to the requester", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);
+    const helperId = await addHouseholdMember(householdId, "helper", "Helper");
+    const helper = await signInAsUser(helperId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(helperId, householdId);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Legacy pool", points: 10 });
+    const jobId = created.body.id;
+    const reviewId = await seedLegacySubmission(householdId, jobId, helperId);
+
+    const self = await helper.invokeHandler(
+      "/api/reviews/[reviewId]", "PUT", { status: "approved" }, { reviewId },
+    );
+    expect(self.status).toBe(403);
+    expect((await getDb()!.prepare(`SELECT status FROM reviews WHERE id = ?`).get(reviewId) as any).status)
+      .toBe("pending");
+
+    const approved = await parent.invokeHandler(
+      "/api/reviews/[reviewId]", "PUT", { status: "approved" }, { reviewId },
+    );
+    expect(approved.status).toBe(200);
+
+    expect(await jobRow(jobId)).toMatchObject({
+      status: "done",
+      assigned_to: helperId,
+      assigned_by: helperId,
+      points: 12,
+    });
+    // Work 12 + self-assignment fee 3 to the helper. The verification fee is
+    // computed from the snapshot at decision time (the seeded legacy row was 10),
+    // so the leader earns floor(10 × 25%) = 2.
+    expect(await pointsOf(helperId)).toBe(15);
+    expect(await pointsOf(leaderId)).toBe(2);
+  });
+
+  it("a non-author requester cannot direct-complete a legacy unassigned submission", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const { harness: child, childId } = await signInAsChild(householdId);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Legacy direct", points: 5 });
+    const jobId = created.body.id;
+    await seedLegacySubmission(householdId, jobId, childId);
+
+    const done = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+    expect(done.status).toBe(403);
+    expect((await jobRow(jobId)).status).toBe("under_review");
+    expect(await pointsOf(childId)).toBe(0);
+  });
+
+  it("keeps an unassigned job's points when its pricing context cannot load", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Orphan priced", points: 7 });
+    const jobId = created.body.id;
+    const { childId } = await signInAsChild(householdId);
+
+    // With no list row, `completeJob` cannot load the household/pricing context.
+    // The first-assignment fallback must keep the snapshot, not zero it.
+    await getDb()!.prepare(`DELETE FROM lists WHERE id = ?`).run(created.body.list_id);
+
+    const result = await completeJob(jobId, { actorId: childId });
+    expect(result.firstCompletion).toBe(true);
+
+    expect(await jobRow(jobId)).toMatchObject({
+      status: "done",
+      assigned_to: childId,
+      assigned_by: childId,
+      points: 7,
+    });
   });
 });

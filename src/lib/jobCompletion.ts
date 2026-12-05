@@ -20,7 +20,8 @@
  */
 import { getDb } from "@/db";
 import { awardPoints } from "@/lib/points/award";
-import { assignmentFee } from "@/lib/points/score";
+import { assignmentFee, resolveJobPoints } from "@/lib/points/score";
+import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
 import { getHouseholdPointsSettings } from "@/lib/points/settings";
 import { resolvePendingReviewsForCompletedJob } from "@/lib/review";
 import { error as logError } from "@/lib/logger.server";
@@ -141,17 +142,53 @@ export async function completeJob(
     }
   }
 
+  // A first assignment is re-priced for the person who now owns the work, in
+  // the same guarded UPDATE that claims it. Without this, a pool job completed
+  // by someone with a boost or adjustment paid the un-boosted pool snapshot.
+  let claimPrice: { adjustment: number; boostPct: number; points: number } | null = null;
+  if (!before.assigned_to && claimTarget) {
+    const list = (await db
+      .prepare(`SELECT household_id FROM lists WHERE id = ?`)
+      .get(before.list_id)) as any;
+    if (list?.household_id) {
+      const context = await loadPricingContext(
+        db,
+        list.household_id,
+        before.slate_task_id ? [before.slate_task_id] : [],
+      );
+      const price = pricingFor(context)(before.slate_task_id ?? "", claimTarget);
+      claimPrice = {
+        adjustment: price.adjustment,
+        boostPct: price.boostPct,
+        points: resolveJobPoints(before.points_base ?? 0, price.adjustment, price.boostPct),
+      };
+    }
+  }
+
   const updated = await db.prepare(
     `UPDATE jobs
         SET status = 'done',
             assigned_to = COALESCE(assigned_to, ?),
             assigned_by = CASE WHEN assigned_to IS NULL THEN ? ELSE assigned_by END,
+            points_adjustment = CASE WHEN assigned_to IS NULL THEN ? ELSE points_adjustment END,
+            points_bonus_pct = CASE WHEN assigned_to IS NULL THEN ? ELSE points_bonus_pct END,
+            points = CASE WHEN assigned_to IS NULL THEN ? ELSE points END,
             completed_at = coalesce(completed_at, ?),
             reviewed_at = CASE WHEN verify_required = 1 AND reviewed_at IS NULL THEN ? ELSE reviewed_at END,
             updated_at = ?
       WHERE id = ? AND status IN ('todo', 'doing', 'under_review')
       RETURNING *`,
-  ).get(claimTarget, claimTarget, now, now, now, jobId) as any;
+  ).get(
+    claimTarget,
+    claimTarget,
+    claimPrice?.adjustment ?? before.points_adjustment ?? 0,
+    claimPrice?.boostPct ?? before.points_bonus_pct ?? 0,
+    claimPrice?.points ?? before.points ?? 0,
+    now,
+    now,
+    now,
+    jobId,
+  ) as any;
 
   // Lost the race, or the job was retired out from under us: `lost` is
   // terminal (D4/D9) and pays nothing, so it must not reach the payout below.

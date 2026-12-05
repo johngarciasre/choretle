@@ -473,6 +473,84 @@ describe("Jobs API Integration", () => {
     });
   });
 
+  it("normalizes a manual base override: numeric strings, floats and negatives", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const listId = await createListFixture(householdId);
+    const aliceId = await addHouseholdMember(householdId, "child", "Alice");
+    const bobId = await addHouseholdMember(householdId, "child", "Bob");
+
+    const cases: Array<{ points: unknown; expected: number }> = [
+      { points: "12.9", expected: 12 },
+      { points: -5, expected: 0 },
+      { points: undefined, expected: 10 },
+    ];
+
+    for (const { points, expected } of cases) {
+      const created = await parent.invokeHandler("/api/jobs", "POST", {
+        listId, name: `Override ${String(points)}`, points: 10, assignedTo: aliceId,
+      });
+      const jobId = created.body.id;
+      const body: Record<string, unknown> = { status: "doing", assignedTo: bobId };
+      if (points !== undefined) body.points = points;
+      const moved = await parent.invokeHandler("/api/jobs/[jobId]", "PUT", body, { jobId });
+      expect(moved.status).toBe(200);
+      expect((await jobRow(jobId)).points_base).toBe(expected);
+    }
+  });
+
+  it("collection PUT refuses a leader's unassigned under_review but auto-claims a restricted session", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Pool submit", points: 5 });
+    const jobId = created.body.id;
+    const { harness: child, childId } = await signInAsChild(householdId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(childId, householdId);
+
+    expect((await parent.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "doing" })).status).toBe(200);
+    const leader = await parent.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "under_review" });
+    expect(leader.status).toBe(409);
+
+    const kid = await child.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "under_review" });
+    expect(kid.status).toBe(200);
+    expect(await jobRow(jobId)).toMatchObject({
+      status: "under_review",
+      assigned_to: childId,
+      assigned_by: childId,
+      points_base: 5,
+      points_adjustment: 0,
+      points_bonus_pct: 20,
+      points: 6,
+    });
+    const review = (await getDb()!
+      .prepare(`SELECT requested_by, status FROM reviews WHERE job_id = ? AND kind = 'completion'`)
+      .get(jobId)) as any;
+    expect(review).toMatchObject({ requested_by: childId, status: "pending" });
+  });
+
+  it("collection PUT done on an unassigned job: leader 409, restricted auto-claims and pays", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const { harness: child, childId } = await signInAsChild(householdId);
+
+    const leaderJob = await parent.invokeHandler("/api/jobs", "POST", { name: "Leader pool done", points: 5 });
+    const refused = await parent.invokeHandler("/api/jobs", "PUT", { id: leaderJob.body.id, status: "done" });
+    expect(refused.status).toBe(409);
+    expect((await jobRow(leaderJob.body.id)).status).toBe("todo");
+
+    const childJob = await parent.invokeHandler("/api/jobs", "POST", { name: "Child pool done", points: 5 });
+    const done = await child.invokeHandler("/api/jobs", "PUT", { id: childJob.body.id, status: "done" });
+    expect(done.status).toBe(200);
+    expect(await jobRow(childJob.body.id)).toMatchObject({
+      status: "done",
+      assigned_to: childId,
+      assigned_by: childId,
+    });
+    expect(await pointsOf(childId)).toBe(6); // 5 work + 1 self-assignment fee
+  });
+
   it("reassigning a doing job moves owner and assigner but keeps its price", async () => {
     const parent = new TestHarness();
     const { householdId, userId: parentId } = await signInAndGetHousehold(parent);
