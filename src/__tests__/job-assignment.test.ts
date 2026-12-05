@@ -50,4 +50,26 @@ describe("guarded job writes", () => {
     expect(await advanceJobStatus(getDb(), jobId, "todo", "doing")).toBe(false);
     expect((await jobRow(jobId)).status).toBe("done");
   });
+
+  it("advanceJobStatus refuses to write a terminal status", async () => {
+    const harness = new TestHarness();
+    const { userId } = await signInAndGetHousehold(harness);
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "Todo chore", points: 5, assignedTo: userId,
+    });
+    const jobId = created.body.id;
+
+    expect(await advanceJobStatus(getDb(), jobId, "todo", "done")).toBe(false);
+    expect((await jobRow(jobId)).status).toBe("todo");
+  });
+
+  it("reassignJob refuses a terminal expected status", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const otherId = await addHouseholdMember(householdId, "child", "Other");
+    const jobId = await finishedJob(harness, householdId, userId);
+
+    expect(await reassignJob(getDb(), jobId, otherId, "done")).toBe(false);
+    expect((await jobRow(jobId)).assigned_to).toBe(userId);
+  });
 });

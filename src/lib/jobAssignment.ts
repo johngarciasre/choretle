@@ -9,6 +9,9 @@
  * its history/effect writes.
  */
 
+/** The only statuses these helpers may touch. `done`/`lost` are terminal. */
+const OPEN_STATUSES = new Set(["todo", "doing", "under_review"]);
+
 /** Move an open job to a new owner, only if it is still in `expectedStatus`. */
 export async function reassignJob(
   db: any,
@@ -17,6 +20,7 @@ export async function reassignJob(
   expectedStatus: string,
   now: string = new Date().toISOString(),
 ): Promise<boolean> {
+  if (!OPEN_STATUSES.has(expectedStatus)) return false;
   const result = await db
     .prepare(`UPDATE jobs SET assigned_to = ?, updated_at = ? WHERE id = ? AND status = ?`)
     .run(assignedTo, now, jobId, expectedStatus);
@@ -31,6 +35,7 @@ export async function advanceJobStatus(
   nextStatus: string,
   now: string = new Date().toISOString(),
 ): Promise<boolean> {
+  if (!OPEN_STATUSES.has(expectedStatus) || !OPEN_STATUSES.has(nextStatus)) return false;
   const result = await db
     .prepare(`UPDATE jobs SET status = ?, updated_at = ? WHERE id = ? AND status = ?`)
     .run(nextStatus, now, jobId, expectedStatus);

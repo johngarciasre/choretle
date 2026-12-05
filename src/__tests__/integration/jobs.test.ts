@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
+import * as assignmentModule from "@/lib/jobAssignment";
 import {
   signInAndGetHousehold,
   signInAsChild,
@@ -363,6 +364,49 @@ describe("Jobs API Integration", () => {
     const allowed = await parent.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "doing" });
     expect(allowed.status).toBe(200);
     expect((await jobRow(jobId)).status).toBe("doing");
+  });
+
+  it("job PUT answers 409 when the guarded reassignment loses the race", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const listId = await createListFixture(householdId);
+    const otherId = await addHouseholdMember(householdId, "child", "Other");
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Racy reassignment", points: 5, assignedTo: userId,
+    });
+    const jobId = created.body.id;
+
+    const spy = vi.spyOn(assignmentModule, "reassignJob").mockResolvedValueOnce(false);
+    try {
+      const res = await harness.invokeHandler(
+        "/api/jobs/[jobId]", "PUT", { status: "doing", assignedTo: otherId }, { jobId },
+      );
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe("This chore changed while you were editing; refresh and try again.");
+      expect((await jobRow(jobId)).assigned_to).toBe(userId);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("collection PUT answers 409 when the guarded status write loses the race", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const listId = await createListFixture(householdId);
+    const created = await harness.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Racy status", points: 5, assignedTo: userId,
+    });
+    const jobId = created.body.id;
+
+    const spy = vi.spyOn(assignmentModule, "advanceJobStatus").mockResolvedValueOnce(false);
+    try {
+      const res = await harness.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "doing" });
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe("This chore changed while you were editing; refresh and try again.");
+      expect((await jobRow(jobId)).status).toBe("todo");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("GET /api/jobs does not leak another household's list", async () => {
