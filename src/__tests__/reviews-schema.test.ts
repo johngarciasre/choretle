@@ -4,8 +4,9 @@
  * Schema-level assertions only: every column the review writers read, the three
  * checks, the partial unique index that stops a second pending request of one
  * kind from stacking on a job, and the two plain indexes. The last case runs the
- * migration file a second time on the same database, which the reviewer will do
- * on a fresh PGlite instance.
+ * current head migration (006) twice on the same database, which the reviewer
+ * will do on a fresh PGlite instance; re-running 005 after 006 would re-add the
+ * obsolete label check against user-id data.
  *
  * `reviews` has no foreign keys (house-wide decision), so these rows are built
  * directly with arbitrary job/household ids.
@@ -15,7 +16,7 @@ import path from "node:path";
 import { describe, it, expect, beforeEach } from "vitest";
 import { resetDb, getDb } from "@/db";
 
-const MIGRATION = path.join(process.cwd(), "db", "migrations", "005_reviews.sql");
+const POINTS_MIGRATION = path.join(process.cwd(), "db", "migrations", "006_points_economy.sql");
 
 async function columns(table: string): Promise<string[]> {
   const rows = (await getDb()!
@@ -78,11 +79,14 @@ describe("reviews schema (migration 005)", () => {
     await expect(insertReview({ status: "nonsense" })).rejects.toThrow();
   });
 
-  it("constrains decision_source to the four recorded sources, or null", async () => {
-    for (const source of ["leader", "owner", "requester", "system", null]) {
-      await insertReview({ decision_source: source, job_id: `job-source-${crypto.randomUUID()}` });
+  it("records provenance as a user id and constrains decision_role", async () => {
+    // 006 drops the four-label check: decision_source is now the decider's user id.
+    await insertReview({ decision_source: "u-decided-by", job_id: `job-source-${crypto.randomUUID()}` });
+
+    for (const role of ["leader", "helper", "owner", "requester", "system", null]) {
+      await insertReview({ decision_role: role, job_id: `job-role-${crypto.randomUUID()}` });
     }
-    await expect(insertReview({ decision_source: "nobody" })).rejects.toThrow();
+    await expect(insertReview({ decision_role: "nobody" })).rejects.toThrow();
   });
 
   it("refuses a second pending row of the same kind on one job, but not a resolved one plus a new pending", async () => {
@@ -124,9 +128,11 @@ describe("reviews schema (migration 005)", () => {
   });
 
   it("is safe to execute twice on the same database", async () => {
-    const sql = fs.readFileSync(MIGRATION, "utf8");
-    // Migrations already ran (auto-migrate) — running the file twice more must be
-    // a no-op rather than a duplicate-column/constraint/index error.
+    const sql = fs.readFileSync(POINTS_MIGRATION, "utf8");
+    // 006 is the current head; running it twice more must be a no-op rather
+    // than a duplicate-column/constraint/index error. The historical 005 is not
+    // re-run: after 006 its decision_source check is obsolete and must not come
+    // back against user-id data.
     await expect(getDb()!.exec(sql)).resolves.toBeUndefined();
     await expect(getDb()!.exec(sql)).resolves.toBeUndefined();
 
@@ -140,6 +146,7 @@ describe("reviews schema (migration 005)", () => {
       "from_assignee",
       "to_assignee",
       "decision_source",
+      "decision_role",
       "decided_at",
       "expires_at",
     ]) {
@@ -148,7 +155,9 @@ describe("reviews schema (migration 005)", () => {
 
     await expect(insertReview({ status: "nonsense" })).rejects.toThrow();
     await expect(insertReview({ kind: "nonsense" })).rejects.toThrow();
-    await expect(insertReview({ decision_source: "nobody" })).rejects.toThrow();
+    await expect(insertReview({ decision_role: "nobody" })).rejects.toThrow();
+    // A user id is a valid source now.
+    await insertReview({ decision_source: "u-decided-by", job_id: `job-source-rerun-${crypto.randomUUID()}` });
 
     const unique = (await getDb()!
       .prepare(`SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_reviews_pending_kind'`)
