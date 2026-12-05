@@ -4,6 +4,7 @@ import { TestHarness } from "./integration/harness";
 import { signInAndGetHousehold, createListFixture, addHouseholdMember } from "./integration/fixtures";
 import { resetDb, getDb } from "@/db";
 import { verifyAuth } from "@/lib/auth";
+import * as dbService from "@/lib/db/service";
 import { getDevUserFromRequest } from "@/lib/dev-auth";
 import { middleware } from "../../middleware";
 
@@ -214,5 +215,12 @@ describe("audit regressions", () => {
     // The owner still sees the original name
     const check = await a.invokeHandler("/api/tasks/[taskId]", "GET", undefined, { taskId: task.body.id });
     expect(check.body.name).toBe("A's chore");
+  });
+
+  it("does not expose a status writer that bypasses completeJob", async () => {
+    // Completion has exactly one implementation (`completeJob`), which owns the
+    // pay-once guard, `completed_at` and history. A second writer that marks a
+    // job done without paying it makes terminal, unpayable work.
+    expect("updateJobStatus" in dbService).toBe(false);
   });
 });

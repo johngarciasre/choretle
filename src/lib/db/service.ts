@@ -373,40 +373,6 @@ export async function deleteInvite(id: string) {
   return true;
 }
 
-// ─── Job Status Transitions ──────────────────────────────────────
-export async function updateJobStatus(jobId: string, newStatus: string, userId: string) {
-  const rawDb = await ensureDb();
-  if (!rawDb) return null;
-  const now = nowISO();
-
-  const job = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
-  if (!job) return null;
-
-  const validTransitions: Record<string, string[]> = {
-    todo: ["doing", "done"],
-    doing: ["done", "todo", "under_review"],
-    under_review: ["doing", "done"],
-  };
-
-  if (!validTransitions[job.status]?.includes(newStatus)) {
-    return { error: `Invalid transition from ${job.status} to ${newStatus}` };
-  }
-
-  const historyId = `jh-${crypto.randomUUID()}`;
-  await rawDb.prepare(
-    `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(historyId, jobId, `status_${job.status}_to_${newStatus}`, `Status changed from ${job.status} to ${newStatus}`, userId, now);
-
-  const updateFields: string[] = ["status = ?", "updated_at = ?"];
-  const values: any[] = [newStatus, now];
-  if (newStatus === "done") { updateFields.push("completed_at = ?"); values.push(now); }
-  values.push(jobId);
-  await rawDb.prepare(`UPDATE jobs SET ${updateFields.join(", ")} WHERE id = ?`).run(...values);
-
-  const updatedJob = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
-  return updatedJob || null;
-}
-
 // ─── List Tasks ──────────────────────────────────────────────────
 export async function getListBySlateAndDate(slateId: string, localDate: string) {
   const rawDb = await ensureDb();
