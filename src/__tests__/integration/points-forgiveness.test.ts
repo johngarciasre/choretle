@@ -79,7 +79,7 @@ describe("points forgiveness endpoint", () => {
 
   it("rejects malformed amounts and types", async () => {
     const leader = new TestHarness();
-    const { householdId, userId } = await signInAndGetHousehold(leader);
+    const { userId } = await signInAndGetHousehold(leader);
 
     for (const amount of [-2, 1.5, "3", undefined]) {
       const res = await forgive(leader, userId, { amount, type: "lost" });
@@ -173,5 +173,84 @@ describe("points forgiveness endpoint", () => {
     const res = await forgive(leader, userId, { amount: 0, type: null });
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/no outstanding debt/i);
+  });
+
+  it("lets a leader forgive another member's debt", async () => {
+    const leader = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(leader);
+    const memberId = await addHouseholdMember(householdId, "child", "Debtor");
+    await debt(memberId, householdId);
+
+    const res = await forgive(leader, memberId, { amount: 0, type: "lost" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ refund: 10, balance: 0 });
+    expect(await balanceOf(memberId, householdId)).toBe(0);
+    expect(await balanceOf(leaderId, householdId)).toBe(0);
+
+    const amnesty = (await rowsFor(memberId)).find((row) => row.kind === "amnesty")!;
+    expect(amnesty.actor_id).toBe(leaderId);
+    // F8: the row records the requested category and the actor.
+    expect(amnesty.note).toContain("lost");
+    expect(amnesty.note).toContain(leaderId);
+  });
+
+  it("returns a clean 409 when points are disabled", async () => {
+    const leader = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(leader);
+    await debt(userId, householdId);
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET points_enabled = false WHERE household_id = ?`)
+      .run(householdId);
+
+    const res = await forgive(leader, userId, { amount: 0, type: "lost" });
+    expect(res.status).toBe(409);
+    expect(res.status).not.toBe(500);
+    expect(res.body.error).toMatch(/points are (turned )?off/i);
+  });
+
+  it("auto-forgiveness with prior other-category debt covers only the new row", async () => {
+    const leader = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(leader);
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET negative_from_lost = false WHERE household_id = ?`)
+      .run(householdId);
+    await award(userId, householdId, "work_reversal", -20);
+    await award(userId, householdId, "loss_penalty", -10);
+
+    expect(await balanceOf(userId, householdId)).toBe(-20);
+    const rows = await rowsFor(userId);
+    const loss = rows.find((row) => row.kind === "loss_penalty")!;
+    const undos = rows.find((row) => row.kind === "work_reversal")!;
+    const auto = rows.find((row) => row.kind === "forgiveness")!;
+    expect(auto).toMatchObject({ points: 10, source: "auto_forgiveness" });
+    expect(loss.covered_points).toBe(10);
+    expect(loss.covered_by).toBe(auto.id);
+    expect(undos.covered_points).toBe(0);
+  });
+
+  it("amnesty with a positive balance and outstanding debt is a 200 no-op", async () => {
+    const leader = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(leader);
+    await award(userId, householdId, "work", 50);
+    await award(userId, householdId, "loss_penalty", -20);
+
+    const res = await forgive(leader, userId, { amount: 0, type: "lost" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ success: true, refund: 0, balance: 30 });
+    expect(await balanceOf(userId, householdId)).toBe(30);
+  });
+
+  it("caps partial forgiveness at the outstanding debt", async () => {
+    const leader = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(leader);
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET full_forgiveness_enabled = true WHERE household_id = ?`)
+      .run(householdId);
+    await debt(userId, householdId);
+
+    const res = await forgive(leader, userId, { amount: 999, type: "lost" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ refund: 20, balance: 10, type: "lost" });
+    expect(await balanceOf(userId, householdId)).toBe(10);
   });
 });

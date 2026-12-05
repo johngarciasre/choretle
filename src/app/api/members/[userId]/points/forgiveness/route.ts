@@ -56,6 +56,12 @@ async function POST(
       actorId: auth.userId,
     });
 
+    if (result.reason === "points_disabled") {
+      return NextResponse.json(
+        { error: "Points are turned off for this household" },
+        { status: 409 },
+      );
+    }
     if (result.reason === "full_forgiveness_disabled") {
       return NextResponse.json(
         { error: "Full forgiveness is disabled for this household" },

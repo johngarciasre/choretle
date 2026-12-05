@@ -11,6 +11,7 @@ import { awardPoints } from "./award";
 import { allocateCoverageOldestFirst } from "./coverage";
 import { getHouseholdPointsSettings } from "./settings";
 import { kindsForType, type ForgivenessType } from "./ledger";
+import { amnestyRefund, forgivenessRefund } from "./score";
 
 export type { ForgivenessType } from "./ledger";
 
@@ -30,7 +31,7 @@ export interface ForgivePointsResult {
   ledgerId: string | null;
   type: ForgivenessType;
   kind: "amnesty" | "forgiveness";
-  reason?: "no_outstanding" | "full_forgiveness_disabled" | "not_member";
+  reason?: "no_outstanding" | "full_forgiveness_disabled" | "not_member" | "points_disabled";
 }
 
 export async function forgivePoints(input: ForgivePointsInput): Promise<ForgivePointsResult> {
@@ -55,6 +56,7 @@ export async function forgivePoints(input: ForgivePointsInput): Promise<ForgiveP
     const balance = member.points_total ?? 0;
 
     const settings = await getHouseholdPointsSettings(input.householdId, db);
+    if (!settings.pointsEnabled) return no("points_disabled", balance);
     if (input.amount !== 0 && !settings.fullForgivenessEnabled) {
       return no("full_forgiveness_disabled", balance);
     }
@@ -74,10 +76,8 @@ export async function forgivePoints(input: ForgivePointsInput): Promise<ForgiveP
     if (outstanding <= 0) return no("no_outstanding", balance);
 
     const refund = input.amount === 0
-      ? Math.min(outstanding, Math.max(0, -balance))
-      : input.amount === -1
-        ? outstanding
-        : Math.min(outstanding, input.amount);
+      ? amnestyRefund(outstanding, balance)
+      : forgivenessRefund(outstanding, input.amount);
 
     if (refund <= 0) {
       return {
@@ -99,8 +99,8 @@ export async function forgivePoints(input: ForgivePointsInput): Promise<ForgiveP
       actorId: input.actorId,
       source: kind,
       note: kind === "amnesty"
-        ? "Amnesty: debt wiped to zero"
-        : `Forgiveness: ${refund} points`,
+        ? `Amnesty (${input.type ?? "all"}) by ${input.actorId ?? "system"}: debt wiped to zero`
+        : `Forgiveness (${input.type ?? "all"}) by ${input.actorId ?? "system"}: ${refund} points`,
     });
     if (!award.awarded || !award.ledgerId) {
       throw new Error("forgiveness: the positive row could not be written");
