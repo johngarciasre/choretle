@@ -1,0 +1,156 @@
+/**
+ * P0 of the points economy: completing a pool chore must pay the person who
+ * did it. Before the fix an unassigned job could reach `done` with
+ * `assigned_to IS NULL`, so nobody was paid and the job was terminal.
+ *
+ * The completion review's requester is the worker who submitted the work, so it
+ * is also the person to claim an unassigned job for — including when a leader
+ * approves later or the tick auto-approves it.
+ */
+import { describe, it, expect, beforeEach } from "vitest";
+import { TestHarness } from "./harness";
+import { resetDb, getDb } from "@/db";
+import { signInAndGetHousehold, signInAsChild } from "./fixtures";
+import { completeJob } from "@/lib/jobCompletion";
+import { markLostJobs } from "@/lib/retirement";
+import { addDaysToLocalDate, calendarDateOf, startOfLocalDay, todayIn } from "@/lib/schedule";
+
+async function pointsOf(userId: string): Promise<number> {
+  const row = await getDb()!.prepare(`SELECT points_total FROM memberships WHERE user_id = ?`).get(userId) as any;
+  return row?.points_total ?? 0;
+}
+
+async function jobRow(jobId: string): Promise<any> {
+  return await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId);
+}
+
+async function historyActions(jobId: string): Promise<string[]> {
+  const rows = (await getDb()!
+    .prepare(`SELECT action FROM job_history WHERE job_id = ? ORDER BY created_at`)
+    .all(jobId)) as any[];
+  return rows.map((row) => row.action);
+}
+
+/** The fixture household is America/New_York; anchor on its next Tuesday. */
+function nextTuesday(): string {
+  let day = addDaysToLocalDate(todayIn("America/New_York"), 2);
+  while (calendarDateOf(day).getDay() !== 2) day = addDaysToLocalDate(day, 1);
+  return day;
+}
+
+const TUE = nextTuesday();
+const SAT = addDaysToLocalDate(TUE, 4);
+
+async function useUtcHousehold(householdId: string) {
+  await getDb()!.prepare(`UPDATE households SET timezone = 'UTC' WHERE id = ?`).run(householdId);
+}
+
+describe("completing a pool chore", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("auto-claims to the completer and pays them once", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Wash the dog", points: 12 });
+    expect(created.status).toBe(200);
+    const jobId = created.body.id;
+    const { harness: child, childId } = await signInAsChild(householdId);
+
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    const done = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+
+    expect(done.status).toBe(200);
+    const row = await jobRow(jobId);
+    expect(row.status).toBe("done");
+    expect(row.assigned_to).toBe(childId);
+    expect(row.completed_at).toBeTruthy();
+    expect(await pointsOf(childId)).toBe(12);
+
+    const actions = await historyActions(jobId);
+    expect(actions).toContain("claimed");
+    expect(actions).toContain("status_doing_to_done");
+  });
+
+  it("auto-claims when a todo pool chore is completed directly", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Rake leaves", points: 4 });
+    const { harness: child, childId } = await signInAsChild(householdId);
+
+    const done = await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId: created.body.id });
+
+    expect(done.status).toBe(200);
+    const row = await jobRow(created.body.id);
+    expect(row.status).toBe("done");
+    expect(row.assigned_to).toBe(childId);
+    expect(await pointsOf(childId)).toBe(4);
+    expect(await historyActions(created.body.id)).toContain("claimed");
+  });
+
+  it("pays the requester, never the approver, when a review is approved", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Mop the floor", points: 9 });
+    const jobId = created.body.id;
+    const { harness: child, childId } = await signInAsChild(householdId);
+
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+
+    const detail = await parent.invokeHandler("/api/jobs/[jobId]", "GET", undefined, { jobId });
+    const reviewId = detail.body.pendingReviews[0].id;
+
+    const approved = await parent.invokeHandler("/api/reviews/[reviewId]", "PUT", { status: "approved" }, { reviewId });
+    expect(approved.status).toBe(200);
+
+    const row = await jobRow(jobId);
+    expect(row.status).toBe("done");
+    expect(row.assigned_to).toBe(childId);
+    expect(await pointsOf(childId)).toBe(9);
+    expect(await pointsOf(leaderId)).toBe(0);
+  });
+
+  it("pays the requester when the tick auto-approves an unassigned submission", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: leaderId } = await signInAndGetHousehold(parent);
+    await useUtcHousehold(householdId);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Clean the gutter", points: 6 });
+    const jobId = created.body.id;
+    const { harness: child, childId } = await signInAsChild(householdId);
+
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    await child.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "under_review" }, { jobId });
+    // A one-off whose window closes: the tick is the only actor.
+    await getDb()!.prepare(`UPDATE jobs SET created_at = ? WHERE id = ?`).run(`${TUE}T09:00:00.000Z`, jobId);
+    await getDb()!
+      .prepare(`UPDATE jobs SET due_date = ? WHERE id = ?`)
+      .run(startOfLocalDay(TUE, "UTC").toISOString(), jobId);
+
+    expect((await markLostJobs(householdId, SAT)).autoApproved).toBe(1);
+
+    const row = await jobRow(jobId);
+    expect(row.status).toBe("done");
+    expect(row.assigned_to).toBe(childId);
+    expect(await pointsOf(childId)).toBe(6);
+    expect(await pointsOf(leaderId)).toBe(0);
+  });
+
+  it("refuses to complete an unassigned chore that has nobody to pay", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const created = await parent.invokeHandler("/api/jobs", "POST", { name: "Nobody's chore", points: 3 });
+    const jobId = created.body.id;
+
+    const result = await completeJob(jobId, { auto: true });
+
+    expect(result.firstCompletion).toBe(false);
+    expect(result.pointsAwarded).toBe(0);
+    expect((await jobRow(jobId)).status).toBe("todo");
+    const members = (await getDb()!
+      .prepare(`SELECT points_total FROM memberships WHERE household_id = ?`)
+      .all(householdId)) as any[];
+    expect(members.every((m) => m.points_total === 0)).toBe(true);
+  });
+});

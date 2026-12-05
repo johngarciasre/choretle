@@ -65,15 +65,41 @@ export async function completeJob(
   }
 
   const now = new Date().toISOString();
+
+  // A pool chore has no owner, and `done` is terminal: completing it without a
+  // claim used to leave nobody to pay. Claim it to the person who did the work:
+  // the requester of the completed submission if there is one, otherwise the
+  // actor. If neither exists there is no honest person to pay, so refuse rather
+  // than close a job that can never be paid.
+  let claimTarget: string | null = null;
+  if (!before.assigned_to) {
+    const submission = (await db
+      .prepare(
+        `SELECT requested_by FROM reviews
+          WHERE job_id = ? AND kind = 'completion'
+          ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(jobId)) as any;
+    claimTarget = submission?.requested_by ?? options.actorId ?? null;
+    if (!claimTarget) {
+      logError(
+        { jobId },
+        "[jobCompletion] refusing to complete an unassigned job with nobody to pay",
+      );
+      return { job: before, firstCompletion: false, pointsAwarded: 0 };
+    }
+  }
+
   const updated = await db.prepare(
     `UPDATE jobs
         SET status = 'done',
+            assigned_to = COALESCE(assigned_to, ?),
             completed_at = coalesce(completed_at, ?),
             reviewed_at = CASE WHEN verify_required = 1 AND reviewed_at IS NULL THEN ? ELSE reviewed_at END,
             updated_at = ?
       WHERE id = ? AND status IN ('todo', 'doing', 'under_review')
       RETURNING *`,
-  ).get(now, now, now, jobId) as any;
+  ).get(claimTarget, now, now, now, jobId) as any;
 
   // Lost the race, or the job was retired out from under us: `lost` is
   // terminal (D4/D9) and pays nothing, so it must not reach the payout below.
@@ -100,6 +126,21 @@ export async function completeJob(
     logError(
       { err: String(err), stack: (err as Error).stack, jobId },
       "[jobCompletion] O7 cleanup failed; completion still pays, pending reviews remain",
+    );
+  }
+
+  // The claim happened in the same statement that completed the job; record it
+  // before the completion row so the history reads in the order it occurred.
+  if (!before.assigned_to && updated.assigned_to) {
+    await db.prepare(
+      `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      `jh-${crypto.randomUUID()}`,
+      jobId,
+      "claimed",
+      "Auto-claimed on completion",
+      claimTarget,
+      now,
     );
   }
 
