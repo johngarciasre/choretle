@@ -7,6 +7,8 @@ import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
 import { advanceJobStatus } from "@/lib/jobAssignment";
 import { applyReview } from "@/lib/review";
+import { resolveJobPoints } from "@/lib/points/score";
+import { loadPricingContext } from "@/lib/points/pricing";
 
 /** A list is only usable when it belongs to the caller's household. */
 async function listBelongsToHousehold(rawDb: any, listId: string, householdId: string): Promise<boolean> {
@@ -155,21 +157,44 @@ async function POST(request: NextRequest) {
     // one-off even when linked to a slate task, keep the leader's explicit
     // amount: §2.1 lets a one-off change that occurrence's base, and this path
     // is canAuthor-gated.
-    const points = forList && body.slateTaskId
+    const slateTaskId = body.slateTaskId || null;
+    const assignedTo = body.assignedTo || null;
+    const pointsBase = forList && slateTaskId
       ? slateTaskPoints ?? 0
       : Number.isFinite(Number(body.points)) ? Math.trunc(Number(body.points)) : 0;
 
+    // The manual path snapshots its pricing like generation does. A pool job has
+    // no assignee, so no adjustment or boost can apply to it.
+    const pricing = await loadPricingContext(
+      rawDb,
+      auth.householdId,
+      slateTaskId ? [slateTaskId] : [],
+    );
+    const pointsAdjustment = slateTaskId && assignedTo
+      ? pricing.adjustments.get(`${slateTaskId}:${assignedTo}`) ?? 0
+      : 0;
+    const pointsBonusPct = assignedTo && pricing.boostEnabled
+      ? pricing.boosts.get(assignedTo) ?? 0
+      : 0;
+    const points = resolveJobPoints(pointsBase, pointsAdjustment, pointsBonusPct);
+
     await rawDb.prepare(
-      `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, description, points, status, due_date, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`
+      `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, assigned_by, name, description,
+                         points, points_base, points_adjustment, points_bonus_pct,
+                         status, due_date, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`
     ).run(
       jobId,
       listId,
-      body.slateTaskId || null,
-      body.assignedTo || null,
+      slateTaskId,
+      assignedTo,
+      auth.userId,
       body.name || "",
       body.description || null,
       points,
+      pointsBase,
+      pointsAdjustment,
+      pointsBonusPct,
       body.dueDate ? new Date(body.dueDate).toISOString() : null,
       now,
       now,

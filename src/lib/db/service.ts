@@ -403,9 +403,13 @@ export async function createJob(data: any) {
   if (!rawDb) return null;
   const now = nowISO();
   const id = `job-${crypto.randomUUID()}`;
+  const points = data.points || 0;
   await rawDb.prepare(
-    `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points, status, due_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`
-  ).run(id, data.listId, data.slateTaskId, data.assignedTo || null, data.name || "", data.points || 0,
+    `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, assigned_by, name, points,
+                       points_base, points_adjustment, points_bonus_pct,
+                       status, due_date, created_at, updated_at)
+     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 0, 0, 'todo', ?, ?, ?)`
+  ).run(id, data.listId, data.slateTaskId, data.assignedTo || null, data.name || "", points, points,
     data.dueDate?.toISOString() || now, now, now);
   const res = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(id) as any;
   return res || null;

@@ -272,6 +272,95 @@ describe("Jobs API Integration", () => {
     expect(res.body.points).toBe(7);
   });
 
+  it("POST /api/jobs records assigned_by and applies the assignee's boost", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const listId = await createListFixture(householdId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(userId, householdId);
+
+    const res = await harness.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Boosted", points: 10, assignedTo: userId,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      assigned_by: userId,
+      points_base: 10,
+      points_adjustment: 0,
+      points_bonus_pct: 20,
+      points: 12,
+    });
+  });
+
+  it("POST /api/jobs applies a slate-task adjustment to the assignee", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const listId = await createListFixture(householdId);
+    const slateTaskId = await seedSlateTask(harness, "Adjusted", 10);
+    await getDb()!
+      .prepare(
+        `INSERT INTO slate_task_user_adjustments (slate_task_id, user_id, adjustment)
+         VALUES (?, ?, 5)`,
+      )
+      .run(slateTaskId, userId);
+
+    const res = await harness.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Adjusted job", points: 999, slateTaskId, assignedTo: userId,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      points_base: 10,
+      points_adjustment: 5,
+      points_bonus_pct: 0,
+      points: 15,
+    });
+  });
+
+  it("POST /api/jobs gives a pool job no adjustment or boost", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const listId = await createListFixture(householdId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(userId, householdId);
+
+    const res = await harness.invokeHandler("/api/jobs", "POST", {
+      listId, name: "Pool job", points: 10,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      assigned_by: userId,
+      points_base: 10,
+      points_adjustment: 0,
+      points_bonus_pct: 0,
+      points: 10,
+    });
+  });
+
+  it("POST /api/jobs treats a one-off's leader points as the base", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(userId, householdId);
+
+    const res = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "One-off boosted", points: 15, assignedTo: userId,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      points_base: 15,
+      points_adjustment: 0,
+      points_bonus_pct: 20,
+      points: 18,
+    });
+  });
+
   it("PUT /api/jobs/[jobId] refuses to reassign a done chore", async () => {
     const harness = new TestHarness();
     const { householdId, userId } = await signInAndGetHousehold(harness);
