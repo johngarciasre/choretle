@@ -220,4 +220,41 @@ describe("slate-task adjustments route", () => {
     expect(res.status).toBe(403);
     expect(await adjustmentOf(slateTaskId, childId)).toBeNull();
   });
+
+  it("lists stored adjustments for a slate, leader-only", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const childId = await addHouseholdMember(householdId, "child", "Adjusted");
+    const { slateId, slateTaskId } = await slateWithTask(leader);
+
+    // Nothing stored yet.
+    let list = await leader.invokeHandler(adjustmentsUrl(), "GET", undefined, { slateId });
+    expect(list.status).toBe(200);
+    expect(list.body).toEqual([]);
+
+    await leader.invokeHandler(
+      adjustmentsUrl(),
+      "PUT",
+      { adjustments: [{ slateTaskId, userId: childId, adjustment: -3 }] },
+      { slateId },
+    );
+
+    list = await leader.invokeHandler(adjustmentsUrl(), "GET", undefined, { slateId });
+    expect(list.status).toBe(200);
+    expect(list.body).toEqual([{ slateTaskId, userId: childId, adjustment: -3 }]);
+
+    // A child cannot read adjustments.
+    const { harness: kid } = await signInAsChild(householdId);
+    const denied = await kid.invokeHandler(adjustmentsUrl(), "GET", undefined, { slateId });
+    expect(denied.status).toBe(403);
+  });
+
+  it("returns 404 for adjustments on an unknown slate", async () => {
+    const leader = new TestHarness();
+    await signInAndGetHousehold(leader);
+    const missing = await leader.invokeHandler(adjustmentsUrl(), "GET", undefined, {
+      slateId: "missing-slate",
+    });
+    expect(missing.status).toBe(404);
+  });
 });

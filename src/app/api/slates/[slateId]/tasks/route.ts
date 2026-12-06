@@ -217,6 +217,9 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ slateId
     return NextResponse.json({
       tasks: slateTasks.map((st: any) => ({
         id: st.task_id,
+        // The adjustments table keys on the slate-task row, so the editor needs
+        // it alongside the task id.
+        slateTaskId: st.slate_task_id,
         name: st.name,
         description: st.description,
         // Resolved for display, raw for the editor: a `null` override inherits,

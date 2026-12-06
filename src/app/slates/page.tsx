@@ -7,6 +7,7 @@ import { TagPill, Button } from "@/components/ui";
 import { ScheduleEditor } from "@/components/ScheduleEditor";
 import { Trash2, Plus, X, AlertTriangle, ListChecks } from "lucide-react";
 import { error } from "@/lib/logger";
+import { formatPoints } from "@/lib/points/display";
 import { ASSIGNMENT_MODES, normaliseAssignmentMode, type AssignmentMode } from "@/lib/slateMode";
 import type { SlateTaskConflict } from "@/lib/slateConflicts";
 import type { ReconcileSummary } from "@/lib/reconcile";
@@ -16,8 +17,18 @@ interface Task {
   id: string;
   name: string;
   description: string;
-  points: number;
+  points: number | null;
   tagIds?: string[];
+}
+
+interface SlateTaskInfo {
+  slateTaskId: string;
+  points: number | null;
+}
+
+interface CastMember {
+  userId: string;
+  userName: string;
 }
 
 interface Tag {
@@ -94,6 +105,14 @@ export default function SlatesPage() {
 
   const [buildingSlateExplicitTaskIds, setBuildingSlateExplicitTaskIds] = useState<string[]>([]);
   const [buildingSlateAutoIncludeTagIds, setBuildingSlateAutoIncludeTagIds] = useState<string[]>([]);
+  // Per-task points overrides (`null` inherits the task, `0` is explicit zero).
+  const [buildingSlateOverrides, setBuildingSlateOverrides] = useState<Record<string, number | null>>({});
+  const [dirtyOverrideTaskIds, setDirtyOverrideTaskIds] = useState<string[]>([]);
+  const [buildingSlateTaskInfo, setBuildingSlateTaskInfo] = useState<Record<string, SlateTaskInfo>>({});
+  // Per-(slate task, user) adjustments, keyed `slateTaskId|userId`.
+  const [buildingSlateAdjustments, setBuildingSlateAdjustments] = useState<Record<string, number | null>>({});
+  const [dirtyAdjustmentKeys, setDirtyAdjustmentKeys] = useState<string[]>([]);
+  const [buildingSlateCast, setBuildingSlateCast] = useState<CastMember[]>([]);
   // Same-day duplicate warning (D24): shown inline, never blocks the save.
   const [slateConflicts, setSlateConflicts] = useState<SlateTaskConflict[]>([]);
   const [conflictsCheckedOn, setConflictsCheckedOn] = useState<string | null>(null);
@@ -175,9 +194,42 @@ export default function SlatesPage() {
   async function handleStartBuilding(slateId: string) {
     try {
       const fid = await getHouseholdId();
-      const res = await fetch(`/api/slates/${slateId}/tasks?householdId=${fid}`, { credentials: "include" });
-      if (!res.ok) throw new Error("Failed to fetch slate tasks");
-      const data = await res.json();
+      const [tasksRes, adjustmentsRes, rotationsRes] = await Promise.all([
+        fetch(`/api/slates/${slateId}/tasks?householdId=${fid}`, { credentials: "include" }),
+        fetch(`/api/slates/${slateId}/adjustments?householdId=${fid}`, { credentials: "include" }),
+        fetch(`/api/rotations?householdId=${fid}&slateId=${slateId}`, { credentials: "include" }),
+      ]);
+      if (!tasksRes.ok) throw new Error("Failed to fetch slate tasks");
+      const data = await tasksRes.json();
+
+      const overrides: Record<string, number | null> = {};
+      const taskInfo: Record<string, SlateTaskInfo> = {};
+      for (const task of data.tasks || []) {
+        overrides[task.id] = task.pointsOverride ?? null;
+        taskInfo[task.id] = { slateTaskId: task.slateTaskId, points: task.points ?? null };
+      }
+
+      const adjustments: Record<string, number | null> = {};
+      if (adjustmentsRes.ok) {
+        const rows = (await adjustmentsRes.json()) as Array<{
+          slateTaskId: string;
+          userId: string;
+          adjustment: number | null;
+        }>;
+        for (const row of rows || []) {
+          adjustments[`${row.slateTaskId}|${row.userId}`] = row.adjustment;
+        }
+      }
+
+      let cast: CastMember[] = [];
+      if (rotationsRes.ok) {
+        const rotations = await rotationsRes.json();
+        const slate = (rotations.slates || []).find((s: any) => s.id === slateId);
+        cast = (slate?.assignments || []).map((a: any) => ({
+          userId: a.userId,
+          userName: a.userName || "Unnamed",
+        }));
+      }
 
       setBuildingSlateId(slateId);
       setSlateConflicts([]);
@@ -186,6 +238,12 @@ export default function SlatesPage() {
       setSlateReconcile(null);
       setBuildingSlateExplicitTaskIds(data.explicitTaskIds || []);
       setBuildingSlateAutoIncludeTagIds(data.autoIncludeTagIds || []);
+      setBuildingSlateOverrides(overrides);
+      setBuildingSlateTaskInfo(taskInfo);
+      setDirtyOverrideTaskIds([]);
+      setBuildingSlateAdjustments(adjustments);
+      setDirtyAdjustmentKeys([]);
+      setBuildingSlateCast(cast);
     } catch (err) {
       error({ err: err }, "Start building failed");
       alert("Failed to load slate for editing");
@@ -196,10 +254,26 @@ export default function SlatesPage() {
     if (!buildingSlateId) return;
 
     try {
-      const body = {
+      const body: {
+        explicitTaskIds: string[];
+        autoIncludeTagIds: string[];
+        pointsOverrides?: Record<string, number | null>;
+      } = {
         explicitTaskIds: buildingSlateExplicitTaskIds,
         autoIncludeTagIds: buildingSlateAutoIncludeTagIds,
       };
+
+      // Only the rows the leader touched: an untouched override must keep its
+      // stored value (the route leaves an unnamed key alone).
+      if (dirtyOverrideTaskIds.length > 0) {
+        const pointsOverrides: Record<string, number | null> = {};
+        for (const taskId of dirtyOverrideTaskIds) {
+          if (buildingSlateExplicitTaskIds.includes(taskId)) {
+            pointsOverrides[taskId] = buildingSlateOverrides[taskId] ?? null;
+          }
+        }
+        if (Object.keys(pointsOverrides).length > 0) body.pointsOverrides = pointsOverrides;
+      }
 
       const res = await fetch(`/api/slates/${buildingSlateId}/tasks`, {
         method: "PUT",
@@ -213,6 +287,30 @@ export default function SlatesPage() {
         error({ status: res.status, body: respBody }, "Save slate failed");
         alert(`Failed to save slate (${res.status}): ${respBody || "Unknown error"}`);
         return;
+      }
+
+      setDirtyOverrideTaskIds([]);
+
+      // Adjustments are a separate resource; send only what changed. Rows for
+      // tasks added in this edit do not exist yet and so have no adjustment.
+      if (dirtyAdjustmentKeys.length > 0) {
+        const adjustments = dirtyAdjustmentKeys.map((key) => {
+          const [slateTaskId, userId] = key.split("|");
+          return { slateTaskId, userId, adjustment: buildingSlateAdjustments[key] ?? null };
+        });
+        const adjustmentsRes = await fetch(`/api/slates/${buildingSlateId}/adjustments`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ adjustments }),
+          credentials: "include",
+        });
+        if (!adjustmentsRes.ok) {
+          const respBody = await adjustmentsRes.text().catch(() => "");
+          error({ status: adjustmentsRes.status, body: respBody }, "Save adjustments failed");
+          alert(`Slate saved, but points adjustments failed (${adjustmentsRes.status}): ${respBody || "Unknown error"}`);
+          return;
+        }
+        setDirtyAdjustmentKeys([]);
       }
 
       const saved = await res.json().catch(() => ({}));
@@ -251,6 +349,19 @@ export default function SlatesPage() {
           tags={tags}
           explicitTaskIds={buildingSlateExplicitTaskIds}
           autoIncludeTagIds={buildingSlateAutoIncludeTagIds}
+          pointsOverrides={buildingSlateOverrides}
+          slateTaskInfo={buildingSlateTaskInfo}
+          adjustments={buildingSlateAdjustments}
+          adjustmentCast={buildingSlateCast}
+          onChangePointsOverride={(taskId, value) => {
+            setBuildingSlateOverrides((prev) => ({ ...prev, [taskId]: value }));
+            setDirtyOverrideTaskIds((prev) => (prev.includes(taskId) ? prev : [...prev, taskId]));
+          }}
+          onChangeAdjustment={(slateTaskId, userId, value) => {
+            const key = `${slateTaskId}|${userId}`;
+            setBuildingSlateAdjustments((prev) => ({ ...prev, [key]: value }));
+            setDirtyAdjustmentKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+          }}
           onToggleTask={(taskId) =>
             setBuildingSlateExplicitTaskIds(prev =>
               prev.includes(taskId) ? prev.filter(id => id !== taskId) : [...prev, taskId]
@@ -266,7 +377,13 @@ export default function SlatesPage() {
           reconcileFailed={reconcileFailed}
           reconcile={slateReconcile}
           onSave={handleSaveSlate}
-          onCancel={() => { setBuildingSlateId(null); setSlateConflicts([]); setSlateReconcile(null); }}
+          onCancel={() => {
+            setBuildingSlateId(null);
+            setSlateConflicts([]);
+            setSlateReconcile(null);
+            setDirtyOverrideTaskIds([]);
+            setDirtyAdjustmentKeys([]);
+          }}
         />
       </PageShell>
     );
@@ -474,12 +591,18 @@ function SlateBuilderPage({
   tags,
   explicitTaskIds,
   autoIncludeTagIds,
+  pointsOverrides,
+  slateTaskInfo,
+  adjustments,
+  adjustmentCast,
   conflicts,
   conflictsCheckedOn,
   reconcile,
   reconcileFailed,
   onToggleTask,
   onToggleTag,
+  onChangePointsOverride,
+  onChangeAdjustment,
   onSave,
   onCancel,
 }: {
@@ -487,12 +610,18 @@ function SlateBuilderPage({
   tags: Tag[];
   explicitTaskIds: string[];
   autoIncludeTagIds: string[];
+  pointsOverrides: Record<string, number | null>;
+  slateTaskInfo: Record<string, SlateTaskInfo>;
+  adjustments: Record<string, number | null>;
+  adjustmentCast: CastMember[];
   conflicts: SlateTaskConflict[];
   conflictsCheckedOn: string | null;
   reconcileFailed: boolean;
   reconcile: ReconcileSummary | null;
   onToggleTask: (taskId: string) => void;
   onToggleTag: (tagId: string) => void;
+  onChangePointsOverride: (taskId: string, value: number | null) => void;
+  onChangeAdjustment: (slateTaskId: string, userId: string, value: number | null) => void;
   onSave: () => void;
   onCancel: () => void;
 }) {
@@ -677,7 +806,7 @@ function SlateBuilderPage({
                     {task.description && (
                       <p className="text-xs text-ink/60 mt-1 truncate max-w-xs">{task.description}</p>
                     )}
-                    <Badge status="points" className="mt-1">{task.points} pts</Badge>
+                    <Badge status="points" className="mt-1">{formatPoints(task.points)}</Badge>
                   </div>
                   <span className="text-grape text-2xl leading-none">+</span>
                 </button>
@@ -697,20 +826,110 @@ function SlateBuilderPage({
             <p className="text-sm text-ink/60">No explicit tasks selected.</p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredSelectedTasks.map(task => (
-                <div key={task.id} className="flex items-start justify-between p-4 bg-white rounded-xl border-2 border-grape/20">
-                  <div>
-                    <h3 className="font-display text-lg font-bold text-ink">{task.name}</h3>
-                    {task.description && (
-                      <p className="text-xs text-ink/60 mt-1 truncate max-w-xs">{task.description}</p>
-                    )}
-                    <Badge status="points" className="mt-1">{task.points} pts</Badge>
+              {filteredSelectedTasks.map(task => {
+                const override = pointsOverrides[task.id] ?? null;
+                const resolved = override ?? task.points;
+                const info = slateTaskInfo[task.id];
+                return (
+                <div key={task.id} className="p-4 bg-white rounded-xl border-2 border-grape/20 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-lg font-bold text-ink">{task.name}</h3>
+                      {task.description && (
+                        <p className="text-xs text-ink/60 mt-1 truncate max-w-xs">{task.description}</p>
+                      )}
+                      <div className="mt-1 flex items-center gap-2">
+                        <Badge status="points">{formatPoints(resolved)}</Badge>
+                        <span className="text-xs text-ink/60">
+                          {override === null ? "inherits task points" : "override"}
+                        </span>
+                      </div>
+                    </div>
+                    <Button variant="ghost" onClick={() => onToggleTask(task.id)}>
+                      Remove
+                    </Button>
                   </div>
-                  <Button variant="ghost" onClick={() => onToggleTask(task.id)}>
-                    Remove
-                  </Button>
+
+                  <div className="flex flex-wrap items-center gap-2 border-t border-ink/10 pt-3">
+                    <label htmlFor={`override-${task.id}`} className="text-xs font-bold text-ink/60">
+                      Points override
+                    </label>
+                    <input
+                      id={`override-${task.id}`}
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={override === null ? "" : String(override)}
+                      placeholder="Use task points"
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === "") {
+                          onChangePointsOverride(task.id, null);
+                        } else {
+                          const value = Number(raw);
+                          if (Number.isFinite(value)) onChangePointsOverride(task.id, value);
+                        }
+                      }}
+                      className="w-28 rounded-lg border-2 border-ink/15 bg-white px-2 py-1 font-bold text-ink focus:border-grape focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onChangePointsOverride(task.id, null)}
+                      className="rounded-lg px-2 py-1 text-xs font-bold text-grape hover:bg-grape/10"
+                    >
+                      Use task points
+                    </button>
+                  </div>
+
+                  {info ? (
+                    <div className="border-t border-ink/10 pt-3 space-y-1.5">
+                      <p className="text-xs font-bold text-ink/60">Per-person adjustment (points)</p>
+                      {adjustmentCast.length === 0 ? (
+                        <p className="text-xs text-ink/60">
+                          No cast yet — add people to this slate in the rotation editor first.
+                        </p>
+                      ) : (
+                        adjustmentCast.map((member) => {
+                          const key = `${info.slateTaskId}|${member.userId}`;
+                          const value = adjustments[key];
+                          return (
+                            <div key={member.userId} className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-ink truncate">{member.userName}</span>
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  step={1}
+                                  value={value === null || value === undefined ? "" : String(value)}
+                                  placeholder="0"
+                                  aria-label={`Adjustment for ${member.userName}`}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    if (raw === "") {
+                                      onChangeAdjustment(info.slateTaskId, member.userId, null);
+                                    } else {
+                                      const value = Number(raw);
+                                      if (Number.isFinite(value)) {
+                                        onChangeAdjustment(info.slateTaskId, member.userId, value);
+                                      }
+                                    }
+                                  }}
+                                  className="w-20 rounded-lg border-2 border-ink/15 bg-white px-2 py-1 text-right font-bold text-ink focus:border-grape focus:outline-none"
+                                />
+                                <span className="text-xs font-bold text-ink/60">pts</span>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  ) : (
+                    <p className="border-t border-ink/10 pt-3 text-xs text-ink/60">
+                      Save the slate once to set per-person adjustments for this task.
+                    </p>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </Card>
@@ -763,7 +982,7 @@ function SlateBuilderPage({
                   <div key={task.id} className="flex items-center justify-between p-3 bg-white rounded-xl">
                     <div>
                       <h3 className="font-display text-lg font-bold text-ink">{task.name}</h3>
-                      <Badge status="points" className="mt-1">{task.points} pts</Badge>
+                      <Badge status="points" className="mt-1">{formatPoints(task.points)}</Badge>
                       {isExplicit && (
                         <Badge status="info" className="ml-2 text-xs">explicit</Badge>
                       )}

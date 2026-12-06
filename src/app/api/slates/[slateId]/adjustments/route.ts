@@ -20,6 +20,51 @@ interface AdjustmentInput {
   adjustment: number | null;
 }
 
+/**
+ * The stored adjustments for a slate, so the editor can render current values.
+ * Leader-only, like the write; an empty array means nothing is adjusted yet.
+ */
+async function GET(request: NextRequest, { params }: { params: Promise<{ slateId: string }> }) {
+  try {
+    const auth = await verifyAuth(request);
+    if (!auth) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    if (!canAuthor(auth)) return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+
+    const rawDb = getDb();
+    if (!rawDb) return NextResponse.json({ error: "Database not available" }, { status: 503 });
+
+    const slateId = (await params).slateId;
+    if (
+      !(await rawDb
+        .prepare(`SELECT id FROM slates WHERE id = ? AND household_id = ?`)
+        .get(slateId, auth.householdId))
+    ) {
+      return NextResponse.json({ error: "Slate not found" }, { status: 404 });
+    }
+
+    const rows = (await rawDb
+      .prepare(
+        `SELECT a.slate_task_id, a.user_id, a.adjustment
+           FROM slate_task_user_adjustments a
+           JOIN slate_tasks st ON st.id = a.slate_task_id
+          WHERE st.slate_id = ?
+          ORDER BY a.slate_task_id, a.user_id`,
+      )
+      .all(slateId)) as any[];
+
+    return NextResponse.json(
+      (rows || []).map((row) => ({
+        slateTaskId: row.slate_task_id,
+        userId: row.user_id,
+        adjustment: row.adjustment,
+      })),
+    );
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Slate adjustments GET failed");
+    return NextResponse.json({ error: "Failed to fetch adjustments" }, { status: 500 });
+  }
+}
+
 async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId: string }> }) {
   try {
     const auth = await verifyAuth(request);
@@ -121,3 +166,5 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
 
 const PUT_impl = withTenant(PUT);
 export { PUT_impl as PUT };
+const GET_impl = withTenant(GET);
+export { GET_impl as GET };

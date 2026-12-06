@@ -93,6 +93,8 @@ describe("slate-task points overrides", () => {
     // Explicit zero: zero raw and resolved.
     expect(byId.get(zeroId)).toMatchObject({ points: 0, pointsOverride: 0 });
     expect(byId.get(fiveId)).toMatchObject({ points: 5, pointsOverride: 5 });
+    // The editor also needs the slate-task row id to address adjustments.
+    expect(byId.get(fiveId)?.slateTaskId).toBe(await slateTaskId(slateId, fiveId));
 
     const cleared = await harness.invokeHandler(
       "/api/slates/[slateId]/tasks",
