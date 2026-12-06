@@ -413,6 +413,8 @@ const RESET_TABLES = [
   "points_ledger",
   "household_points_settings",
   "slate_task_user_adjustments",
+  "notifications",
+  "notification_events",
   "memberships",
   "auth_identities",
   "invites",

@@ -1,0 +1,66 @@
+/**
+ * Notifications plan §3 / N5: copy renders at read time from the event payload.
+ *
+ * Pure strings in a plain `.ts` module (no `@/db`, no logger, no React), so a
+ * client component or a node test can import it and a copy fix propagates to
+ * every existing notification. Payloads snapshot facts only; the sentences
+ * here are the presentation.
+ */
+import type { NotificationType } from "./types";
+
+export interface RenderedNotification {
+  title: string;
+  body: string;
+  href: string;
+}
+
+/** The three causes `markLostJobs()` uses, in kid-friendly words. */
+const AUTO_APPROVED_CAUSES: Record<string, string> = {
+  superseded: "a newer version of the chore replaced it",
+  slate_inactive: "the chore's plan is no longer active",
+  stale: "it waited too long to be reviewed",
+};
+
+/** "1 point" / "5 points". */
+function pointsLabel(points: number): string {
+  return `${points} ${points === 1 ? "point" : "points"}`;
+}
+
+function stringField(payload: Record<string, unknown>, key: string, fallback: string): string {
+  const value = payload[key];
+  return typeof value === "string" && value.trim() !== "" ? value : fallback;
+}
+
+function renderJobAutoApproved(payload: Record<string, unknown>): RenderedNotification {
+  const jobId = stringField(payload, "jobId", "");
+  const jobName = stringField(payload, "jobName", "your chore");
+  const points = typeof payload.points === "number" && Number.isFinite(payload.points)
+    ? payload.points
+    : 0;
+  const reason = typeof payload.reason === "string" ? payload.reason : "";
+  const cause = AUTO_APPROVED_CAUSES[reason] ?? "it was approved automatically";
+
+  return {
+    title: "Chore approved!",
+    body: `Your chore "${jobName}" was approved because ${cause}. You earned ${pointsLabel(points)}.`,
+    href: jobId ? `/jobs/${jobId}` : "/jobs",
+  };
+}
+
+/**
+ * Render one notification. Add a case per `NotificationType`; TypeScript keeps
+ * the switch exhaustive as the union grows.
+ */
+export function renderNotification(
+  type: NotificationType,
+  payload: Record<string, unknown>,
+): RenderedNotification {
+  switch (type) {
+    case "job_auto_approved":
+      return renderJobAutoApproved(payload);
+    default: {
+      const exhaustive: never = type;
+      throw new Error(`renderNotification: unhandled type ${String(exhaustive)}`);
+    }
+  }
+}
