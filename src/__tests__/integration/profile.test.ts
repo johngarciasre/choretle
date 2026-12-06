@@ -3,8 +3,35 @@ import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, addHouseholdMember, createListFixture, signInAsChild } from "./fixtures";
 import { buildProfileView } from "@/lib/profile-view";
+import { hashToken } from "@/lib/session";
 
 const DAY = 24 * 60 * 60 * 1000;
+
+/** A real PIN session, so `isRestrictedSession` sees a kid. */
+async function giveKidSession(harness: TestHarness, householdId: string, userId: string): Promise<void> {
+  const db = getDb()!;
+  const membership = (await db
+    .prepare(`SELECT id FROM memberships WHERE user_id = ? AND household_id = ?`)
+    .get(userId, householdId)) as { id: string };
+  const token = `token-${crypto.randomUUID()}`;
+  const now = new Date();
+  await db
+    .prepare(
+      `INSERT INTO sessions (id, kind, membership_id, household_id, mode, token_hash, device_label,
+                             created_at, last_seen_at, expires_at, revoked_at)
+       VALUES (?, 'kid', ?, ?, 'own', ?, 'profile-test', ?, ?, ?, NULL)`,
+    )
+    .run(
+      `sess-${crypto.randomUUID()}`,
+      membership.id,
+      householdId,
+      hashToken(token),
+      now.toISOString(),
+      now.toISOString(),
+      new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+    );
+  harness.getCookieJar().set("cs-kid", token);
+}
 
 async function doneJob(
   harness: TestHarness,
@@ -74,6 +101,103 @@ describe("Profile API", () => {
 
     expect(view.completions[0].points).toBe(7);
     expect(view.stats.totalPoints).toBe(7);
+  });
+
+  it("returns the member's ledger, helper earnings, forgiveness totals and negative flag", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: parentId } = await signInAndGetHousehold(parent);
+    const childId = await addHouseholdMember(householdId);
+    const db = getDb()!;
+
+    const insert = (id: string, userId: string, kind: string, points: number, source: string | null = null) =>
+      db
+        .prepare(
+          `INSERT INTO points_ledger (id, household_id, user_id, kind, points, cycle, source, created_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+        )
+        .run(id, householdId, userId, kind, points, source, new Date().toISOString());
+
+    // The child's own history: helper work earns, work is not "helper earnings",
+    // and the two debt-refund kinds are summed separately.
+    await insert("pl-assignment", childId, "assignment", 2);
+    await insert("pl-verification", childId, "verification", 3);
+    await insert("pl-work", childId, "work", 10);
+    await insert("pl-loss", childId, "loss_penalty", -30);
+    await insert("pl-amnesty", childId, "amnesty", 5);
+    await insert("pl-forgiveness", childId, "forgiveness", 2, "manual");
+    // Someone else's row in the same household must not leak into this profile.
+    await insert("pl-other", parentId, "work", 99);
+    await db
+      .prepare(`UPDATE memberships SET points_total = -8 WHERE user_id = ? AND household_id = ?`)
+      .run(childId, householdId);
+
+    const res = await parent.invokeHandler("/api/profile/[id]", "GET", undefined, { id: childId });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      user: { id: childId, pointsTotal: -8 },
+      helperEarnings: 5,
+      amnestyTotal: 5,
+      forgivenessTotal: 2,
+      forgivenTotal: 7,
+      negative: true,
+    });
+    expect((res.body.pointsLedger as any[]).map((row) => row.id).sort()).toEqual([
+      "pl-amnesty",
+      "pl-assignment",
+      "pl-forgiveness",
+      "pl-loss",
+      "pl-verification",
+      "pl-work",
+    ]);
+    expect(res.body.pointsLedger.find((row: any) => row.id === "pl-forgiveness")).toMatchObject({
+      kind: "forgiveness",
+      points: 2,
+      cycle: 0,
+      source: "manual",
+      jobId: null,
+      reviewId: null,
+    });
+  });
+
+  it("caps the returned ledger at the latest 50 rows", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const childId = await addHouseholdMember(householdId);
+    const db = getDb()!;
+    const base = Date.parse("2026-01-01T00:00:00Z");
+
+    for (let i = 0; i < 55; i++) {
+      await db
+        .prepare(
+          `INSERT INTO points_ledger (id, household_id, user_id, kind, points, cycle, created_at)
+           VALUES (?, ?, ?, 'adjustment', 1, 0, ?)`,
+        )
+        .run(`pl-cap-${i}`, householdId, childId, new Date(base + i * 1000).toISOString());
+    }
+    await db
+      .prepare(`UPDATE memberships SET points_total = 55 WHERE user_id = ? AND household_id = ?`)
+      .run(childId, householdId);
+
+    const res = await parent.invokeHandler("/api/profile/[id]", "GET", undefined, { id: childId });
+    expect(res.status).toBe(200);
+    expect(res.body.pointsLedger).toHaveLength(50);
+    // Newest first: the five oldest rows are the ones dropped.
+    expect(res.body.pointsLedger[0].id).toBe("pl-cap-54");
+    expect(res.body.pointsLedger[49].id).toBe("pl-cap-5");
+    expect(res.body.negative).toBe(false);
+  });
+
+  it("hides another member's ledger from a restricted session", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const { childId } = await signInAsChild(householdId);
+    const otherId = await addHouseholdMember(householdId);
+    const kid = new TestHarness();
+    await giveKidSession(kid, householdId, childId);
+
+    const res = await kid.invokeHandler("/api/profile/[id]", "GET", undefined, { id: otherId });
+    expect(res.status).toBe(403);
+    expect(res.body.pointsLedger).toBeUndefined();
   });
 
   it("does not expose a member of another household", async () => {

@@ -8,6 +8,7 @@ import { todayIn } from "@/lib/schedule";
 import { splitBacklog } from "@/lib/backlog";
 import { isOwnRecordOnly } from "@/lib/boardScope";
 import { getHouseholdBoardSettings } from "@/lib/db/service";
+import { buildPointsSummary } from "@/lib/points/profileSummary";
 
 async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -78,6 +79,46 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ id: str
     ).all(targetUserId, householdId) as any[];
     const split = splitBacklog(openJobs || [], localDate);
 
+    // Points activity (P4b-ii). Aggregates cover the whole history, while the
+    // returned rows are the latest 50 — a balance can be older than its visible
+    // explanation, so the totals must not be computed from the slice.
+    const pointsAgg = (await rawDb
+      .prepare(
+        `SELECT
+           coalesce(sum(CASE WHEN kind IN ('assignment', 'verification') THEN points ELSE 0 END), 0)::int AS helper_earnings,
+           coalesce(sum(CASE WHEN kind = 'amnesty' THEN points ELSE 0 END), 0)::int AS amnesty_total,
+           coalesce(sum(CASE WHEN kind = 'forgiveness' THEN points ELSE 0 END), 0)::int AS forgiveness_total
+         FROM points_ledger
+         WHERE household_id = ? AND user_id = ?`,
+      )
+      .get(householdId, targetUserId)) as any;
+    const ledgerRows = await rawDb
+      .prepare(
+        `SELECT id, kind, points, cycle, source, note, created_at, job_id, review_id
+           FROM points_ledger
+          WHERE household_id = ? AND user_id = ?
+          ORDER BY created_at DESC, id DESC
+          LIMIT 50`,
+      )
+      .all(householdId, targetUserId) as any[];
+    const points = buildPointsSummary({
+      pointsTotal: userProfileRows.points_total || 0,
+      helperEarnings: pointsAgg?.helper_earnings ?? 0,
+      amnestyTotal: pointsAgg?.amnesty_total ?? 0,
+      forgivenessTotal: pointsAgg?.forgiveness_total ?? 0,
+      ledger: (ledgerRows || []).map((row: any) => ({
+        id: row.id,
+        kind: row.kind,
+        points: row.points,
+        cycle: row.cycle,
+        source: row.source ?? null,
+        note: row.note ?? null,
+        createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
+        jobId: row.job_id ?? null,
+        reviewId: row.review_id ?? null,
+      })),
+    });
+
     // Fetch daily stats for the last 7 days. D10: a done/total per day is a
     // completion rate, so a restricted session does not get one — not even its
     // own. Leaders keep every number.
@@ -127,6 +168,12 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ id: str
         counts: split.backlog.counts,
       },
       dailyStats,
+      pointsLedger: points.ledger,
+      helperEarnings: points.helperEarnings,
+      amnestyTotal: points.amnestyTotal,
+      forgivenessTotal: points.forgivenessTotal,
+      forgivenTotal: points.forgivenTotal,
+      negative: points.negative,
     });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Profile GET failed");

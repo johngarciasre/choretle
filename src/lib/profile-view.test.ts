@@ -89,6 +89,30 @@ describe("buildProfileView", () => {
     expect(view.completions).toEqual([]);
   });
 
+  it("carries the points activity and flags a negative balance", () => {
+    const view = buildProfileView(
+      {
+        user: { pointsTotal: -8 },
+        pointsLedger: [
+          { id: "r1", kind: "forgiveness", points: 4, cycle: 0, source: "auto_forgiveness" },
+        ],
+        helperEarnings: 5,
+        amnestyTotal: 4,
+        forgivenessTotal: 4,
+      },
+      NOW,
+    );
+
+    expect(view.points).toMatchObject({
+      total: -8,
+      helperEarnings: 5,
+      forgivenTotal: 8,
+      negative: true,
+    });
+    expect(view.points.ledger).toHaveLength(1);
+    expect(view.points.ledger[0]).toMatchObject({ id: "r1", kind: "forgiveness", points: 4 });
+  });
+
   it("ignores completions with an unparseable date when bucketing points", () => {
     const view = buildProfileView(
       { user: { pointsTotal: 5 }, completedJobs: [{ id: "j", name: "Odd", points: 5, completedAt: null }] },

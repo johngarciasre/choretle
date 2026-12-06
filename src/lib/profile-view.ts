@@ -5,6 +5,11 @@
  * week-over-week points and a per-completion list. Keeping that arithmetic here
  * makes it testable without a browser.
  */
+import {
+  buildPointsSummary,
+  type ProfileLedgerRow,
+  type ProfilePointsSummary,
+} from "@/lib/points/profileSummary";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -26,6 +31,10 @@ export interface ProfileApiResponse {
     points?: number | null;
     completedAt?: string | null;
   }> | null;
+  pointsLedger?: Array<Partial<ProfileLedgerRow>> | null;
+  helperEarnings?: number | null;
+  amnestyTotal?: number | null;
+  forgivenessTotal?: number | null;
 }
 
 export interface ProfileUser {
@@ -77,7 +86,12 @@ export function longestStreakFromDays(days: string[]): number {
 export function buildProfileView(
   data: ProfileApiResponse,
   nowMs: number,
-): { user: ProfileUser; stats: ProfileStats; completions: ProfileCompletion[] } {
+): {
+  user: ProfileUser;
+  stats: ProfileStats;
+  completions: ProfileCompletion[];
+  points: ProfilePointsSummary;
+} {
   const user: ProfileUser = {
     id: data.user?.id ?? "",
     name: data.user?.name ?? "",
@@ -117,5 +131,13 @@ export function buildProfileView(
     longestStreak: longestStreakFromDays(completions.map((c) => c.completedAt.slice(0, 10))),
   };
 
-  return { user, stats, completions };
+  const points = buildPointsSummary({
+    pointsTotal: user.pointsTotal,
+    helperEarnings: data.helperEarnings,
+    amnestyTotal: data.amnestyTotal,
+    forgivenessTotal: data.forgivenessTotal,
+    ledger: data.pointsLedger,
+  });
+
+  return { user, stats, completions, points };
 }
