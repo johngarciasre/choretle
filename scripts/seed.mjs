@@ -407,6 +407,10 @@ async function deleteHouseholdData(householdId) {
     `delete from comments where job_id in (${jobScope})`,
     `delete from job_subtasks where job_id in (${jobScope})`,
     `delete from reviews where household_id = $1`,
+    // Links before the ledger they point at; both are history, not tenancy.
+    `delete from points_ledger_links where from_id in (select id from points_ledger where household_id = $1)`,
+    `delete from points_ledger where household_id = $1`,
+    `delete from household_points_settings where household_id = $1`,
     `delete from photos where household_id = $1`,
     `delete from list_tasks where list_id in (${listScope})`,
     `delete from jobs where list_id in (${listScope})`,
@@ -414,6 +418,8 @@ async function deleteHouseholdData(householdId) {
     `delete from swap_meet where slate_id in (${slateScope})`,
     `delete from rotations where slate_id in (${slateScope})`,
     `delete from slate_tags where slate_id in (${slateScope})`,
+    `delete from slate_task_user_adjustments
+       where slate_task_id in (select id from slate_tasks where slate_id in (${slateScope}))`,
     `delete from slate_tasks where slate_id in (${slateScope})`,
     `delete from slates where household_id = $1`,
     `delete from task_tags where task_id in (select id from tasks where household_id = $1)`,
@@ -528,9 +534,12 @@ async function seedTodaysList(householdId, slate, localDay, people) {
       [newId("ltask"), listId, task.slateTaskId],
     );
     await q(
-      `insert into jobs (id, list_id, slate_task_id, assigned_to, name, description, points, status,
-                         verify_required, due_date, completed_at, generation_slot, created_at, updated_at)
-       values ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $12)`,
+      `insert into jobs (id, list_id, slate_task_id, assigned_to, assigned_by, name, description,
+                         points, points_base, points_adjustment, points_bonus_pct, completion_cycle,
+                         status, verify_required, due_date, completed_at, generation_slot,
+                         created_at, updated_at)
+       values ($1, $2, $3, $4, NULL, $5, NULL, $6, $6, 0, 0, 0,
+               $7, $8, $9, $10, $11, $12, $12)`,
       [
         jobId,
         listId,
@@ -561,8 +570,8 @@ async function seedTodaysList(householdId, slate, localDay, people) {
       if (assignedTo && reviewer) {
         await q(
           `insert into reviews (id, job_id, household_id, kind, status, requested_by, reviewer_id,
-                                decision_source, decided_at, created_at, updated_at)
-           values ($1, $2, $3, 'completion', 'approved', $4, $5, 'leader', $6, $6, $6)`,
+                                decision_source, decision_role, decided_at, created_at, updated_at)
+           values ($1, $2, $3, 'completion', 'approved', $4, $5, $5, 'leader', $6, $6, $6)`,
           [newId("review"), jobId, householdId, assignedTo, reviewer.userId, now()],
         );
       }
@@ -624,9 +633,10 @@ async function seedTodaysList(householdId, slate, localDay, people) {
           const requestedAt = new Date(Date.now() - 2 * takeoverTtl).toISOString();
           await q(
             `insert into reviews (id, job_id, household_id, kind, status, requested_by, reviewer_id,
-                                  from_assignee, to_assignee, decision_source, expires_at, decided_at,
-                                  created_at, updated_at)
-             values ($1, $2, $3, 'takeover', 'expired', $4, NULL, $5, $4, 'system', $6, $6, $7, $6)`,
+                                  from_assignee, to_assignee, decision_role, decision_source,
+                                  expires_at, decided_at, created_at, updated_at)
+             values ($1, $2, $3, 'takeover', 'expired', $4, NULL, $5, $4, 'system', NULL,
+                     $6, $6, $7, $6)`,
             [
               newId("review"),
               expiredJob.id,
@@ -658,6 +668,9 @@ async function seedHousehold(config) {
     [householdId, config.name, config.slug, config.timezone, config.weekStartDay, now()],
   );
 
+  // Every household has a settings row so the economy behaves like a real one.
+  await q(`insert into household_points_settings (household_id) values ($1)`, [householdId]);
+
   const people = [];
   for (const person of config.people) {
     const userId = `${householdId}-${slugify(person.name)}`;
@@ -679,6 +692,23 @@ async function seedHousehold(config) {
        values ($1, $2, $3, $4, $5, $6)`,
       [newId("mem"), householdId, userId, person.role, person.points, now()],
     );
+    // The ledger must sum to the cached total from the first run. A non-zero
+    // configured total is an opening adjustment; zero needs no row.
+    if (person.points !== 0) {
+      await q(
+        `insert into points_ledger
+           (id, household_id, user_id, kind, points, cycle, source, note, created_at)
+         values ($1, $2, $3, 'adjustment', $4, 0, 'seed', $5, $6)`,
+        [
+          `pl-seed-open-${householdId}-${userId}`,
+          householdId,
+          userId,
+          person.points,
+          "Seed: opening balance so the ledger matches points_total",
+          now(),
+        ],
+      );
+    }
     people.push({ ...person, userId, email });
   }
 
