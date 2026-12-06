@@ -64,3 +64,6 @@ data/*.db-shm
 
 # Agent workspace (dispatcher plans + review notes)
 .reviews/
+
+# Embedded Postgres used for a local demo (PGLITE_PATH=./.demo-pgdata)
+.demo-pgdata/

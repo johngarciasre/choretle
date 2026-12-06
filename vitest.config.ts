@@ -11,6 +11,12 @@ export default defineConfig({
     globals: true,
     sequence: { concurrent: false },
     include: ["**/*.test.ts"],
+    // Four workers, by request. Kept in the config rather than passed as a flag
+    // so `npm run test:run`, `test:tz:*` and any bare `npx vitest` all honour it.
+    // This host's default worker count also drives PGlite `resetDb` into hook
+    // timeouts; capping it is the durable fix recorded in the ownership/reviews
+    // handoff. Override with `--maxWorkers=N` for a one-off run.
+    maxWorkers: 4,
     // Timezone pinning. The suite used to inherit whatever zone the machine
     // happened to be in, which is how a bug where the day's **UTC midnight**
     // was fed to a process-local `getDay()` survived a green run: on a UTC host
