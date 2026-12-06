@@ -15,7 +15,6 @@ import {
   signInAndGetHousehold,
   signInAsChild,
 } from "./fixtures";
-import { completeJob } from "@/lib/jobCompletion";
 
 async function signInAs(userId: string): Promise<TestHarness> {
   const row = (await getDb()!.prepare(`SELECT email FROM users WHERE id = ?`).get(userId)) as any;
@@ -284,6 +283,11 @@ describe("P3 un-completion", () => {
       .prepare(`SELECT last_waive_uncompletion_penalty FROM memberships WHERE user_id = ? AND household_id = ?`)
       .get(leaderId, householdId)) as any;
     expect(mru.last_waive_uncompletion_penalty).toBe(1);
+
+    const history = (await getDb()!
+      .prepare(`SELECT details FROM job_history WHERE job_id = ? AND action = 'uncompleted'`)
+      .get(jobId)) as any;
+    expect(history.details).toContain("penalties waived");
   });
 
   it("starts MRU at 0 and leaves it untouched on a refused un-completion", async () => {
@@ -506,6 +510,43 @@ describe("P3 un-completion", () => {
     expect(await jobRow(jobId)).toMatchObject({ status: "doing", completion_cycle: 1 });
     expect(await ledgerFor(jobId)).toHaveLength(0);
     expect(await pointsOf(childId, householdId)).toBe(0);
+
+    const history = (await getDb()!
+      .prepare(`SELECT details FROM job_history WHERE job_id = ? AND action = 'uncompleted'`)
+      .get(jobId)) as any;
+    expect(history.details).toContain("penalties disabled");
+  });
+
+  it("does not penalise the worker for a cycle that paid nothing, even after points are re-enabled", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const { harness: kid, childId } = await signInAsChild(householdId);
+    const jobId = await createJob(leader, householdId, { points: 10, assignedTo: childId });
+
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET points_enabled = false WHERE household_id = ?`)
+      .run(householdId);
+    await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+    expect(await ledgerFor(jobId)).toHaveLength(0);
+
+    // Re-enable: the old cycle still never paid a `work` row, so un-completing it
+    // must not charge the worker a penalty (and the balance stays at zero).
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET points_enabled = true WHERE household_id = ?`)
+      .run(householdId);
+
+    const res = await uncomplete(leader, jobId, {
+      reason: "no paid cycle",
+      waivePenalty: false,
+    });
+    expect(res.status).toBe(200);
+    expect(await jobRow(jobId)).toMatchObject({ status: "doing", completion_cycle: 1 });
+    const rows = await ledgerFor(jobId);
+    expect(rows.filter((r) => r.kind === "uncompletion_worker_penalty")).toHaveLength(0);
+    expect(rows.filter((r) => r.kind === "work_reversal")).toHaveLength(0);
+    expect(await pointsOf(childId, householdId)).toBe(0);
+    await assertLedgerParity(householdId);
   });
 });
 
@@ -579,9 +620,41 @@ describe("P3 un-completion endpoint", () => {
     const res = await uncomplete(leader, jobId, { reason: "replay check" });
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.job).toMatchObject({ status: "doing", completion_cycle: 1 });
+    expect(res.body.job).toMatchObject({ status: "doing", completionCycle: 1 });
 
     const replay = await uncomplete(leader, jobId, { reason: "replay check" });
     expect(replay.status).toBe(409);
+  });
+});
+
+describe("un-completion MRU on the session", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  async function mruOnMe(harness: TestHarness): Promise<number | undefined> {
+    const me = await harness.invokeHandler("/api/auth/me", "GET");
+    expect(me.status).toBe(200);
+    return me.body.lastWaiveUncompletionPenalty;
+  }
+
+  it("starts at 0, becomes 1 after a waived un-completion and 0 after a non-waived one", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const { harness: kid, childId } = await signInAsChild(householdId);
+
+    expect(await mruOnMe(leader)).toBe(0);
+
+    const firstJob = await createJob(leader, householdId, { points: 10, assignedTo: childId });
+    await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId: firstJob });
+    await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId: firstJob });
+    expect((await uncomplete(leader, firstJob, { reason: "waive", waivePenalty: true })).status).toBe(200);
+    expect(await mruOnMe(leader)).toBe(1);
+
+    const secondJob = await createJob(leader, householdId, { points: 10, assignedTo: childId });
+    await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId: secondJob });
+    await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId: secondJob });
+    expect((await uncomplete(leader, secondJob, { reason: "no waive", waivePenalty: false })).status).toBe(200);
+    expect(await mruOnMe(leader)).toBe(0);
   });
 });

@@ -143,13 +143,16 @@ export async function uncompleteJob(
     const settings = await getHouseholdPointsSettings(householdId, tx);
     const penaltiesRequested =
       settings.uncompletionPenaltyEnabled && options.waivePenalty === false;
+    let penaltiesApplied = false;
     if (penaltiesRequested) {
       const workerPenalty = uncompletionWorkerPenalty(
         job.points_base ?? 0,
         job.points_adjustment ?? 0,
         settings.uncompletionWorkerPenaltyPct,
       );
-      if (job.assigned_to && workerPenalty > 0) {
+      // A cycle that never paid a `work` row (points were off at completion) has
+      // nothing to penalise: the same row the reversal looked for must exist.
+      if (work && job.assigned_to && workerPenalty > 0) {
         await awardPoints({
           db: tx,
           householdId,
@@ -162,6 +165,7 @@ export async function uncompleteJob(
           source: "uncompletion",
           note: `Un-completion worker penalty: ${options.reason}`,
         });
+        penaltiesApplied = true;
       }
 
       // A verifier can only be penalised for a fee this cycle actually paid,
@@ -185,6 +189,7 @@ export async function uncompleteJob(
             source: "uncompletion",
             note: `Un-completion verifier penalty: ${options.reason}`,
           });
+          penaltiesApplied = true;
         }
       }
     }
@@ -201,6 +206,16 @@ export async function uncompleteJob(
       .run(options.waivePenalty ? 1 : 0, options.actorId, householdId);
 
     // ── History ───────────────────────────────────────────────────────────────
+    // Say what actually happened: a waived undo was waived, a switch-off (or a
+    // cycle with nothing to charge) disabled the penalties, and only a real
+    // charge says "applied". The reversals are not penalties.
+    const penaltyState = options.waivePenalty
+      ? "penalties waived"
+      : !settings.uncompletionPenaltyEnabled
+        ? "penalties disabled"
+        : penaltiesApplied
+          ? "penalties applied"
+          : "penalties disabled";
     await tx
       .prepare(
         `INSERT INTO job_history (id, job_id, action, details, user_id, created_at)
@@ -209,7 +224,7 @@ export async function uncompleteJob(
       .run(
         `jh-${crypto.randomUUID()}`,
         jobId,
-        `${note} (${options.waivePenalty ? "penalties waived" : "penalties applied"})`,
+        `${note} (${penaltyState})`,
         options.actorId,
         now,
       );

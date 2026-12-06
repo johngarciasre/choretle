@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { canAuthor, verifyAuth } from "@/lib/auth";
 import { uncompleteJob } from "@/lib/jobUncompletion";
+import { serializeJob } from "@/lib/jobSerialize";
 
 /**
  * Leader-only un-completion (points-economy plan §6).
@@ -61,7 +62,9 @@ async function POST(request: NextRequest, { params }: { params: Promise<{ jobId:
       );
     }
 
-    return NextResponse.json({ success: true, job: result.job });
+    // Same camelCase contract the job GET/PUT answer with, including the new
+    // cycle, so the page can replace its whole `job` without a reload.
+    return NextResponse.json({ success: true, job: serializeJob(result.job) });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Job un-completion failed");
     return NextResponse.json({ error: "Failed to un-complete job" }, { status: 500 });

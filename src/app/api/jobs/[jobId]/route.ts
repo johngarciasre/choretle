@@ -12,6 +12,7 @@ import { applyReview, cancelPendingTakeoversForJob } from "@/lib/review";
 import { priceForUser } from "@/lib/points/pricing";
 import { resolveJobPoints } from "@/lib/points/score";
 import { normalizePointValue } from "@/lib/points/input";
+import { serializeJob } from "@/lib/jobSerialize";
 
 async function verifyLocalAuth(request: NextRequest): Promise<AuthResult | { error: string }> {
   const auth = await verifyAuth(request);
@@ -31,20 +32,6 @@ async function verifyLocalAuth(request: NextRequest): Promise<AuthResult | { err
     error({ err: String(err), stack: (err as Error).stack }, "Token verification failed");
     return { error: "Invalid token" };
   }
-}
-
-/** DB rows are snake_case; the job API contract is camelCase. */
-function serializeJob(job: any) {
-  return {
-    id: job.id, listId: job.list_id, name: job.name, description: job.description,
-    points: job.points || 0, status: job.status,
-    assignedTo: job.assigned_to || job.assignedTo,
-    slateTaskId: job.slate_task_id || job.slateTaskId,
-    completedAt: job.completed_at ? new Date(job.completed_at).toISOString() : null,
-    dueDate: job.due_date || null,
-    verifyRequired: !!job.verify_required,
-    reviewedAt: job.reviewed_at ? new Date(job.reviewed_at).toISOString() : null,
-  };
 }
 
 /**
@@ -90,7 +77,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
 
     const jobList = await rawDb.prepare(`SELECT household_id FROM lists WHERE id = ?`).get(job.list_id) as any;
     if (!jobList || jobList.household_id !== authResult.householdId)
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+      return NextResponse.json({ error: "Job not found" }, { status: 404 });
 
     // A restricted session reads its own chores, and — when the household shares
     // its board (D13) — any chore that board is showing. Without the wide half,
@@ -125,15 +112,29 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
     // the job page learns nothing a caller could not already see.
     const pendingReviews = await loadPendingReviews(rawDb, jobId);
 
+    // The job's own ledger rows are part of its breakdown, and are read only
+    // after the household and visibility gates above — never for a caller who
+    // could not see the job itself.
+    const ledgerRaw = await rawDb.prepare(
+      `SELECT id, kind, points, cycle, user_id, review_id, source, note, created_at
+         FROM points_ledger
+        WHERE job_id = ?
+        ORDER BY created_at, id`,
+    ).all(jobId) as any[];
+    const ledger = (ledgerRaw || []).map((row: any) => ({
+      id: row.id,
+      kind: row.kind,
+      points: row.points,
+      cycle: row.cycle,
+      userId: row.user_id ?? null,
+      reviewId: row.review_id ?? null,
+      source: row.source ?? null,
+      note: row.note ?? null,
+      createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
+    }));
+
     return NextResponse.json({
-      id: job.id, listId: job.list_id, name: job.name, description: job.description,
-      points: job.points || 0, status: job.status,
-      assignedTo: job.assigned_to || job.assignedTo,
-      slateTaskId: job.slate_task_id || job.slateTaskId,
-      completedAt: job.completed_at ? new Date(job.completed_at).toISOString() : null,
-      dueDate: job.due_date || null,
-      verifyRequired: !!job.verify_required,
-      reviewedAt: job.reviewed_at ? new Date(job.reviewed_at).toISOString() : null,
+      ...serializeJob(job),
       task: task ? { id: task.id, name: task.name, description: task.description, points: task.points } : null,
       comments: (commentsRaw || []).map((c: any) => ({
         id: c.id, content: c.content, userId: c.user_id, userName: c.user_name,
@@ -145,6 +146,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
         createdAt: h.created_at ? new Date(h.created_at).toISOString() : new Date().toISOString(),
       })),
       pendingReviews,
+      ledger,
     });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Job GET failed");

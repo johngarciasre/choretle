@@ -17,6 +17,8 @@ export interface Membership {
   householdId: string;
   role: Role;
   pointsTotal: number;
+  /** The leader's last Waive choice on un-completion (0 or 1), per household. */
+  lastWaiveUncompletionPenalty: number;
 }
 
 interface MembershipRow {
@@ -25,6 +27,7 @@ interface MembershipRow {
   household_id: string;
   role: string;
   points_total: number;
+  last_waive_uncompletion_penalty: number | null;
 }
 
 function toMembership(row: MembershipRow): Membership {
@@ -34,6 +37,7 @@ function toMembership(row: MembershipRow): Membership {
     householdId: row.household_id,
     role: (row.role as Role) || "child",
     pointsTotal: row.points_total || 0,
+    lastWaiveUncompletionPenalty: row.last_waive_uncompletion_penalty ?? 0,
   };
 }
 
@@ -51,7 +55,7 @@ export async function getMembership(
   const db = getDb();
   const row = (await db
     .prepare(
-      `select m.id, m.user_id, m.household_id, m.role, m.points_total
+      `select m.id, m.user_id, m.household_id, m.role, m.points_total, m.last_waive_uncompletion_penalty
          from memberships m
         where m.user_id = ?
         order by (m.household_id = ?) desc, m.joined_at asc
@@ -65,7 +69,7 @@ export async function getMemberships(userId: string): Promise<Membership[]> {
   const db = getDb();
   const rows = (await db
     .prepare(
-      `select m.id, m.user_id, m.household_id, m.role, m.points_total
+      `select m.id, m.user_id, m.household_id, m.role, m.points_total, m.last_waive_uncompletion_penalty
          from memberships m
         where m.user_id = ?
         order by m.joined_at asc`,
@@ -81,7 +85,7 @@ export async function getMembershipFor(
   const db = getDb();
   const row = (await db
     .prepare(
-      `select m.id, m.user_id, m.household_id, m.role, m.points_total
+      `select m.id, m.user_id, m.household_id, m.role, m.points_total, m.last_waive_uncompletion_penalty
          from memberships m
         where m.user_id = ? and m.household_id = ?`,
     )
@@ -96,7 +100,7 @@ export async function getMembershipById(
   const db = getDb();
   const row = (await db
     .prepare(
-      `select m.id, m.user_id, m.household_id, m.role, m.points_total
+      `select m.id, m.user_id, m.household_id, m.role, m.points_total, m.last_waive_uncompletion_penalty
          from memberships m
         where m.id = ? and m.household_id = ?`,
     )
