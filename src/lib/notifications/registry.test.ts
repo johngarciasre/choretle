@@ -11,7 +11,12 @@ const VALID = {
 describe("notification registry", () => {
   it("registers job_auto_approved with a validating payload, category and no default audience", () => {
     expect(isNotificationType("job_auto_approved")).toBe(true);
-    expect(Object.keys(REGISTRY)).toEqual(["job_auto_approved", "auto_approval_digest"]);
+    expect(Object.keys(REGISTRY)).toEqual([
+      "job_auto_approved",
+      "auto_approval_digest",
+      "season_closed",
+      "coupon_awarded",
+    ]);
 
     const definition = getNotificationDefinition("job_auto_approved");
     expect(definition).not.toBeNull();
@@ -72,6 +77,97 @@ describe("notification registry", () => {
 
     const { count: _count, ...missingCount } = valid;
     expect(definition.validate(missingCount)).toBe(false);
+    expect(definition.validate(null)).toBe(false);
+    expect(definition.validate([])).toBe(false);
+  });
+
+  it("registers season_closed with an awards category, a household audience and a validator", () => {
+    expect(isNotificationType("season_closed")).toBe(true);
+
+    const definition = getNotificationDefinition("season_closed")!;
+    expect(definition.category).toBe("awards");
+    expect(definition.defaultAudience).toEqual({ kind: "household" });
+
+    const valid = {
+      periodId: "ap-1",
+      seasonNumber: 3,
+      startsOn: "2026-03-02",
+      endsOn: "2026-03-15",
+      championName: "Ann",
+    };
+    expect(definition.validate(valid)).toBe(true);
+    expect(definition.validate({ ...valid, championName: null })).toBe(true);
+  });
+
+  it("rejects malformed season_closed payloads", () => {
+    const definition = getNotificationDefinition("season_closed")!;
+    const valid = {
+      periodId: "ap-1",
+      seasonNumber: 3,
+      startsOn: "2026-03-02",
+      endsOn: "2026-03-15",
+      championName: "Ann",
+    };
+
+    for (const periodId of ["", "   ", 3, undefined]) {
+      expect(definition.validate({ ...valid, periodId })).toBe(false);
+    }
+    for (const seasonNumber of [0, -1, 1.5, "3", Number.NaN]) {
+      expect(definition.validate({ ...valid, seasonNumber })).toBe(false);
+    }
+    for (const startsOn of ["2026-3-2", "not-a-day", "", undefined]) {
+      expect(definition.validate({ ...valid, startsOn })).toBe(false);
+    }
+    for (const endsOn of ["15/03/2026", "2026-3-15", undefined]) {
+      expect(definition.validate({ ...valid, endsOn })).toBe(false);
+    }
+    for (const championName of ["", "   ", 3, undefined]) {
+      expect(definition.validate({ ...valid, championName })).toBe(false);
+    }
+
+    const { periodId: _periodId, ...missingPeriod } = valid;
+    expect(definition.validate(missingPeriod)).toBe(false);
+    expect(definition.validate(null)).toBe(false);
+    expect(definition.validate([])).toBe(false);
+  });
+
+  it("registers coupon_awarded with an awards category, no default audience and a validator", () => {
+    expect(isNotificationType("coupon_awarded")).toBe(true);
+
+    const definition = getNotificationDefinition("coupon_awarded")!;
+    expect(definition.category).toBe("awards");
+    expect(definition.defaultAudience).toBeNull();
+
+    for (const kind of ["unicorn_time", "leader_appreciation"]) {
+      const valid = {
+        couponId: "cp-1",
+        kind,
+        label: "30-minute Unicorn Time",
+      };
+      expect(definition.validate(valid)).toBe(true);
+    }
+  });
+
+  it("rejects malformed coupon_awarded payloads", () => {
+    const definition = getNotificationDefinition("coupon_awarded")!;
+    const valid = {
+      couponId: "cp-1",
+      kind: "unicorn_time",
+      label: "30-minute Unicorn Time",
+    };
+
+    for (const couponId of ["", "   ", 3, undefined]) {
+      expect(definition.validate({ ...valid, couponId })).toBe(false);
+    }
+    for (const kind of ["gold", "", undefined]) {
+      expect(definition.validate({ ...valid, kind })).toBe(false);
+    }
+    for (const label of ["", "   ", 3, undefined]) {
+      expect(definition.validate({ ...valid, label })).toBe(false);
+    }
+
+    const { couponId: _couponId, ...missingCoupon } = valid;
+    expect(definition.validate(missingCoupon)).toBe(false);
     expect(definition.validate(null)).toBe(false);
     expect(definition.validate([])).toBe(false);
   });

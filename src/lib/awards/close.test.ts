@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { getDb, resetDb } from "@/db";
 import { addDaysToLocalDate, startOfLocalDay, todayIn } from "@/lib/schedule";
 import { closeSeason, ensureOpenSeason, ensureSeasonRoll } from "./close";
+import { publishSeasonAwards } from "./notify";
 import { runHouseholdDay } from "@/lib/tick";
 import { TestHarness } from "@/__tests__/integration/harness";
 import { clearGeneratedLists, signInAndGetHousehold } from "@/__tests__/integration/fixtures";
@@ -177,6 +178,37 @@ async function couponsOf(householdId = "hh-close"): Promise<any[]> {
   return (await getDb()!
     .prepare(`SELECT * FROM coupons WHERE household_id = ? ORDER BY kind, user_id`)
     .all(householdId)) as any[];
+}
+
+async function eventsOf(householdId = "hh-close"): Promise<any[]> {
+  return (await getDb()!
+    .prepare(
+      `SELECT * FROM notification_events WHERE household_id = ? ORDER BY created_at, type`,
+    )
+    .all(householdId)) as any[];
+}
+
+async function inboxOf(householdId = "hh-close"): Promise<any[]> {
+  return (await getDb()!
+    .prepare(
+      `SELECT n.*, e.type, e.dedupe_key, e.payload
+         FROM notifications n
+         JOIN notification_events e ON e.id = n.event_id
+        WHERE n.household_id = ?
+        ORDER BY n.recipient_user_id, e.type`,
+    )
+    .all(householdId)) as any[];
+}
+
+async function eventOfType(
+  type: string,
+  householdId = "hh-close",
+): Promise<any | undefined> {
+  return (await eventsOf(householdId)).find((event) => event.type === type);
+}
+
+function payloadOf(event: any): any {
+  return typeof event.payload === "string" ? JSON.parse(event.payload) : event.payload;
 }
 
 describe("season machinery: close.ts", () => {
@@ -646,6 +678,177 @@ describe("season machinery: close.ts", () => {
     expect(staleRow.closed_at).toBeNull();
     expect(await couponsOf("hh-off-stale")).toEqual([]);
     expect(await resultsOf(stale)).toEqual([]);
+  });
+});
+
+describe("season machinery: notifications published at the roll (S12)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("publishes season_closed once to every member after the close commits", async () => {
+    await seedHousehold();
+    await seedSettings();
+    await seedMembers("hh-close", [
+      { userId: "u-ann", name: "Ann", role: "parent", rows: [["work", 10]] },
+      { userId: "u-bob", name: "Bob", role: "child", rows: [["work", 5]] },
+      { userId: "u-cy", name: "Cy", role: "helper", rows: [["work", 1]] },
+    ]);
+    const periodId = await seedPeriod("hh-close");
+
+    await ensureSeasonRoll("hh-close", TZ, DAY_AFTER);
+
+    const events = (await eventsOf()).filter((event) => event.type === "season_closed");
+    expect(events).toHaveLength(1);
+    expect(events[0].dedupe_key).toBe(`season-closed-${periodId}`);
+    expect(payloadOf(events[0])).toEqual({
+      periodId,
+      seasonNumber: 1,
+      startsOn: SEASON_START,
+      endsOn: SEASON_END,
+      championName: "Ann",
+    });
+
+    const recipients = (await inboxOf())
+      .filter((row) => row.event_id === events[0].id)
+      .map((row) => row.recipient_user_id)
+      .sort();
+    expect(recipients).toEqual(["u-ann", "u-bob", "u-cy"]);
+  });
+
+  it("publishes coupon_awarded for every issued coupon to that recipient only", async () => {
+    await seedHousehold();
+    await seedSettings();
+    await seedMembers("hh-close", [
+      { userId: "u-ann", name: "Ann", role: "parent", rows: [["assignment", 5]] },
+      { userId: "u-bob", name: "Bob", role: "child", rows: [["work", 5]] },
+    ]);
+    // Five actions earn one leader coupon; the parent is also the Unicorn.
+    await seedAssignmentEvents("hh-close", "u-ann", 5);
+    const periodId = await seedPeriod("hh-close");
+
+    await ensureSeasonRoll("hh-close", TZ, DAY_AFTER);
+
+    const coupons = await couponsOf();
+    expect(coupons.every((coupon) => coupon.period_id === periodId)).toBe(true);
+    const events = (await eventsOf()).filter((event) => event.type === "coupon_awarded");
+    expect(events).toHaveLength(coupons.length);
+    expect(events.map((event) => event.dedupe_key).sort()).toEqual(
+      coupons.map((coupon) => `coupon-${coupon.id}`).sort(),
+    );
+
+    const inbox = await inboxOf();
+    for (const coupon of coupons) {
+      const event = events.find((row) => row.dedupe_key === `coupon-${coupon.id}`)!;
+      expect(event).toBeDefined();
+      expect(payloadOf(event)).toEqual({
+        couponId: coupon.id,
+        kind: coupon.kind,
+        label: coupon.label,
+      });
+
+      const recipients = inbox
+        .filter((row) => row.event_id === event.id)
+        .map((row) => row.recipient_user_id);
+      expect(recipients).toEqual([coupon.user_id]);
+    }
+    // Unicorn + one leader coupon, one event each.
+    expect(coupons).toHaveLength(2);
+  });
+
+  it("does not duplicate notifications on a retried roll", async () => {
+    await seedHousehold();
+    await seedSettings();
+    await seedMembers("hh-close", [
+      { userId: "u-ann", name: "Ann", role: "parent", rows: [["work", 10]] },
+    ]);
+    await seedPeriod("hh-close");
+
+    await ensureSeasonRoll("hh-close", TZ, DAY_AFTER);
+    const eventsAfterFirst = await eventsOf();
+    const inboxAfterFirst = await inboxOf();
+    expect(eventsAfterFirst.length).toBeGreaterThan(0);
+
+    await ensureSeasonRoll("hh-close", TZ, DAY_AFTER);
+    expect(await eventsOf()).toEqual(eventsAfterFirst);
+    expect(await inboxOf()).toEqual(inboxAfterFirst);
+  });
+
+  it("dedupes when the same close result is published a second time", async () => {
+    await seedHousehold();
+    await seedSettings();
+    await seedMembers("hh-close", [
+      { userId: "u-ann", name: "Ann", role: "parent", rows: [["assignment", 5]] },
+      { userId: "u-bob", name: "Bob", role: "child", rows: [["work", 5]] },
+    ]);
+    // The parent is both the Unicorn and a leader coupon earner.
+    await seedAssignmentEvents("hh-close", "u-ann", 5);
+    const periodId = await seedPeriod("hh-close");
+
+    const roll = await ensureSeasonRoll("hh-close", TZ, DAY_AFTER);
+    const closed = roll.closed;
+    expect(closed).not.toBeNull();
+    expect(closed!.coupons.length).toBeGreaterThan(0);
+
+    const eventsBefore = await eventsOf();
+    const inboxBefore = await inboxOf();
+
+    // A real retry cannot re-close the season, so exercise the producer's
+    // dedupe keys directly with the same committed result.
+    await publishSeasonAwards(closed!);
+
+    expect(await eventsOf()).toEqual(eventsBefore);
+    expect(await inboxOf()).toEqual(inboxBefore);
+
+    const seasonEvents = eventsBefore.filter((event) => event.type === "season_closed");
+    expect(seasonEvents).toHaveLength(1);
+    expect(seasonEvents[0].dedupe_key).toBe(`season-closed-${periodId}`);
+
+    const couponEvents = eventsBefore.filter((event) => event.type === "coupon_awarded");
+    expect(couponEvents).toHaveLength(closed!.coupons.length);
+    expect(couponEvents.map((event) => event.dedupe_key).sort()).toEqual(
+      closed!.coupons.map((coupon) => `coupon-${coupon.id}`).sort(),
+    );
+  });
+
+  it("publishes only season_closed when no coupon is issued", async () => {
+    await seedHousehold();
+    await seedSettings("hh-close", { couponsEnabled: false });
+    await seedMembers("hh-close", [
+      { userId: "u-ann", name: "Ann", role: "parent", rows: [["work", 10]] },
+    ]);
+    await seedPeriod("hh-close");
+
+    await ensureSeasonRoll("hh-close", TZ, DAY_AFTER);
+
+    expect((await eventsOf()).map((event) => event.type)).toEqual(["season_closed"]);
+  });
+
+  it("reports a null champion when the household has no members", async () => {
+    await seedHousehold();
+    await seedSettings();
+    await seedPeriod("hh-close");
+
+    await ensureSeasonRoll("hh-close", TZ, DAY_AFTER);
+
+    const event = await eventOfType("season_closed");
+    expect(event).toBeDefined();
+    expect(payloadOf(event!)).toMatchObject({ championName: null });
+    expect((await inboxOf()).filter((row) => row.event_id === event!.id)).toEqual([]);
+  });
+
+  it("direct closeSeason publishes nothing; the producer lives at the roll", async () => {
+    await seedHousehold();
+    await seedSettings();
+    await seedMembers("hh-close", [
+      { userId: "u-ann", name: "Ann", role: "parent", rows: [["work", 10]] },
+    ]);
+    const periodId = await seedPeriod("hh-close");
+
+    await closeSeason(periodId, TZ);
+
+    expect(await eventsOf()).toEqual([]);
+    expect(await inboxOf()).toEqual([]);
   });
 });
 

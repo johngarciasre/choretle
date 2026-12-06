@@ -79,6 +79,43 @@ function renderAutoApprovalDigest(payload: Record<string, unknown>): RenderedNot
   };
 }
 
+function renderSeasonClosed(payload: Record<string, unknown>): RenderedNotification {
+  const seasonNumber =
+    typeof payload.seasonNumber === "number" &&
+    Number.isInteger(payload.seasonNumber) &&
+    payload.seasonNumber > 0
+      ? payload.seasonNumber
+      : 0;
+  const start = dayLabelFromKey(payload.startsOn);
+  const end = dayLabelFromKey(payload.endsOn);
+  const range =
+    start && end
+      ? `The season ran from ${start} to ${end}.`
+      : "The season has ended.";
+  const champion =
+    typeof payload.championName === "string" && payload.championName.trim() !== ""
+      ? `${payload.championName} took first place.`
+      : "No champion this season.";
+  const periodId = stringField(payload, "periodId", "");
+
+  return {
+    title: `Season ${seasonNumber} has ended`,
+    body: `${range} ${champion}`,
+    href: periodId ? `/seasons/${periodId}/ceremony` : "/seasons",
+  };
+}
+
+function renderCouponAwarded(payload: Record<string, unknown>): RenderedNotification {
+  const label = stringField(payload, "label", "a coupon");
+
+  return {
+    title: "You earned a coupon",
+    body: `You received ${label}.`,
+    // The holder's coupon wallet lives on their profile.
+    href: "/profile",
+  };
+}
+
 /**
  * Render one notification. Add a case per `NotificationType`; TypeScript keeps
  * the switch exhaustive as the union grows.
@@ -92,6 +129,10 @@ export function renderNotification(
       return renderJobAutoApproved(payload);
     case "auto_approval_digest":
       return renderAutoApprovalDigest(payload);
+    case "season_closed":
+      return renderSeasonClosed(payload);
+    case "coupon_awarded":
+      return renderCouponAwarded(payload);
     default: {
       const exhaustive: never = type;
       throw new Error(`renderNotification: unhandled type ${String(exhaustive)}`);

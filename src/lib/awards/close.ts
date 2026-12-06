@@ -22,6 +22,7 @@ import { withTx, type Db } from "@/db";
 import { getStoredHouseholdPointsSettings } from "@/lib/points/settings";
 import { addDaysToLocalDate, startOfLocalDay } from "@/lib/schedule";
 import { seasonWindow } from "./seasons";
+import { publishSeasonAwards } from "./notify";
 
 export interface AwardPeriod {
   id: string;
@@ -30,10 +31,23 @@ export interface AwardPeriod {
   endsOn: string;
 }
 
+export interface ClosedSeasonCoupon {
+  id: string;
+  userId: string;
+  kind: "unicorn_time" | "leader_appreciation";
+  label: string;
+}
+
 export interface CloseSeasonResult {
+  householdId: string;
   periodId: string;
+  seasonIndex: number;
+  startsOn: string;
+  endsOn: string;
+  championName: string | null;
   resultRows: number;
   couponRows: number;
+  coupons: ClosedSeasonCoupon[];
 }
 
 export interface SeasonRoll {
@@ -167,6 +181,9 @@ export async function ensureSeasonRoll(
   if (period.endsOn >= todayKey) return { closed: null, open: period };
 
   const closed = await closeSeason(period.id, tz);
+  // S12/N4: publish after the close transaction committed, before the next
+  // season opens. The publisher never throws and never joins a transaction.
+  if (closed) await publishSeasonAwards(closed);
   // `closed` is null only when a previous tick already closed it; the recovery
   // path then chains the next season from history.
   const open = await ensureOpenSeason(householdId, tz, todayKey);
@@ -191,8 +208,13 @@ export async function closeSeason(
     if (closed.rowCount === 0) return null;
 
     const period = (await db
-      .prepare(`SELECT household_id, starts_on, ends_on FROM award_periods WHERE id = ?`)
-      .get(periodId)) as { household_id: string; starts_on: string; ends_on: string } | undefined;
+      .prepare(
+        `SELECT household_id, season_index, starts_on, ends_on
+           FROM award_periods WHERE id = ?`,
+      )
+      .get(periodId)) as
+      | { household_id: string; season_index: number | string; starts_on: string; ends_on: string }
+      | undefined;
     if (!period) return null;
 
     const householdId = period.household_id;
@@ -326,15 +348,26 @@ export async function closeSeason(
     }
 
     let couponRows = 0;
+    const coupons: ClosedSeasonCoupon[] = [];
+    const issueCoupon = async (
+      userId: string,
+      kind: ClosedSeasonCoupon["kind"],
+      label: string,
+    ): Promise<void> => {
+      const id = `cp-${crypto.randomUUID()}`;
+      await db
+        .prepare(
+          `INSERT INTO coupons (id, household_id, user_id, period_id, kind, label)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, householdId, userId, periodId, kind, label);
+      coupons.push({ id, userId, kind, label });
+      couponRows += 1;
+    };
+
     if (settings.couponsEnabled) {
       if (unicorn) {
-        await db
-          .prepare(
-            `INSERT INTO coupons (id, household_id, user_id, period_id, kind, label)
-             VALUES (?, ?, ?, ?, 'unicorn_time', '30-minute Unicorn Time')`,
-          )
-          .run(`cp-${crypto.randomUUID()}`, householdId, unicorn.userId, periodId);
-        couponRows += 1;
+        await issueCoupon(unicorn.userId, "unicorn_time", "30-minute Unicorn Time");
       }
 
       // Leader appreciation: one coupon per five assignment *actions* whose
@@ -362,17 +395,25 @@ export async function closeSeason(
       for (const row of tally) {
         const earned = Math.floor(Number(row.n) / 5);
         for (let i = 0; i < earned; i += 1) {
-          await db
-            .prepare(
-              `INSERT INTO coupons (id, household_id, user_id, period_id, kind, label)
-               VALUES (?, ?, ?, ?, 'leader_appreciation', '30-minute Leader Appreciation')`,
-            )
-            .run(`cp-${crypto.randomUUID()}`, householdId, row.user_id, periodId);
-          couponRows += 1;
+          await issueCoupon(
+            row.user_id,
+            "leader_appreciation",
+            "30-minute Leader Appreciation",
+          );
         }
       }
     }
 
-    return { periodId, resultRows: awardRows.length, couponRows };
+    return {
+      householdId,
+      periodId,
+      seasonIndex: Number(period.season_index),
+      startsOn: period.starts_on,
+      endsOn: period.ends_on,
+      championName: ranked[0]?.name ?? null,
+      resultRows: awardRows.length,
+      couponRows,
+      coupons,
+    };
   });
 }
