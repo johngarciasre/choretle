@@ -11,18 +11,22 @@ household settings including the destructive points-off reset, the UI, and trans
 ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
 context, not this change set.
 
-**Notifications (ready to merge):** the plan is
-`/home/fezzik/.opencode/plan/notifications-plan.md`. It supersedes `next.md` §1's channel question:
-the channel is the **in-app inbox** (P0–P3), with external delivery deferred to its own design pass
-(P4). Work happens on `feat/notifications`; phase branches merge back into it, and **the human merges
-the feature branch to `main`**. P0 (schema `009_notifications.sql` + the `src/lib/notifications/`
-bus, `publishNotification()`), P1 (the `job_auto_approved` producer in `markLostJobs()`), P2
+**Notifications (P0–P3) merged to `main`** at `5035c0f` (fast-forward from `feat/notifications`).
+The plan is `/home/fezzik/.opencode/plan/notifications-plan.md`. It supersedes `next.md` §1's channel
+question: the channel is the **in-app inbox** (P0–P3), with external delivery deferred to its own
+design pass (P4). P0 (schema `009_notifications.sql` + the `src/lib/notifications/` bus,
+`publishNotification()`), P1 (the `job_auto_approved` producer in `markLostJobs()`), P2
 (`GET`/`POST /api/notifications`, the `NotificationsBell` in `NavBar`, and the `/notifications`
-page), and P3 (the tick-end `auto_approval_digest`) are complete and reviewed on
-`feat/notifications`; the retention deferral is recorded in `gaps.md`. The branch adds 69 tests (974
+page), and P3 (the tick-end `auto_approval_digest`) all ship. The branch adds 70 tests (975
 across 80 files, green in `America/Los_Angeles` and `Asia/Tokyo`; build clean apart from the three
-known warnings). **The feature branch is ready for the human to merge to `main`; nothing here is
-merged yet.**
+known warnings). Retention is deferred in `gaps.md`; the open follow-ups from the merge review are
+in `next.md`.
+
+Four demo-session fixes rode along in the last commits: `POST /api/auth/signout` now actually clears
+`dev-session` (the old `headers.append` clear was dropped when mixed with `response.cookies.set`),
+the job page can no longer sit on a spinner (`jobLoadState.ts` + a 15s timeout), the mark-read POST
+caps its `ids` array, and an approver who did the work gets **Withdraw**, not Send Back — §6 refuses
+*every* decision from the assignee. The suite is capped at 4 workers (`vitest.config.ts`).
 
 The points-economy plan is at `/home/fezzik/.opencode/plan/points-economy-plan.md`; it is **not yet
 archived**. The earlier completed design/handoff documents are under `docs/agents/archive/` (with
@@ -34,9 +38,9 @@ live documents are:
 
 ## Test suite
 
-**905 tests across 74 files on `main`.** Green in the pinned
+**975 tests across 80 files on `main`.** Green in the pinned
 `America/Los_Angeles` and in `Asia/Tokyo`. `npm run build` clean apart from three known Turbopack
-warnings (see gaps).
+warnings (see gaps). The suite runs capped at **4 workers** (`vitest.config.ts`, see AGENTS.md).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
 rotation, scoring, transitions, streaks, the day boundary, backlog split).
@@ -86,12 +90,11 @@ any slate/rotation edit (reconcile).
 - **Generation P0–P8** merged to `main` (P0–P5 at `8c62cde`, P6–P8 after it). Its phase branches
   have been deleted; the per-phase map is archived at
   `docs/agents/archive/generation/history.md`.
-- **Demo-session fixes on `feat/notifications`** (unmerged): signout now actually clears `dev-session`
-  (the old `headers.append` clear was dropped when mixed with `response.cookies.set`); the job page
-  can no longer sit on a spinner (15s timeout + `jobLoadState.ts` states); and an approver who did
-  the work gets **Withdraw**, not Send Back — §6 refuses *every* decision from the assignee, so a
-  Send Back button there would render and 403. The suite is capped at 4 workers
-  (`vitest.config.ts`).
+- **Notifications P0–P3 + demo-session fixes** merged to `main` at `5035c0f` (see the header). The
+  merge review found the first draft of the review-button fix was inert — it offered Send Back to an
+  approver who did the work, which §6 refuses for *every* decision from the assignee. Withdraw is
+  the correct lever. That is the second time a green suite passed a fix that the server would have
+  rejected.
 - Three review passes over P3–P7 found bugs that had already passed their own green suites —
   most had a regression test added. That is why every phase gets reviewed before the next starts.
 
