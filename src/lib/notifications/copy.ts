@@ -47,14 +47,33 @@ function renderJobAutoApproved(payload: Record<string, unknown>): RenderedNotifi
   };
 }
 
+const MONTHS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/** "2026-12-06" → "Dec 6". Null for anything that is not a real day key. */
+function dayLabelFromKey(localDate: unknown): string | null {
+  if (typeof localDate !== "string") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(localDate);
+  if (!match) return null;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return `${MONTHS[month - 1]} ${day}`;
+}
+
 function renderAutoApprovalDigest(payload: Record<string, unknown>): RenderedNotification {
   const raw = payload.count;
   const count = typeof raw === "number" && Number.isInteger(raw) && raw > 0 ? raw : 0;
   const noun = count === 1 ? "chore was" : "chores were";
+  const pronoun = count === 1 ? "it" : "them";
+  const day = dayLabelFromKey(payload.localDate);
+  const when = day ? ` on ${day}` : "";
 
   return {
     title: "Chores auto-approved",
-    body: `${count} submitted ${noun} auto-approved today because nobody reviewed ${count === 1 ? "it" : "them"} in time.`,
+    body: `${count} submitted ${noun} auto-approved${when} because nobody reviewed ${pronoun} in time.`,
     // The leader's household overview; a digest has no single job to link.
     href: "/dashboard",
   };

@@ -11,16 +11,18 @@ household settings including the destructive points-off reset, the UI, and trans
 ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
 context, not this change set.
 
-**Notifications (in progress):** the plan is `/home/fezzik/.opencode/plan/notifications-plan.md`.
-It supersedes `next.md` §1's channel question: the channel is the **in-app inbox** (P0–P3), with
-external delivery deferred to its own design pass (P4). Work happens on `feat/notifications`; phase
-branches merge back into it, and **the human merges the feature branch to `main`**. P0 (schema
-`009_notifications.sql` + the `src/lib/notifications/` bus, `publishNotification()`), P1 (the
-`job_auto_approved` producer in `markLostJobs()`), and P2 (`GET`/`POST /api/notifications`, the
-`NotificationsBell` in `NavBar`, and the `/notifications` page), and P3 (the tick-end
-`auto_approval_digest`) are complete and reviewed on `feat/notifications`; the retention deferral is
-recorded in `gaps.md`. **The feature branch is ready for the human to merge to `main`; nothing here
-is merged yet.**
+**Notifications (ready to merge):** the plan is
+`/home/fezzik/.opencode/plan/notifications-plan.md`. It supersedes `next.md` §1's channel question:
+the channel is the **in-app inbox** (P0–P3), with external delivery deferred to its own design pass
+(P4). Work happens on `feat/notifications`; phase branches merge back into it, and **the human merges
+the feature branch to `main`**. P0 (schema `009_notifications.sql` + the `src/lib/notifications/`
+bus, `publishNotification()`), P1 (the `job_auto_approved` producer in `markLostJobs()`), P2
+(`GET`/`POST /api/notifications`, the `NotificationsBell` in `NavBar`, and the `/notifications`
+page), and P3 (the tick-end `auto_approval_digest`) are complete and reviewed on
+`feat/notifications`; the retention deferral is recorded in `gaps.md`. The branch adds 51 tests (956
+across 79 files, green in `America/Los_Angeles` and `Asia/Tokyo`; build clean apart from the three
+known warnings). **The feature branch is ready for the human to merge to `main`; nothing here is
+merged yet.**
 
 The points-economy plan is at `/home/fezzik/.opencode/plan/points-economy-plan.md`; it is **not yet
 archived**. The earlier completed design/handoff documents are under `docs/agents/archive/` (with

@@ -47,7 +47,9 @@ describe("renderNotification auto_approval_digest", () => {
     });
     expect(rendered.title).toBe("Chores auto-approved");
     expect(rendered.body).toContain("1 submitted chore was auto-approved");
+    expect(rendered.body).toContain("on Dec 6");
     expect(rendered.body).toContain("nobody reviewed it in time");
+    expect(rendered.body).not.toContain("today");
     expect(rendered.href).toBe("/dashboard");
   });
 
@@ -57,7 +59,19 @@ describe("renderNotification auto_approval_digest", () => {
       localDate: "2026-12-06",
     });
     expect(rendered.body).toContain("3 submitted chores were auto-approved");
+    expect(rendered.body).toContain("on Dec 6");
     expect(rendered.body).toContain("nobody reviewed them in time");
+    expect(rendered.body).not.toContain("today");
     expect(rendered.href).toBe("/dashboard");
+  });
+
+  it("falls back to a dateless sentence for a malformed day key", () => {
+    const rendered = renderNotification("auto_approval_digest", {
+      count: 1,
+      localDate: "not-a-day",
+    });
+    expect(rendered.body).toBe(
+      "1 submitted chore was auto-approved because nobody reviewed it in time.",
+    );
   });
 });
