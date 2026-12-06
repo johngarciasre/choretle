@@ -137,6 +137,15 @@ describe("POINTS_SETTINGS_COPY", () => {
     expect(POINTS_SETTINGS_COPY.pointsOffConfirmBody).toMatch(/starts everyone at 0/i);
   });
 
+  it("uses the short dark-state notes from P4b-iii", () => {
+    expect(POINTS_SETTINGS_COPY.pointsOffNote).toBe(
+      "Points are turned off. History is cleared; tasks and settings stay.",
+    );
+    expect(POINTS_SETTINGS_COPY.leaderboardOffNote).toBe(
+      "The leaderboard is hidden; points still count.",
+    );
+  });
+
   it("gives every switch and rate a label and a one-line help note", () => {
     for (const key of [
       "pointsEnabled",

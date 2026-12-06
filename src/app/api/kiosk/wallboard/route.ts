@@ -4,6 +4,7 @@ import { verifyAuth, verifyPicker } from "@/lib/auth";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { noCache } from "@/lib/http";
+import { getHouseholdPointsSettings } from "@/lib/points/settings";
 
 /**
  * Kiosk summary: how much of today is done, and how the household is doing this
@@ -17,6 +18,7 @@ async function GET(request: NextRequest) {
     if (!householdId) return NextResponse.json({ error: "Not available" }, { status: 401 });
 
     const db = getDb();
+    const { pointsEnabled, leaderboardEnabled } = await getHouseholdPointsSettings(householdId);
 
     const today = (await db
       .prepare(
@@ -55,8 +57,12 @@ async function GET(request: NextRequest) {
         },
         week: {
           completedJobs: Number(week?.completed ?? 0),
-          points: Number(week?.points ?? 0),
+          // Points are zeroed while dark (the reset already leaves them at 0),
+          // and the kiosk hides the number. Completion totals are unaffected.
+          points: pointsEnabled ? Number(week?.points ?? 0) : 0,
         },
+        pointsEnabled,
+        leaderboardEnabled,
         updatedAt: new Date().toISOString(),
       }),
     );

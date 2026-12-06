@@ -192,4 +192,9 @@ export const POINTS_SETTINGS_COPY = {
   pointsOffConfirmAction: "Turn off and delete history",
   pointsOffCancel: "Keep points on",
   pointsOffHint: "Points are off. Turning them back on starts every member at 0.",
+
+  // P4b-iii: short notes for the two "dark" states. One says what the switch
+  // did, the other says what a hidden leaderboard does **not** mean.
+  pointsOffNote: "Points are turned off. History is cleared; tasks and settings stay.",
+  leaderboardOffNote: "The leaderboard is hidden; points still count.",
 } as const;
