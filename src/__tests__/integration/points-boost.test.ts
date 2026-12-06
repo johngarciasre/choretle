@@ -45,6 +45,19 @@ describe("member boost route", () => {
     expect(await boostOf(childId, householdId)).toBe(0);
   });
 
+  it("reads the boost back in the household member list", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const childId = await addHouseholdMember(householdId, "child", "Boosted");
+
+    expect((await putBoost(leader, childId, 20)).status).toBe(200);
+
+    const users = await leader.invokeHandler("/api/users", "GET");
+    expect(users.status).toBe(200);
+    const row = (users.body.users as any[]).find((user) => user.id === childId);
+    expect(row?.pointsBonusPct).toBe(20);
+  });
+
   it("rejects 36, -1 and a non-integer with 400", async () => {
     const leader = new TestHarness();
     const { householdId } = await signInAndGetHousehold(leader);

@@ -179,6 +179,38 @@ describe("points settings route", () => {
     expect(await storedSettings(householdId)).toMatchObject({ leaderboard_enabled: true });
   });
 
+  it("keeps a stored leaderboard-off choice through points off and on when the key is omitted", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+
+    // The leader really turned the leaderboard off while points were on.
+    expect((await putSettings(leader, householdId, { leaderboardEnabled: false })).status).toBe(200);
+    expect(await storedSettings(householdId)).toMatchObject({ leaderboard_enabled: false });
+
+    // Points off, then on, without sending a leaderboard key — as the form does
+    // because the GET value while off is the folded `false` and cannot be told
+    // apart from a stored `false`.
+    expect(
+      (await putSettings(leader, householdId, {
+        pointsEnabled: false,
+        confirmPointsOff: true,
+      })).status,
+    ).toBe(200);
+    expect(await storedSettings(householdId)).toMatchObject({
+      points_enabled: false,
+      leaderboard_enabled: false,
+    });
+
+    const on = await putSettings(leader, householdId, { pointsEnabled: true });
+    expect(on.status).toBe(200);
+    expect(on.body).toMatchObject({ pointsEnabled: true, leaderboardEnabled: false });
+    expect((await getSettings(leader, householdId)).body.leaderboardEnabled).toBe(false);
+    expect(await storedSettings(householdId)).toMatchObject({
+      points_enabled: true,
+      leaderboard_enabled: false,
+    });
+  });
+
   it("turning the parent off keeps the sub-switches' stored state", async () => {
     const leader = new TestHarness();
     const { householdId } = await signInAndGetHousehold(leader);
