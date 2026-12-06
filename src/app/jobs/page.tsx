@@ -7,6 +7,7 @@ import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 import { pointsVisibility, type PointsVisibility } from "@/lib/points/visibility";
 import { shouldShowPointsBadge } from "@/lib/points/display";
 import { Star, CheckCircle2, Clock3, ArrowRight, Trophy, Flame, Sparkles } from "lucide-react";
+import { formatRelativeTime } from "@/lib/relativeTime";
 
 interface UpcomingJob {
   id: string;
@@ -30,20 +31,6 @@ interface KanbanData {
   stats: { points_total: number; weekly_done: number };
   streakDays: number;
   visibility: PointsVisibility;
-}
-
-function formatRelativeTime(dateStr: string): string {
-  const date = new Date(dateStr);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 1) return "Just now";
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 7) return `${diffDay}d ago`;
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 function getAffirmation(completions: Completion[], weeklyDone: number, streakDays: number): string {
