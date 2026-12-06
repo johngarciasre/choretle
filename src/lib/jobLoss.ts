@@ -68,6 +68,7 @@ export async function resolveLostJob(
     if (list?.household_id) {
       const settings = await getHouseholdPointsSettings(list.household_id, db);
       const cycle = job.completion_cycle ?? 0;
+      let penaltyLedgerId: string | null = null;
 
       if (settings.penaltiesEnabled && job.assigned_to) {
         let penalty = lossPenalty(
@@ -79,7 +80,7 @@ export async function resolveLostJob(
           penalty += settings.selfAssignLossExtraPoints;
         }
         if (penalty > 0) {
-          await awardPoints({
+          const award = await awardPoints({
             db,
             householdId: list.household_id,
             userId: job.assigned_to,
@@ -90,10 +91,12 @@ export async function resolveLostJob(
             source: "loss",
             note: `Lost (${reason})`,
           });
+          penaltyLedgerId = award.ledgerId;
         }
       }
 
-      // A self-assigned loss pays no fee; a rotation/system job has nobody to pay.
+      // A self-assigned loss pays no fee; a rotation/system job has nobody to
+      // pay. The fee points back at the penalty that triggered it.
       if (settings.feesEnabled && job.assigned_by && job.assigned_by !== job.assigned_to) {
         const fee = assignmentFee(
           (job.points_base ?? 0) + (job.points_adjustment ?? 0),
@@ -110,6 +113,7 @@ export async function resolveLostJob(
             cycle,
             source: "loss",
             note: `Loss assignment fee (${reason})`,
+            previousTransactionId: penaltyLedgerId,
           });
         }
       }

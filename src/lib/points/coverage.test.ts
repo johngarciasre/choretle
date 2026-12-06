@@ -47,6 +47,7 @@ describe("coverage allocation", () => {
       type: "lost",
       refund: 7,
       byLedgerId: "pl-forgive",
+      relation: "forgiveness",
     });
 
     expect(allocated).toBe(7);
@@ -64,6 +65,7 @@ describe("coverage allocation", () => {
       type: "undos",
       refund: 3,
       byLedgerId: "pl-forgive",
+      relation: "forgiveness",
     });
 
     expect(allocated).toBe(3);
@@ -81,6 +83,7 @@ describe("coverage allocation", () => {
       type: null,
       refund: 8,
       byLedgerId: "pl-forgive",
+      relation: "forgiveness",
     });
 
     expect(allocated).toBe(8);
@@ -98,6 +101,7 @@ describe("coverage allocation", () => {
         type: "lost",
         refund: 5,
         byLedgerId: "pl-forgive",
+        relation: "amnesty",
       }),
     ).rejects.toThrow(/backed by debt/);
   });
@@ -111,5 +115,86 @@ describe("coverage allocation", () => {
     await expect(allocateCoverageToRow(getDb(), "pld-one", 3, "pl-auto-2")).rejects.toThrow(
       /exceeds/,
     );
+    // The single backref lives on the coverer; this helper writes no link row.
+    const links = (await getDb()!
+      .prepare(`SELECT * FROM points_ledger_links`)
+      .all()) as any[];
+    expect(links).toEqual([]);
+  });
+});
+
+async function linkRows(): Promise<any[]> {
+  return (await getDb()!
+    .prepare(`SELECT from_id, to_id, relation FROM points_ledger_links ORDER BY to_id, from_id`)
+    .all()) as any[];
+}
+
+describe("coverage links", () => {
+  beforeEach(async () => {
+    await resetDb();
+    await seed();
+  });
+
+  it("writes one link per covered debit with the coverer's kind", async () => {
+    await addDebit("pld-old", "loss_penalty", -5, "2026-01-01T00:00:00Z");
+    await addDebit("pld-new", "loss_penalty", -5, "2026-01-02T00:00:00Z");
+
+    await allocateCoverageOldestFirst(getDb(), {
+      householdId: "hh-cov",
+      userId: "u-cov",
+      type: "lost",
+      refund: 7,
+      byLedgerId: "pl-forgive",
+      relation: "amnesty",
+    });
+
+    expect(await linkRows()).toEqual([
+      { from_id: "pl-forgive", to_id: "pld-new", relation: "amnesty" },
+      { from_id: "pl-forgive", to_id: "pld-old", relation: "amnesty" },
+    ]);
+  });
+
+  it("a second action covering different debt adds its own link", async () => {
+    await addDebit("pld-old", "loss_penalty", -5, "2026-01-01T00:00:00Z");
+    await addDebit("pld-new", "loss_penalty", -5, "2026-01-02T00:00:00Z");
+
+    await allocateCoverageOldestFirst(getDb(), {
+      householdId: "hh-cov",
+      userId: "u-cov",
+      type: "lost",
+      refund: 3,
+      byLedgerId: "pl-first",
+      relation: "forgiveness",
+    });
+    await allocateCoverageOldestFirst(getDb(), {
+      householdId: "hh-cov",
+      userId: "u-cov",
+      type: "lost",
+      refund: 5,
+      byLedgerId: "pl-second",
+      relation: "forgiveness",
+    });
+
+    expect(await linkRows()).toEqual([
+      { from_id: "pl-second", to_id: "pld-new", relation: "forgiveness" },
+      { from_id: "pl-first", to_id: "pld-old", relation: "forgiveness" },
+      { from_id: "pl-second", to_id: "pld-old", relation: "forgiveness" },
+    ]);
+  });
+
+  it("writes no link for a zero refund", async () => {
+    await addDebit("pld-old", "loss_penalty", -5, "2026-01-01T00:00:00Z");
+
+    expect(
+      await allocateCoverageOldestFirst(getDb(), {
+        householdId: "hh-cov",
+        userId: "u-cov",
+        type: "lost",
+        refund: 0,
+        byLedgerId: "pl-forgive",
+        relation: "amnesty",
+      }),
+    ).toBe(0);
+    expect(await linkRows()).toEqual([]);
   });
 });

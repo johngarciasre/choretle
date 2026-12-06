@@ -223,6 +223,55 @@ describe("awardPoints", () => {
     expect(await totalOf()).toBe(0);
   });
 
+  it("records a single previous transaction id when a writer supplies one", async () => {
+    const work = await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "work",
+      points: 10,
+      jobId: "job-chain",
+    });
+    await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "assignment",
+      points: 2,
+      jobId: "job-chain",
+      previousTransactionId: work.ledgerId,
+    });
+
+    const rows = await ledgerRows();
+    expect(rows.find((row) => row.kind === "work")!.previous_transaction_id).toBeNull();
+    expect(rows.find((row) => row.kind === "assignment")!.previous_transaction_id).toBe(
+      work.ledgerId,
+    );
+  });
+
+  it("does not write a link row on a no-op award", async () => {
+    const first = await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "work",
+      points: 10,
+      jobId: "job-noop",
+    });
+    const second = await awardPoints({
+      householdId: "hh-award",
+      userId: "u-award",
+      kind: "work",
+      points: 10,
+      jobId: "job-noop",
+      previousTransactionId: first.ledgerId,
+    });
+
+    expect(second.awarded).toBe(false);
+    const links = (await getDb()!
+      .prepare(`SELECT * FROM points_ledger_links`)
+      .all()) as any[];
+    expect(links).toEqual([]);
+    expect((await ledgerRows())[0].previous_transaction_id).toBeNull();
+  });
+
   it("auto-forgives a new lost debit when the source is off, and marks it covered", async () => {
     await configure({ negativeFromLost: false });
 
@@ -245,6 +294,11 @@ describe("awardPoints", () => {
       actor_id: null,
       note: expect.stringContaining("negative_from_lost"),
     });
+    // The single backref is the column; automatic coverage writes no link row.
+    expect(forgiveness.previous_transaction_id).toBe(debit.id);
+    expect(
+      (await getDb()!.prepare(`SELECT * FROM points_ledger_links`).all()) as any[],
+    ).toEqual([]);
     expect(rows.reduce((sum, row) => sum + row.points, 0)).toBe(await totalOf());
   });
 

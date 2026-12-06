@@ -214,6 +214,17 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ househo
 
       if (turningOff) {
         // Same transaction as the settings write: history and cache go together.
+        // Links have no household_id and no FK, so both directions must be
+        // removed through the ledger they point at before the ledger rows are
+        // gone; otherwise they linger (invisible under RLS) and can collide
+        // with the primary key if the household is turned back on.
+        await tx
+          .prepare(
+            `DELETE FROM points_ledger_links
+              WHERE from_id IN (SELECT id FROM points_ledger WHERE household_id = ?)
+                 OR to_id IN (SELECT id FROM points_ledger WHERE household_id = ?)`,
+          )
+          .run(householdId, householdId);
         await tx.prepare(`DELETE FROM points_ledger WHERE household_id = ?`).run(householdId);
         await tx
           .prepare(`UPDATE memberships SET points_total = 0 WHERE household_id = ?`)

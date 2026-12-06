@@ -237,4 +237,73 @@ describe("forgivePoints", () => {
       .reduce((total, row) => total + row.covered_points, 0);
     expect(covered).toBe(forgiveness.points);
   });
+
+  it("links an explicit forgiveness to every debit it covers and leaves the single backref null", async () => {
+    await bob();
+    await configure(true);
+
+    const result = await forgivePoints({
+      householdId: "hh-for",
+      userId: "u-for",
+      type: null,
+      amount: -1,
+      actorId: "leader",
+    });
+    expect(result).toMatchObject({ applied: true, refund: 40 });
+
+    const ledger = await rows();
+    const coverer = ledger.find((row) => row.kind === "forgiveness")!;
+    expect(coverer.previous_transaction_id).toBeNull();
+    const debits = ledger.filter((row) => row.covered_by === coverer.id);
+    const links = (await getDb()!
+      .prepare(
+        `SELECT from_id, to_id, relation FROM points_ledger_links ORDER BY to_id`,
+      )
+      .all()) as any[];
+    expect(links).toHaveLength(2);
+    expect(new Set(links.map((link) => link.to_id))).toEqual(
+      new Set(debits.map((row) => row.id)),
+    );
+    expect(links.every((link) => link.from_id === coverer.id && link.relation === "forgiveness")).toBe(
+      true,
+    );
+  });
+
+  it("a partial explicit cover links only the row it actually paid", async () => {
+    await bob();
+
+    const result = await forgivePoints({
+      householdId: "hh-for",
+      userId: "u-for",
+      type: "lost",
+      amount: 0,
+      actorId: "leader",
+    });
+    expect(result).toMatchObject({ applied: true, refund: 10, kind: "amnesty" });
+
+    const ledger = await rows();
+    const coverer = ledger.find((row) => row.kind === "amnesty")!;
+    const links = (await getDb()!
+      .prepare(`SELECT from_id, to_id, relation FROM points_ledger_links`)
+      .all()) as any[];
+    expect(links).toEqual([
+      { from_id: coverer.id, to_id: ledger.find((row) => row.kind === "loss_penalty")!.id, relation: "amnesty" },
+    ]);
+  });
+
+  it("writes no link when the action is a no-op", async () => {
+    await award("work", 10);
+
+    const result = await forgivePoints({
+      householdId: "hh-for",
+      userId: "u-for",
+      type: "lost",
+      amount: 0,
+      actorId: "leader",
+    });
+    expect(result).toMatchObject({ applied: false, refund: 0 });
+    expect(
+      (await getDb()!.prepare(`SELECT * FROM points_ledger_links`).all()) as any[],
+    ).toEqual([]);
+  });
 });

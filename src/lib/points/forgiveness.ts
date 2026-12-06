@@ -112,6 +112,7 @@ export async function forgivePoints(input: ForgivePointsInput): Promise<ForgiveP
       type: input.type,
       refund,
       byLedgerId: award.ledgerId,
+      relation: kind,
     });
     if (allocated !== refund) {
       throw new Error("forgiveness: positive row does not equal the covered debt");

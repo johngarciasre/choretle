@@ -43,6 +43,8 @@ export interface AwardInput {
   actorId?: string | null;
   source?: string | null;
   note?: string | null;
+  /** The row this one reverses or immediately offsets, when there is exactly one. */
+  previousTransactionId?: string | null;
   now?: string;
 }
 
@@ -75,8 +77,8 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
       .prepare(
         `INSERT INTO points_ledger
            (id, household_id, user_id, job_id, review_id, kind, points, cycle,
-            actor_id, source, note, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            actor_id, source, note, previous_transaction_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO NOTHING
          RETURNING id, points`,
       )
@@ -92,6 +94,7 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
         input.actorId ?? null,
         input.source ?? null,
         input.note ?? null,
+        input.previousTransactionId ?? null,
         createdAt,
       )) as any;
 
@@ -127,8 +130,9 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
         await db
           .prepare(
             `INSERT INTO points_ledger
-               (id, household_id, user_id, job_id, kind, points, cycle, source, note, created_at)
-             VALUES (?, ?, ?, ?, 'forgiveness', ?, ?, 'auto_forgiveness', ?, ?)`,
+               (id, household_id, user_id, job_id, kind, points, cycle, source, note,
+                previous_transaction_id, created_at)
+             VALUES (?, ?, ?, ?, 'forgiveness', ?, ?, 'auto_forgiveness', ?, ?, ?)`,
           )
           .run(
             forgivenessId,
@@ -138,6 +142,7 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
             refund,
             input.cycle ?? 0,
             `Auto-forgiveness: ${flag} is disabled`,
+            created.id,
             createdAt,
           );
         const refunded = await db

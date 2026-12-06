@@ -354,6 +354,102 @@ describe("turning points off is destructive", () => {
     });
   });
 
+  it("deletes ledger links before the ledger when points are turned off", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const { childId, jobId } = await seedEconomy(householdId);
+    const db = getDb()!;
+
+    const work = (await db
+      .prepare(`SELECT id FROM points_ledger WHERE household_id = ? AND kind = 'work'`)
+      .get(householdId)) as any;
+    // One reversal with a single backref, and an amnesty covering two debits
+    // with one-to-many links.
+    await db
+      .prepare(
+        `INSERT INTO points_ledger
+           (id, household_id, user_id, job_id, kind, points, cycle, previous_transaction_id)
+         VALUES ('pl-rev-link', ?, ?, ?, 'work_reversal', -3, 0, ?)`,
+      )
+      .run(householdId, childId, jobId, work.id);
+    await db
+      .prepare(
+        `INSERT INTO points_ledger (id, household_id, user_id, kind, points, covered_by, covered_points)
+         VALUES ('pl-debit-link-a', ?, ?, 'loss_penalty', -2, 'pl-amnesty-link', 2),
+                ('pl-debit-link-b', ?, ?, 'loss_penalty', -2, 'pl-amnesty-link', 2)`,
+      )
+      .run(householdId, childId, householdId, childId);
+    await db
+      .prepare(
+        `INSERT INTO points_ledger (id, household_id, user_id, kind, points)
+         VALUES ('pl-amnesty-link', ?, ?, 'amnesty', 4)`,
+      )
+      .run(householdId, childId);
+    await db
+      .prepare(
+        `INSERT INTO points_ledger_links (from_id, to_id, relation)
+         VALUES ('pl-amnesty-link', 'pl-debit-link-a', 'amnesty'),
+                ('pl-amnesty-link', 'pl-debit-link-b', 'amnesty')`,
+      )
+      .run();
+
+    const off = await putSettings(leader, householdId, {
+      pointsEnabled: false,
+      confirmPointsOff: true,
+    });
+    expect(off.status).toBe(200);
+
+    expect(
+      (await db.prepare(`SELECT count(*)::int AS n FROM points_ledger WHERE household_id = ?`).get(householdId)) as any,
+    ).toMatchObject({ n: 0 });
+    // Owner read: if the reset left orphans in either direction this is not 0.
+    expect(
+      (await db.prepare(`SELECT count(*)::int AS n FROM points_ledger_links`).get()) as any,
+    ).toMatchObject({ n: 0 });
+    expect(
+      ((await db.prepare(`SELECT points_total FROM memberships WHERE household_id = ?`).all(householdId)) as any[])
+        .every((row) => row.points_total === 0),
+    ).toBe(true);
+
+    // The configuration survives.
+    expect(
+      (await db.prepare(`SELECT points FROM tasks WHERE household_id = ?`).all(householdId)) as any[],
+    ).toEqual([{ points: 7 }]);
+    expect(
+      (await db
+        .prepare(`SELECT adjustment FROM slate_task_user_adjustments WHERE user_id = ?`)
+        .all(childId)) as any[],
+    ).toEqual([{ adjustment: 2 }]);
+    expect(
+      (await db.prepare(`SELECT points_bonus_pct FROM memberships WHERE user_id = ?`).get(childId)) as any,
+    ).toMatchObject({ points_bonus_pct: 5 });
+    expect(
+      (await db
+        .prepare(`SELECT points_base, points_adjustment, points_bonus_pct, points FROM jobs WHERE id = ?`)
+        .get(jobId)) as any,
+    ).toMatchObject({ points_base: 10, points_adjustment: 2, points_bonus_pct: 5, points: 13 });
+
+    // Re-enable and re-create the same deterministic ids: the old link rows
+    // must not still hold their primary key.
+    expect((await putSettings(leader, householdId, { pointsEnabled: true })).status).toBe(200);
+    await db
+      .prepare(
+        `INSERT INTO points_ledger (id, household_id, user_id, kind, points)
+         VALUES ('pl-amnesty-link', ?, ?, 'amnesty', 2),
+                ('pl-debit-link-a', ?, ?, 'loss_penalty', -2)`,
+      )
+      .run(householdId, childId, householdId, childId);
+    await db
+      .prepare(
+        `INSERT INTO points_ledger_links (from_id, to_id, relation)
+         VALUES ('pl-amnesty-link', 'pl-debit-link-a', 'amnesty')`,
+      )
+      .run();
+    expect(
+      (await db.prepare(`SELECT count(*)::int AS n FROM points_ledger_links`).get()) as any,
+    ).toMatchObject({ n: 1 });
+  });
+
   it("re-enabling starts everyone at zero and the ledger sum stays zero", async () => {
     const leader = new TestHarness();
     const { householdId } = await signInAndGetHousehold(leader);

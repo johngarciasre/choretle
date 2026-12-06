@@ -76,16 +76,20 @@ describe("loss penalties and fees", () => {
     expect(await pointsOf(childId, householdId)).toBe(-3);
     expect(await pointsOf(leaderId, householdId)).toBe(2);
     const rows = await ledgerFor(jobId);
-    expect(rows.find((row) => row.kind === "loss_penalty")).toMatchObject({
+    const penalty = rows.find((row) => row.kind === "loss_penalty")!;
+    const fee = rows.find((row) => row.kind === "assignment")!;
+    expect(penalty).toMatchObject({
       user_id: childId,
       points: -3,
       source: "loss",
     });
-    expect(rows.find((row) => row.kind === "assignment")).toMatchObject({
+    expect(penalty.previous_transaction_id).toBeNull();
+    expect(fee).toMatchObject({
       user_id: leaderId,
       points: 2,
       source: "loss",
     });
+    expect(fee.previous_transaction_id).toBe(penalty.id);
   });
 
   it("adds the self-assign extra and pays no fee on a self-assigned loss", async () => {

@@ -45,7 +45,8 @@ describe("Row-level security", () => {
         `select relname from pg_class
           where relrowsecurity
             and relname in ('households','memberships','tasks','lists','jobs','users',
-                            'points_ledger','household_points_settings','slate_task_user_adjustments')
+                            'points_ledger','points_ledger_links',
+                            'household_points_settings','slate_task_user_adjustments')
           order by relname`,
       )
       .all()) as { relname: string }[];
@@ -56,6 +57,7 @@ describe("Row-level security", () => {
       "lists",
       "memberships",
       "points_ledger",
+      "points_ledger_links",
       "slate_task_user_adjustments",
       "tasks",
       "users",
@@ -142,6 +144,12 @@ describe("Row-level security", () => {
         )
         .run(`pl-${hh}`, hh, `u-${hh}`);
       await db
+        .prepare(
+          `insert into points_ledger_links (from_id, to_id, relation)
+           values (?, ?, 'amnesty')`,
+        )
+        .run(`pl-${hh}`, `pl-${hh}`);
+      await db
         .prepare(`insert into household_points_settings (household_id) values (?)`)
         .run(hh);
       await db
@@ -175,10 +183,21 @@ describe("Row-level security", () => {
     )) as { slate_task_id: string }[];
     expect(adjustments.map((row) => row.slate_task_id)).toEqual(["st-hh-a"]);
 
+    // No household_id on the row: the policy reaches through points_ledger.
+    const links = (await runWithTenant("hh-a", () =>
+      getDb().prepare(`select to_id from points_ledger_links order by to_id`).all(),
+    )) as { to_id: string }[];
+    expect(links.map((row) => row.to_id)).toEqual(["pl-hh-a"]);
+
     // And an unscoped owner read still sees both, which is what proves the
     // policy is doing the filtering rather than an empty table.
     const all = (await db.prepare(`select id from points_ledger order by id`).all()) as { id: string }[];
     expect(all.map((row) => row.id)).toEqual(["pl-hh-a", "pl-hh-b"]);
+
+    const allLinks = (await db
+      .prepare(`select to_id from points_ledger_links order by to_id`)
+      .all()) as { to_id: string }[];
+    expect(allLinks.map((row) => row.to_id)).toEqual(["pl-hh-a", "pl-hh-b"]);
   });
 
   it("sees nothing when the scope names a household with no data", async () => {

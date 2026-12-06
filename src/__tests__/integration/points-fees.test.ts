@@ -89,13 +89,17 @@ describe("completion assignment fee", () => {
     expect(await pointsOf(childId, householdId)).toBe(10);
     expect(await pointsOf(leaderId, householdId)).toBe(2);
     const rows = await ledgerFor(jobId);
-    expect(rows.find((row) => row.kind === "work")).toMatchObject({ user_id: childId, points: 10 });
-    expect(rows.find((row) => row.kind === "assignment")).toMatchObject({
+    const work = rows.find((row) => row.kind === "work")!;
+    const fee = rows.find((row) => row.kind === "assignment")!;
+    expect(work).toMatchObject({ user_id: childId, points: 10 });
+    expect(work.previous_transaction_id).toBeNull();
+    expect(fee).toMatchObject({
       user_id: leaderId,
       points: 2,
       cycle: 0,
       source: "completion",
     });
+    expect(fee.previous_transaction_id).toBe(work.id);
   });
 
   it("pays a self-assigned completion twice, work and fee", async () => {

@@ -13,6 +13,12 @@ export interface AllocateCoverageInput {
   type: ForgivenessType;
   refund: number;
   byLedgerId: string;
+  /**
+   * The coverer's kind, recorded on every link. Amnesty and forgiveness are
+   * one-to-many, so the row links are the history; `previous_transaction_id`
+   * stays NULL rather than naming one of several debits.
+   */
+  relation: "amnesty" | "forgiveness";
 }
 
 /**
@@ -22,7 +28,7 @@ export interface AllocateCoverageInput {
  */
 export async function allocateCoverageOldestFirst(
   db: any,
-  { householdId, userId, type, refund, byLedgerId }: AllocateCoverageInput,
+  { householdId, userId, type, refund, byLedgerId, relation }: AllocateCoverageInput,
 ): Promise<number> {
   if (refund <= 0) return 0;
 
@@ -57,6 +63,13 @@ export async function allocateCoverageOldestFirst(
     if (result.changes === 0) {
       throw new Error("coverage: row could not take the allocation");
     }
+    await db
+      .prepare(
+        `INSERT INTO points_ledger_links (from_id, to_id, relation)
+         VALUES (?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+      )
+      .run(byLedgerId, row.id, relation);
     remaining -= take;
     allocated += take;
   }
@@ -69,7 +82,11 @@ export async function allocateCoverageOldestFirst(
   return allocated;
 }
 
-/** Cover one specific negative row (the automatic new-row-only case). */
+/** Cover one specific negative row (the automatic new-row-only case).
+ *
+ * No link row is written: the automatic forgiveness already carries the debit
+ * in `previous_transaction_id`, which is the single backref.
+ */
 export async function allocateCoverageToRow(
   db: any,
   rowId: string,

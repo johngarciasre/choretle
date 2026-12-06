@@ -200,6 +200,25 @@ describe("P3 un-completion", () => {
       source: "uncompletion",
     });
 
+    // Transaction links: each reversal points at the row it reverses, and each
+    // penalty points at the paid row that justified it.
+    const work = rows.find((r) => r.kind === "work" && r.cycle === 0)!;
+    const assignment = rows.find((r) => r.kind === "assignment" && r.cycle === 0)!;
+    const verification = rows.find((r) => r.kind === "verification" && r.cycle === 0)!;
+    const workRev = rows.find((r) => r.kind === "work_reversal")!;
+    const assignmentRev = rows.find((r) => r.kind === "assignment_reversal")!;
+    const verificationRev = rows.find((r) => r.kind === "verification_reversal")!;
+    const workerPenalty = rows.find((r) => r.kind === "uncompletion_worker_penalty")!;
+    const verifierPenalty = rows.find((r) => r.kind === "uncompletion_verifier_penalty")!;
+    expect(work.previous_transaction_id).toBeNull();
+    expect(assignment.previous_transaction_id).toBe(work.id);
+    expect(verification.previous_transaction_id).toBeNull();
+    expect(workRev.previous_transaction_id).toBe(work.id);
+    expect(assignmentRev.previous_transaction_id).toBe(assignment.id);
+    expect(verificationRev.previous_transaction_id).toBe(verification.id);
+    expect(workerPenalty.previous_transaction_id).toBe(work.id);
+    expect(verifierPenalty.previous_transaction_id).toBe(verification.id);
+
     // Worker 10 - 10 - 3; assigner 2 - 2; verifier 2 - 2 - 2.
     expect(await pointsOf(childId, householdId)).toBe(-3);
     expect(await pointsOf(leaderId, householdId)).toBe(0);

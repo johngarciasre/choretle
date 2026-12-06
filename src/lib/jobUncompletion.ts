@@ -97,6 +97,7 @@ export async function uncompleteJob(
         actorId: options.actorId,
         source: "uncompletion",
         note,
+        previousTransactionId: row.id,
       });
     };
 
@@ -164,6 +165,7 @@ export async function uncompleteJob(
           actorId: options.actorId,
           source: "uncompletion",
           note: `Un-completion worker penalty: ${options.reason}`,
+          previousTransactionId: work.id,
         });
         penaltiesApplied = true;
       }
@@ -188,6 +190,7 @@ export async function uncompleteJob(
             actorId: options.actorId,
             source: "uncompletion",
             note: `Un-completion verifier penalty: ${options.reason}`,
+            previousTransactionId: verification.id,
           });
           penaltiesApplied = true;
         }

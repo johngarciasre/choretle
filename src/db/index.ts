@@ -409,6 +409,7 @@ const RESET_TABLES = [
   "sessions",
   "device_enrollments",
   "household_links",
+  "points_ledger_links",
   "points_ledger",
   "household_points_settings",
   "slate_task_user_adjustments",

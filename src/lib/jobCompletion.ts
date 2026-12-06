@@ -225,7 +225,7 @@ export async function completeJob(
   if (firstCompletion && updated.assigned_to) {
     const list = await db.prepare(`SELECT household_id FROM lists WHERE id = ?`).get(updated.list_id) as any;
     if (list?.household_id) {
-      const award = await awardPoints({
+      const workAward = await awardPoints({
         householdId: list.household_id,
         userId: updated.assigned_to,
         kind: "work",
@@ -236,11 +236,12 @@ export async function completeJob(
         source: options.auto ? "auto_approval" : "completion",
         note: `Completed ${updated.name ?? jobId}`,
       });
-      pointsAwarded = award.pointsAwarded;
+      pointsAwarded = workAward.pointsAwarded;
 
       // The assignment fee is separate from the worker's pay: a self-assigned
       // completion pays the worker as the assigner too. `assigned_by` is NULL
-      // for rotation/system work, which pays nobody a fee.
+      // for rotation/system work, which pays nobody a fee. The fee points back
+      // at the work row that triggered it.
       if (updated.assigned_by) {
         const settings = await getHouseholdPointsSettings(list.household_id);
         if (settings.feesEnabled) {
@@ -255,6 +256,7 @@ export async function completeJob(
             actorId: options.actorId ?? null,
             source: "completion",
             note: `Assignment fee for ${updated.name ?? jobId}`,
+            previousTransactionId: workAward.ledgerId,
           });
         }
       }
