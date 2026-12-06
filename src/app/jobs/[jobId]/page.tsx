@@ -8,8 +8,14 @@ import PhotoCarousel from "@/components/PhotoCarousel";
 import PhotoUploadModal from "@/components/PhotoUploadModal";
 import { error } from "@/lib/logger";
 import { statusStyle } from "@/lib/statusColor";
-import { OWNER_RELEASE_LABEL, isRequester, takeoverRequestPrompt } from "@/lib/reviewCopy";
+import {
+  OWNER_RELEASE_LABEL,
+  completionReviewActions,
+  isRequester,
+  takeoverRequestPrompt,
+} from "@/lib/reviewCopy";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
+import { classifyJobLoad, jobLoadCopy, type JobLoadFailure, type JobLoadOutcome } from "@/lib/jobLoadState";
 import {
   formatBreakdown,
   formatFee,
@@ -98,7 +104,13 @@ async function getSession(): Promise<{
 }> {
   if (cachedSession) return cachedSession;
   const authRes = await fetch("/api/auth/me", { credentials: "include" });
-  if (!authRes.ok) throw new Error("Not authenticated");
+  // Carry the status so a caller can tell "you are signed out" (a 401/403) from
+  // "the network died" — `fetchJob` maps the distinction to different states.
+  if (!authRes.ok) {
+    const failure = new Error("Not authenticated") as Error & { status?: number };
+    failure.status = authRes.status;
+    throw failure;
+  }
   const authData = await authRes.json();
   const householdId = authData.householdId;
   if (!householdId) throw new Error("No household ID");
@@ -117,15 +129,42 @@ async function getSession(): Promise<{
   return cachedSession;
 }
 
-const fetchJob = async () => {
+/**
+ * A load that reports its failure instead of returning `null`.
+ *
+ * The old helper swallowed every error, so the page could not tell "still
+ * loading" from "never going to load"; it sat on the spinner with no way out.
+ * `classifyJobLoad` turns each outcome into a state the page can render.
+ */
+type JobFetchResult =
+  | { ok: true; data: any }
+  | { ok: false; failure: JobLoadFailure };
+
+/** How long a job fetch may take before the page offers the user a retry. */
+const LOAD_TIMEOUT_MS = 15_000;
+
+const fetchJob = async (): Promise<JobFetchResult> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS);
   try {
     const { householdId } = await getSession();
-    const res = await fetch(`/api/jobs/${jobId}?householdId=${householdId}`, { credentials: "include" });
-    if (!res.ok) throw new Error("Failed to fetch job");
-    return await res.json();
+    const res = await fetch(`/api/jobs/${jobId}?householdId=${householdId}`, {
+      credentials: "include",
+      signal: controller.signal,
+    });
+    if (!res.ok) return { ok: false, failure: { status: res.status } };
+    return { ok: true, data: await res.json() };
   } catch (err) {
     error({ err: err }, "Fetch job failed");
-    return null;
+    // An abort is our own timer.
+    if (controller.signal.aborted) return { ok: false, failure: { timedOut: true } };
+    // A failed session lookup already has an HTTP status: signed out is not a
+    // connection problem, and telling the user to sign in is the useful move.
+    const status = (err as { status?: unknown } | null)?.status;
+    if (typeof status === "number") return { ok: false, failure: { status } };
+    return { ok: false, failure: { network: true } };
+  } finally {
+    clearTimeout(timer);
   }
 };
 
@@ -161,6 +200,10 @@ export default function JobPage() {
   const [showPoints, setShowPoints] = useState(true);
   const [userId, setUserId] = useState("");
   const [loading, setLoading] = useState(true);
+  // What to show when the load did not produce a job. `null` while it is
+  // still in flight; set once, so the page can never sit on a spinner.
+  const [loadOutcome, setLoadOutcome] = useState<JobLoadOutcome | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [commentText, setCommentText] = useState("");
   const [showUpload, setShowUpload] = useState(false);
   const [releasing, setReleasing] = useState(false);
@@ -177,23 +220,53 @@ export default function JobPage() {
   useEffect(() => {
     if (!jobId) return;
     if (typeof window !== "undefined") document.title = "Choretle - Job Details";
+    let cancelled = false;
+
     getSession().then((s) => {
+      if (cancelled) return;
       setCanApprove(s.canApprove);
       setCanAuthor(s.canAuthor);
       setLastWaiveUncompletionPenalty(s.lastWaiveUncompletionPenalty);
       setShowPoints(s.showPoints);
       setUserId(s.userId);
     }).catch(() => {});
-    Promise.all([fetchJob(), fetchPhotos("job", jobId)]).then(([jobData, photoData]) => {
-      if (jobData) {
-        setJob(jobData);
-        setComments(jobData.comments || []);
-        setHistory(jobData.jobHistory || []);
+
+    // Photos are decoration: their failure must never hide an otherwise fine
+    // chore, so this half never rejects and its result is not part of the
+    // load decision below.
+    Promise.all([fetchJob(), fetchPhotos("job", jobId)]).then(([result, photoData]) => {
+      if (cancelled) return;
+      if (result.ok) {
+        setJob(result.data);
+        setComments(result.data.comments || []);
+        setHistory(result.data.jobHistory || []);
       }
       setPhotos(photoData || []);
+      // Always settle, loaded or not: a spinner that never resolves is the
+      // bug this replaced.
+      setLoadOutcome(classifyJobLoad(result.ok, result.ok ? {} : result.failure));
+      setLoading(false);
+    }).catch((err) => {
+      // Defensive: the promises above do not reject, but a future edit must
+      // not restore the infinite spinner.
+      if (cancelled) return;
+      error({ err }, "Job page load failed unexpectedly");
+      setLoadOutcome(classifyJobLoad(false, { network: true }));
       setLoading(false);
     });
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  // Retry: the effect keys off `reloadKey` and does not reset these itself
+  // (setting state synchronously in an effect cascades), so the click does.
+  const retryLoad = () => {
+    setLoading(true);
+    setLoadOutcome(null);
+    setReloadKey((k) => k + 1);
+  };
 
   const handleStatusChange = async (newStatus: string) => {
     if (!job) return;
@@ -242,7 +315,10 @@ export default function JobPage() {
       // Whether it worked or somebody else decided first, the server has news:
       // refetch rather than guessing, so a release never moves the card
       // optimistically (O5).
-      const fresh = await fetchJob();
+      // A refresh after an action: if it fails, keep the view we have rather
+      // than replacing a working page with an error the action did not cause.
+      const freshResult = await fetchJob();
+      const fresh = freshResult.ok ? freshResult.data : null;
       if (fresh) {
         setJob(fresh);
         setComments(fresh.comments || []);
@@ -290,7 +366,10 @@ export default function JobPage() {
 
       // Success or 409: the server has news, so show its current state rather
       // than guessing (the row may already have been decided elsewhere).
-      const fresh = await fetchJob();
+      // A refresh after an action: if it fails, keep the view we have rather
+      // than replacing a working page with an error the action did not cause.
+      const freshResult = await fetchJob();
+      const fresh = freshResult.ok ? freshResult.data : null;
       if (fresh) {
         setJob(fresh);
         setComments(fresh.comments || []);
@@ -322,7 +401,10 @@ export default function JobPage() {
       const data = await res.json().catch(() => ({}));
 
       // Either way the server has news: refetch so a 409 shows the current row.
-      const fresh = await fetchJob();
+      // A refresh after an action: if it fails, keep the view we have rather
+      // than replacing a working page with an error the action did not cause.
+      const freshResult = await fetchJob();
+      const fresh = freshResult.ok ? freshResult.data : null;
       if (fresh) {
         setJob(fresh);
         setComments(fresh.comments || []);
@@ -368,7 +450,10 @@ export default function JobPage() {
       }
 
       // Success or 409: the server has news, so show its current state.
-      const fresh = await fetchJob();
+      // A refresh after an action: if it fails, keep the view we have rather
+      // than replacing a working page with an error the action did not cause.
+      const freshResult = await fetchJob();
+      const fresh = freshResult.ok ? freshResult.data : null;
       if (fresh) {
         setJob(fresh);
         setComments(fresh.comments || []);
@@ -424,7 +509,39 @@ export default function JobPage() {
 
   if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
   if (loading) return <PageLoader label="Loading job..." />;
-  if (!job) return <EmptyState icon={<span className="text-2xl">📝</span>} title="Job not found" message="The job you're looking for doesn't exist." />;
+  // Loading is over: either there is a job, or there is a reason there isn't
+  // one and something the user can do about it. No branch falls through to a
+  // blank page.
+  if (!job) {
+    const copy = jobLoadCopy(loadOutcome ?? { kind: "not-found" });
+    return (
+      <PageShell>
+        <EmptyState
+          icon={<span className="text-2xl">{copy.icon}</span>}
+          title={copy.title}
+          message={copy.message}
+        />
+        <div className="flex justify-center gap-3 pt-2">
+          {copy.showRetry && (
+            <Button variant="grape" onClick={retryLoad}>
+              Try again
+            </Button>
+          )}
+          {copy.signIn && (
+            <Button variant="grape" href="/auth/signin">
+              Sign in
+            </Button>
+          )}
+          <Link
+            href="/jobs"
+            className="px-4 py-2 rounded-full font-bold border-2 border-ink/15 hover:bg-grape/5 transition-colors text-ink"
+          >
+            Back to jobs
+          </Link>
+        </div>
+      </PageShell>
+    );
+  }
 
   // A takeover waiting on a decision. The sentence is for anyone who can read
   // the job; the button is the current assignee's alone. Leaders decide from the
@@ -545,41 +662,54 @@ export default function JobPage() {
                 </Button>
               </>
             )}
-            {job.status === "under_review" && (
-              <>
-                {canApprove && job.assignedTo !== userId && pendingCompletion ? (
-                  <>
+            {job.status === "under_review" && (() => {
+              // One decision, shared with the reviews endpoint: an approver who
+              // also did the chore still gets Send Back (only approving their
+              // own work is refused), and the waiting line appears only when
+              // there is nothing this viewer can do.
+              const actions = completionReviewActions({
+                canApprove,
+                userId,
+                assignedTo: job.assignedTo,
+                pending: pendingCompletion,
+              });
+              return (
+                <>
+                  {pendingCompletion && actions.canApprove && (
                     <Button
                       variant="success"
                       onClick={() => handleReviewDecision(pendingCompletion.id, "approved")}
                     >
                       Approve
                     </Button>
+                  )}
+                  {pendingCompletion && actions.canSendBack && (
                     <Button
                       variant="grape"
                       onClick={() => handleReviewDecision(pendingCompletion.id, "rejected")}
                     >
                       Send Back
                     </Button>
-                  </>
-                ) : (
-                  <p className="text-sm text-ink/60 font-medium">
-                    Waiting for someone to review this chore.
-                  </p>
-                )}
-                {/* O8: the submitter can take their own submission back even
-                    from a PIN session, where the adult-gated queue is closed. */}
-                {pendingCompletion && isRequester(pendingCompletion.requestedBy, userId) && (
-                  <Button
-                    variant="ghost"
-                    disabled={withdrawing}
-                    onClick={() => handleWithdraw(pendingCompletion.id)}
-                  >
-                    Withdraw
-                  </Button>
-                )}
-              </>
-            )}
+                  )}
+                  {/* O8: the submitter can take their own submission back even
+                      from a PIN session, where the adult-gated queue is closed. */}
+                  {pendingCompletion && actions.canWithdraw && (
+                    <Button
+                      variant="ghost"
+                      disabled={withdrawing}
+                      onClick={() => handleWithdraw(pendingCompletion.id)}
+                    >
+                      Withdraw
+                    </Button>
+                  )}
+                  {actions.showWaiting && (
+                    <p className="text-sm text-ink/60 font-medium">
+                      Waiting for someone to review this chore.
+                    </p>
+                  )}
+                </>
+              );
+            })()}
             {job.status === "done" && (
               <>
                 <Button variant="success" disabled>Completed</Button>
