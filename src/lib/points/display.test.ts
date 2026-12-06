@@ -110,10 +110,11 @@ describe("ledger labels and formatFee", () => {
     }
   });
 
-  it("formats a fee row", () => {
-    expect(formatFee("assignment", 5)).toBe("Assignment fee: 5 pts");
-    expect(formatFee("work_reversal", -10)).toBe("Work reversed: -10 pts");
-    expect(formatFee("amnesty", null)).toBe("Amnesty: No points");
+  it("formats a fee row with a signed amount", () => {
+    expect(formatFee("assignment", 5)).toBe("Assignment fee: +5");
+    expect(formatFee("loss_penalty", -3)).toBe("Loss penalty: -3");
+    expect(formatFee("work_reversal", -10)).toBe("Work reversed: -10");
+    expect(formatFee("amnesty", null)).toBe("Amnesty: 0");
   });
 });
 

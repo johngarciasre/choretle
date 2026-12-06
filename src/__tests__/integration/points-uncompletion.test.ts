@@ -514,6 +514,27 @@ describe("P3 un-completion", () => {
     const history = (await getDb()!
       .prepare(`SELECT details FROM job_history WHERE job_id = ? AND action = 'uncompleted'`)
       .get(jobId)) as any;
+    expect(history.details).toContain("no penalties");
+  });
+
+  it("says penalties disabled when the un-completion penalty switch is off", async () => {
+    const leader = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(leader);
+    const { harness: kid, childId } = await signInAsChild(householdId);
+    const jobId = await createJob(leader, householdId, { points: 10, assignedTo: childId });
+    await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "doing" }, { jobId });
+    await kid.invokeHandler("/api/jobs/[jobId]", "PUT", { status: "done" }, { jobId });
+    expect((await ledgerFor(jobId)).some((r) => r.kind === "work")).toBe(true);
+
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET uncompletion_penalty_enabled = false WHERE household_id = ?`)
+      .run(householdId);
+    const res = await uncomplete(leader, jobId, { reason: "penalty switch off" });
+    expect(res.status).toBe(200);
+
+    const history = (await getDb()!
+      .prepare(`SELECT details FROM job_history WHERE job_id = ? AND action = 'uncompleted'`)
+      .get(jobId)) as any;
     expect(history.details).toContain("penalties disabled");
   });
 
@@ -546,6 +567,10 @@ describe("P3 un-completion", () => {
     expect(rows.filter((r) => r.kind === "uncompletion_worker_penalty")).toHaveLength(0);
     expect(rows.filter((r) => r.kind === "work_reversal")).toHaveLength(0);
     expect(await pointsOf(childId, householdId)).toBe(0);
+    const history = (await getDb()!
+      .prepare(`SELECT details FROM job_history WHERE job_id = ? AND action = 'uncompleted'`)
+      .get(jobId)) as any;
+    expect(history.details).toContain("no penalties");
     await assertLedgerParity(householdId);
   });
 });

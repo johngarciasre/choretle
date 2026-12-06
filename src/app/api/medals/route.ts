@@ -36,7 +36,7 @@ async function GET(request: NextRequest) {
 
     const rawDb = getDb();
     if (!rawDb) {
-      return NextResponse.json([]);
+      return NextResponse.json({ medals: [] });
     }
 
     const householdLists = `(SELECT id FROM lists WHERE household_id = ?)`;

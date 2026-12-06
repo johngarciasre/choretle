@@ -89,9 +89,9 @@ export function formatBreakdown({
   return `${terms.join(" ")} = ${points}`;
 }
 
-/** A ledger row's one-line label, e.g. `"Assignment fee: 5 pts"`. */
+/** A ledger row's one-line label, e.g. `"Assignment fee: +2"` / `"Loss penalty: -3"`. */
 export function formatFee(kind: LedgerKind, points: number | null | undefined): string {
-  return `${LEDGER_KIND_LABELS[kind]}: ${formatPoints(points)}`;
+  return `${LEDGER_KIND_LABELS[kind]}: ${formatSignedPoints(points)}`;
 }
 
 /**

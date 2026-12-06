@@ -13,7 +13,7 @@ import { error } from "@/lib/logger";
 import { STATUS_STYLES } from "@/lib/statusColor";
 import { BacklogSection, type BacklogBlockShape } from "@/components/BacklogSection";
 import { pointsVisibility, type PointsVisibility } from "@/lib/points/visibility";
-import { shouldShowPointsBadge } from "@/lib/points/display";
+import { formatPoints, shouldShowPointsBadge } from "@/lib/points/display";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -124,7 +124,9 @@ function OneOffChoreForm() {
   const [open, setOpen] = useState(false);
   const [members, setMembers] = useState<HouseholdMember[]>([]);
   const [name, setName] = useState("");
-  const [points, setPoints] = useState(10);
+  // Blank means "worth nothing": the jobs column is NOT NULL, so an empty
+  // field is sent as 0 rather than forcing a default price (plan §2.1).
+  const [points, setPoints] = useState<number | null>(null);
   const [assignedTo, setAssignedTo] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [saving, setSaving] = useState(false);
@@ -156,7 +158,7 @@ function OneOffChoreForm() {
         credentials: "include",
         body: JSON.stringify({
           name: name.trim(),
-          points,
+          points: points ?? 0,
           assignedTo: assignedTo || undefined,
           dueDate: dueDate || undefined,
         }),
@@ -211,10 +213,22 @@ function OneOffChoreForm() {
                 id="one-off-points"
                 type="number"
                 min={0}
-                value={points}
-                onChange={(e) => setPoints(parseInt(e.target.value) || 0)}
+                value={points ?? ""}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw.trim() === "") {
+                    setPoints(null);
+                    return;
+                  }
+                  const parsed = Number(raw);
+                  setPoints(Number.isFinite(parsed) ? parsed : null);
+                }}
+                placeholder="No points"
                 className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none"
               />
+              <p className="mt-1 text-xs text-ink/60">
+                Leave blank for a chore worth no points. {formatPoints(points)}
+              </p>
             </div>
 
             <div>

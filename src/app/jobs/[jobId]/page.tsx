@@ -12,8 +12,7 @@ import { OWNER_RELEASE_LABEL, isRequester, takeoverRequestPrompt } from "@/lib/r
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 import {
   formatBreakdown,
-  formatSignedPoints,
-  LEDGER_KIND_LABELS,
+  formatFee,
   shouldShowPointsBadge,
   type LedgerKind,
 } from "@/lib/points/display";
@@ -390,6 +389,13 @@ export default function JobPage() {
 
       setShowUncomplete(false);
       setUncompleteReason("");
+      // The POST just wrote this leader's new MRU. Drop the cache and refetch so
+      // a second dialog in the same client session defaults to it; a failure
+      // here is harmless and leaves the old default in place.
+      cachedSession = null;
+      getSession()
+        .then((s) => setLastWaiveUncompletionPenalty(s.lastWaiveUncompletionPenalty))
+        .catch(() => {});
     } catch (err) {
       error({ err }, "Failed to un-complete job");
       setUncompleteError("Failed to un-complete this chore.");
@@ -479,13 +485,10 @@ export default function JobPage() {
                     key={row.id}
                     className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm"
                   >
-                    <span className="font-bold text-ink">
-                      {LEDGER_KIND_LABELS[row.kind as LedgerKind] ?? row.kind}
-                    </span>
                     <span
                       className={row.points < 0 ? "font-bold text-coral" : "font-bold text-teal"}
                     >
-                      {formatSignedPoints(row.points)}
+                      {formatFee(row.kind as LedgerKind, row.points)}
                     </span>
                     {row.cycle > 0 && (
                       <span className="text-xs text-ink/40">cycle {row.cycle}</span>

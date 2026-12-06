@@ -361,6 +361,24 @@ export default function SlatesPage() {
       // the failure line (a closed panel is how "saved" silently meant "stale").
       if (conflicts.length === 0 && !failed && !reconciledSomething(summary)) setBuildingSlateId(null);
       fetchTasks();
+      // A task added in this save now has a slate_tasks row; refresh the map so
+      // the adjustment controls stop saying "Save the slate once...".
+      try {
+        const fid = await getHouseholdId();
+        const infoRes = await fetch(`/api/slates/${buildingSlateId}/tasks?householdId=${fid}`, {
+          credentials: "include",
+        });
+        if (infoRes.ok) {
+          const infoData = await infoRes.json();
+          const taskInfo: Record<string, SlateTaskInfo> = {};
+          for (const task of infoData.tasks || []) {
+            taskInfo[task.id] = { slateTaskId: task.slateTaskId, points: task.points ?? null };
+          }
+          setBuildingSlateTaskInfo(taskInfo);
+        }
+      } catch {
+        // The save already succeeded; the map refreshes on reopen regardless.
+      }
     } catch (err) {
       error({ err: String(err) }, "Save slate failed");
       alert(`Failed to save slate configuration: ${String(err)}`);

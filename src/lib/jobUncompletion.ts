@@ -206,16 +206,17 @@ export async function uncompleteJob(
       .run(options.waivePenalty ? 1 : 0, options.actorId, householdId);
 
     // ── History ───────────────────────────────────────────────────────────────
-    // Say what actually happened: a waived undo was waived, a switch-off (or a
-    // cycle with nothing to charge) disabled the penalties, and only a real
-    // charge says "applied". The reversals are not penalties.
+    // Say what actually happened: a waived undo was waived, a switch-off
+    // disabled the penalties, a switch-on cycle with nothing chargeable applied
+    // no penalties, and only a real charge says "applied". The reversals are
+    // not penalties.
     const penaltyState = options.waivePenalty
       ? "penalties waived"
       : !settings.uncompletionPenaltyEnabled
         ? "penalties disabled"
         : penaltiesApplied
           ? "penalties applied"
-          : "penalties disabled";
+          : "no penalties";
     await tx
       .prepare(
         `INSERT INTO job_history (id, job_id, action, details, user_id, created_at)
