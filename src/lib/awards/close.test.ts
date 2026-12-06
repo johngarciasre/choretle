@@ -42,13 +42,15 @@ async function seedSettings(
     unicornEnabled?: boolean;
     couponsEnabled?: boolean;
     seasonLengthWeeks?: number;
+    feesEnabled?: boolean;
   } = {},
 ): Promise<void> {
   await getDb()!
     .prepare(
       `INSERT INTO household_points_settings
-         (household_id, awards_enabled, unicorn_enabled, coupons_enabled, season_length_weeks)
-       VALUES (?, ?, ?, ?, ?)`,
+         (household_id, awards_enabled, unicorn_enabled, coupons_enabled,
+          season_length_weeks, fees_enabled)
+       VALUES (?, ?, ?, ?, ?, ?)`,
     )
     .run(
       householdId,
@@ -56,6 +58,7 @@ async function seedSettings(
       overrides.unicornEnabled ?? true,
       overrides.couponsEnabled ?? true,
       overrides.seasonLengthWeeks ?? 2,
+      overrides.feesEnabled ?? true,
     );
 }
 
@@ -101,6 +104,42 @@ async function seedLedger(
        VALUES (?, ?, ?, ?, ?, ?)`,
     )
     .run(`pl-${crypto.randomUUID()}`, householdId, userId, kind, points, createdAt);
+}
+
+async function seedAssignmentEvent(
+  householdId: string,
+  assignedBy: string,
+  {
+    assignedTo = assignedBy,
+    jobId = `job-${crypto.randomUUID()}`,
+    createdAt = dayStartIso("2026-03-05"),
+  }: { assignedTo?: string; jobId?: string; createdAt?: string } = {},
+): Promise<void> {
+  await getDb()!
+    .prepare(
+      `INSERT INTO assignment_events (id, household_id, job_id, assigned_to, assigned_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(`ae-${crypto.randomUUID()}`, householdId, jobId, assignedTo, assignedBy, createdAt);
+}
+
+async function seedAssignmentEvents(householdId: string, assignedBy: string, n: number): Promise<void> {
+  for (let i = 0; i < n; i += 1) {
+    await seedAssignmentEvent(householdId, assignedBy);
+  }
+}
+
+async function seedList(
+  householdId: string,
+  id = `list-${crypto.randomUUID()}`,
+): Promise<string> {
+  await getDb()!
+    .prepare(
+      `INSERT INTO lists (id, slate_id, household_id, name, start_date, period, status)
+       VALUES (?, ?, ?, 'Close-test list', '2026-03-02T00:00:00.000Z', 'day', 'active')`,
+    )
+    .run(id, `slate-${crypto.randomUUID()}`, householdId);
+  return id;
 }
 
 async function seedPeriod(
@@ -420,13 +459,9 @@ describe("season machinery: close.ts", () => {
       await seedHousehold();
       await seedSettings();
       await seedMembers("hh-close", [
-        {
-          userId: "u-parent",
-          name: "Parent",
-          role: "parent",
-          rows: Array.from({ length: assignments }, () => ["assignment", 2] as [string, number]),
-        },
+        { userId: "u-parent", name: "Parent", role: "parent", rows: [] },
       ]);
+      await seedAssignmentEvents("hh-close", "u-parent", assignments);
       const periodId = await seedPeriod("hh-close");
 
       await closeSeason(periodId, TZ);
@@ -453,29 +488,84 @@ describe("season machinery: close.ts", () => {
       { userId: "u-kid", name: "Kid", role: "child", rows: [] },
     ]);
     const periodId = await seedPeriod("hh-close");
-    const at = dayStartIso("2026-03-05");
 
-    // A self-assignment completion writes `user_id = jobs.assigned_by`, which is
-    // also the worker, so these five rows are the parent's own assigning work.
-    for (let i = 0; i < 5; i += 1) {
-      await getDb()!
-        .prepare(
-          `INSERT INTO points_ledger
-             (id, household_id, user_id, kind, points, actor_id, created_at)
-           VALUES (?, ?, ?, 'assignment', 2, ?, ?)`,
-        )
-        .run(`pl-self-${i}`, "hh-close", "u-parent", "u-parent", at);
-    }
-    // A child's ten assignment rows never earn the parent coupon.
-    for (let i = 0; i < 10; i += 1) {
-      await seedLedger("hh-close", "u-kid", "assignment", 1, at);
-    }
+    // A self-assignment records the same user as assigner and assignee, so these
+    // five events are the parent's own assigning work.
+    await seedAssignmentEvents("hh-close", "u-parent", 5);
+    // A child's ten assignment actions never earn the parent coupon.
+    await seedAssignmentEvents("hh-close", "u-kid", 10);
 
     await closeSeason(periodId, TZ);
 
     const leader = (await couponsOf()).filter((row) => row.kind === "leader_appreciation");
     expect(leader).toHaveLength(1);
     expect(leader[0].user_id).toBe("u-parent");
+  });
+
+  it("does not depend on the assignment fee: fees off still issues the coupons", async () => {
+    await seedHousehold();
+    await seedSettings("hh-close", { feesEnabled: false });
+    await seedMembers("hh-close", [
+      { userId: "u-parent", name: "Parent", role: "parent", rows: [] },
+    ]);
+    await seedAssignmentEvents("hh-close", "u-parent", 12);
+    const periodId = await seedPeriod("hh-close");
+
+    await closeSeason(periodId, TZ);
+
+    const leader = (await couponsOf()).filter((row) => row.kind === "leader_appreciation");
+    expect(leader).toHaveLength(2);
+    expect(leader.every((row) => row.user_id === "u-parent")).toBe(true);
+  });
+
+  it("does not count status-only uncompletion/recompletion as new assignments", async () => {
+    await seedHousehold();
+    await seedSettings();
+    await seedMembers("hh-close", [
+      { userId: "u-parent", name: "Parent", role: "parent", rows: [] },
+    ]);
+    await seedAssignmentEvents("hh-close", "u-parent", 5);
+    // A real job, assigned once, then driven through status-only writes. The
+    // trigger records the create (outside the pinned window) but no status
+    // write, so the window tally stays five.
+    const listId = await seedList("hh-close");
+    await getDb()!
+      .prepare(
+        `INSERT INTO jobs (id, list_id, assigned_to, assigned_by, name, points, status)
+         VALUES ('job-status', ?, 'u-kid', 'u-parent', 'Status job', 2, 'todo')`,
+      )
+      .run(listId);
+    for (const status of ["done", "todo", "done"]) {
+      await getDb()!
+        .prepare(`UPDATE jobs SET status = ?, completed_at = CASE WHEN ? = 'done' THEN now() ELSE NULL END WHERE id = 'job-status'`)
+        .run(status, status);
+    }
+    const periodId = await seedPeriod("hh-close");
+
+    await closeSeason(periodId, TZ);
+
+    expect((await couponsOf()).filter((row) => row.kind === "leader_appreciation")).toHaveLength(1);
+  });
+
+  it("counts every reassignment action, not just the first assignment", async () => {
+    await seedHousehold();
+    await seedSettings();
+    await seedMembers("hh-close", [
+      { userId: "u-parent", name: "Parent", role: "parent", rows: [] },
+    ]);
+    // Three initial assignments plus two reassignments of those same jobs.
+    const jobA = "job-reassign-a";
+    const jobB = "job-reassign-b";
+    await seedAssignmentEvent("hh-close", "u-parent", { assignedTo: "u-kid", jobId: jobA });
+    await seedAssignmentEvent("hh-close", "u-parent", { assignedTo: "u-kid", jobId: jobB });
+    await seedAssignmentEvent("hh-close", "u-parent", { assignedTo: "u-other", jobId: jobA });
+    await seedAssignmentEvent("hh-close", "u-parent", { assignedTo: "u-other", jobId: jobB });
+    await seedAssignmentEvent("hh-close", "u-parent", { assignedTo: "u-kid", jobId: jobA });
+    const periodId = await seedPeriod("hh-close");
+
+    await closeSeason(periodId, TZ);
+
+    expect((await couponsOf()).filter((row) => row.kind === "leader_appreciation")).toHaveLength(1);
   });
 
   it("issues a Unicorn coupon only when both Unicorn and coupons are enabled", async () => {
@@ -523,13 +613,9 @@ describe("season machinery: close.ts", () => {
     await seedHousehold();
     await seedSettings("hh-close", { unicornEnabled: false });
     await seedMembers("hh-close", [
-      {
-        userId: "u-parent",
-        name: "Parent",
-        role: "parent",
-        rows: Array.from({ length: 5 }, () => ["assignment", 2] as [string, number]),
-      },
+      { userId: "u-parent", name: "Parent", role: "parent", rows: [] },
     ]);
+    await seedAssignmentEvents("hh-close", "u-parent", 5);
     const periodId = await seedPeriod("hh-close");
 
     await closeSeason(periodId, TZ);

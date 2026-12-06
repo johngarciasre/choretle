@@ -337,24 +337,25 @@ export async function closeSeason(
         couponRows += 1;
       }
 
-      // Leader appreciation: one coupon per five `assignment` ledger rows whose
-      // `user_id` is the assigner (`jobs.assigned_by` — see jobCompletion.ts and
-      // jobLoss.ts). Self-assignments write the same user id, so they count.
-      // There is no assignment timestamp on `jobs`; the ledger is the only
-      // windowed source.
+      // Leader appreciation: one coupon per five assignment *actions* whose
+      // assigner (`jobs.assigned_by`) is a parent. The source is
+      // `assignment_events`, written by the `jobs` trigger at assignment time,
+      // never the points ledger: a ledger `assignment` fee is configurable
+      // (`fees_enabled`) and a tournament coupon must not depend on it.
+      // Self-assignments record the same user on both sides and count; each
+      // reassignment and takeover claim is its own action (one event).
       const tally = (await db
         .prepare(
-          `SELECT l.user_id AS user_id, count(*)::int AS n
-             FROM points_ledger l
+          `SELECT e.assigned_by AS user_id, count(*)::int AS n
+             FROM assignment_events e
              JOIN memberships m
-               ON m.household_id = l.household_id
-              AND m.user_id = l.user_id
+               ON m.household_id = e.household_id
+              AND m.user_id = e.assigned_by
               AND m.role = 'parent'
-            WHERE l.household_id = ?
-              AND l.kind = 'assignment'
-              AND l.created_at >= ?
-              AND l.created_at < ?
-            GROUP BY l.user_id`,
+            WHERE e.household_id = ?
+              AND e.created_at >= ?
+              AND e.created_at < ?
+            GROUP BY e.assigned_by`,
         )
         .all(householdId, startIso, endExclusiveIso)) as { user_id: string; n: number }[];
 
