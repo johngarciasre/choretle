@@ -6,6 +6,7 @@ import { Star, LogOut } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { error } from "@/lib/logger";
+import { NotificationsBell } from "./NotificationsBell";
 
 const NAV_LINKS: { href: string; label: string; parentOnly?: boolean; kidOnly?: boolean }[] = [
   { href: "/jobs", label: "My Chores" },
@@ -154,6 +155,8 @@ export function NavBar() {
                   </Link>
                 ))}
               </nav>
+
+              <NotificationsBell />
 
               {/* Profile dropdown */}
               <div ref={menuRef} className="relative">

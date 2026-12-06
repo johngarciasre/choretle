@@ -5,6 +5,7 @@ export { Badge, TagPill } from "./Badge";
 export { PageHeader } from "./PageHeader";
 export { PageShell } from "./PageShell";
 export { NavBar } from "./NavBar";
+export { NotificationsBell } from "./NotificationsBell";
 export { EmptyState } from "./EmptyState";
 export { Footer } from "./Footer";
 export { PageLoader, PageLoader as Loading } from "./Loading";
