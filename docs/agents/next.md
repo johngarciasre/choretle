@@ -47,11 +47,31 @@ independent axes (authority, credential, PII policy) and the PIN-plus-restricted
 The queue is now real; these are the seams left open, detailed in `gaps.md`:
 
 - **No UI calls `POST /api/jobs/[jobId]/takeover`.** The endpoint exists and is tested; a person still cannot ask to take a chore from a screen. That is the first thing to add if takeovers are meant to be used.
-- **`decision_source` has no `helper` value.** A helper's approval is labelled `leader`. Either add a value (migration + check constraint) or document the label as "adult approver" wherever it is shown.
+- **The helper decision label is `decision_role`.** The role label now carries `leader | helper |
+  owner | requester | system`; `decision_source` is the decider's user id. Do not read one as the other.
 - **`reviews.approved_by` is always NULL** on `applyReview` approvals; the decider is `reviewer_id`. Decide whether to drop the column or backfill it before anyone reads it.
 - **`reviewed_at` is verify-only.** If approval of any submitted job should stamp it, change `completeJob()`, not the review writer.
 - **`takeoversExpired` has no surface.** It rides the tick result but no page shows it; a Generate-now line or a leader digest is the natural first reader.
 - **Open policy questions** (plan §15): cooling-off/digest for auto-approvals, a household takeover-decider setting, owner reject, an owner release a leader disagrees with, and credit correction. None is promised by the current copy.
+
+## 5. Points economy follow-ups (after P5)
+
+P5 leaves these open; the reasons are in `gaps.md`:
+
+- **Surface transaction links in the profile/activity UI.** `previous_transaction_id` and
+  `points_ledger_links` are written and backfilled, but the UI lists ledger rows, not causality.
+  Show "reversed", "covered by amnesty", and the debit a forgiveness offset.
+- **Decide and implement a verification-fee cap.** Per-review fees are uncapped today; loop farming
+  is monitored only by the deferred weekly report. Use that report as evidence before choosing a
+  rate or cap.
+- **Keep the seed's `pg` branch exercised.** It now seeds the ledger, settings, snapshots and
+  provenance, but only the PGlite path has ever run.
+- **Archive the plan and handoff once merged.** `/home/fezzik/.opencode/plan/points-economy-plan.md`
+  is still live; move it to `plan/archive/` and add the phase map to `docs/agents/archive/` after
+  the merge, not before.
+- **Awards/notifications/certificates stay deferred.** The stub at
+  `/home/fezzik/.opencode/plan/points-awards-notifications-stub.md` owns period net vs running
+  balance, coupon eligibility, certificate format, ties and notification channel.
 
 ## Out of scope for this codebase, deliberately
 

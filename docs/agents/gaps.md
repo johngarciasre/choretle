@@ -12,13 +12,25 @@ is either unproven, or a decision someone made and wrote down.
   or a test asserting the emitted SQL contains the locking clause.
 - **The seed script's `pg` branch was never executed** — only its PGlite path
   (`PGLITE_PATH=... node scripts/seed.mjs`). No Postgres server was available when it was written.
+  It now seeds a matching ledger (work/loss/forgiveness rows), `household_points_settings`, job
+  pricing snapshots and review `decision_source`/`decision_role` provenance, so those writes are on
+  the same untested branch.
+- **The points UI is JSX-reviewed only.** The suite has no React environment; components, dark-mode
+  behaviour, leaderboard hiding and dialog flows were checked by reading JSX, not by rendering.
+- **Migrations 006/007/008 are re-runnable, but every runner skips an already-recorded version.**
+  An existing database upgraded across the deploy window needs a manual re-exec (safe) or a parity
+  check, so completions made by the old code get their work rows, the non-scoped index and the
+  transaction-link backfill.
+- **Pre-P5 coverage is lossy.** `points_ledger.covered_by` stores only the *latest* coverer, so
+  history whose debit was covered by two different amnesties/forgivenesses before the links existed
+  cannot be fully reconstructed. The `008` backfill links only unambiguous pairs and ignores
+  dangling `covered_by` rows.
+- **Per-review verification fees are uncapped.** A reject/resubmit loop pays the verifier every
+  time. The deferred weekly report is the monitoring surface; there is no cap in code yet.
 - **`next build` emits three Turbopack warnings.** `src/instrumentation.ts` is compiled into both the
   node and edge graphs, and the edge graph can statically reach `@/db` → `node:fs`. `register()`
   returns before evaluating the import, so it is noise. Attempts to hide the specifier risk the tick
   silently never loading — leave it.
-- **`updateJobStatus()` can mark a job `done` without paying it.** `src/lib/db/service.ts:377-408`
-  writes `done`/`completed_at` with no payout or history. No callers today, but it bypasses
-  `completeJob()` and is a loaded gun for O2. Delete it or route it through `completeJob`.
 - **Migration 005's partial unique index can fail on a long-lived database.** The legacy
   `POST /api/reviews` allowed stacked pending rows for one job; `create unique index` aborts the
   migration transaction on such a database. Pre-flight duplicates before applying to any dev/demo DB.
@@ -51,7 +63,10 @@ is either unproven, or a decision someone made and wrote down.
 ## Ownership reviews — recorded after P5, not fixed
 
 - **`reviews.approved_by` is NULL on every `applyReview` approval.** The decider is `reviewer_id`; the plan's §4 note that `approved_by` "always equals `reviewer_id`" is stale. Nothing reads the column.
-- **A helper's approval is recorded as `decision_source = 'leader'`.** The column has no helper value (`leader | owner | requester | system`), so the audit label overstates the role even though the authority (`canApprove`) is correct.
+- **A helper's approval records the decider and role separately.** `decision_source` is the
+  decider's user id (NULL for system) and `decision_role` is the display label
+  (`leader | helper | owner | requester | system`), so the earlier "helper labelled `leader`"
+  concern no longer applies. Nothing should read `decision_source` as a role.
 - **`reviewed_at` is stamped only for `verify_required` jobs.** The plan's §12 wording ("reviewed_at set" on approval) is verify-only in practice; a review approval of a non-verify job leaves the column alone.
 - **The takeover request has no UI caller.** `POST /api/jobs/[jobId]/takeover` is implemented and tested, but no page posts to it — §10 did not list an "ask to take this" button. The queue can render a takeover row; nothing in the app can create one in real use yet.
 - **`takeoversExpired` is not rendered.** P4 put the count on `TickResult`/`UnitResult`/`HouseholdDay` and `POST /api/schedules/tick` returns it, but the dashboard's Generate-now message ignores it; `scheduler_runs` has no column for it either.
@@ -71,3 +86,22 @@ is either unproven, or a decision someone made and wrote down.
   (`action = 'lost'`, `details` = reason) is the answer to "where did my chore go".
 - **A shared board widens reads, not writes.** Reading someone else's chore is what D13 shares;
   finishing it for them is not.
+
+## Points economy — settled behaviours, not bugs
+
+- **A verification fee is paid only through `PUT /api/reviews`** (`viaReviewEndpoint`). A direct or
+  automatic completion pays no verification fee, even on a `verify_required` job.
+- **A pool job never reaches `under_review` or `done` while unowned.** Completion auto-claims and
+  re-prices it to the completer, and a leader must pick an assignee explicitly (409 otherwise).
+- **An unclaimed loss pays the human assigner, not nobody.** There is no worker to penalise.
+- **The verifier un-completion penalty needs both switches** (un-completion and the verifier
+  penalty); the worker penalty follows only the un-completion switch.
+- **The worker penalty applies only when the undone cycle actually paid a `work` row.** Cycles that
+  paid nothing are reversed without a penalty.
+- **`reviewed_at` is cleared on un-completion.** It marks the finished cycle; the next cycle starts
+  without it.
+- **Auto-forgiveness covers only the new debit row**, not older debt of the same type.
+- **`leaderboard_enabled` folds down while points are off, but the stored choice survives.** Turning
+  points back on restores the leader's setting; the folded value is never persisted.
+- **Destructive points-off deletes the household's ledger, links and totals and keeps config.**
+  Re-enabling starts every member at 0; jobs, snapshots and history outside the ledger remain.
