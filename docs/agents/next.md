@@ -19,6 +19,20 @@ The delivery mechanism it rides on:
 - The bus is P0's `src/lib/notifications/notify.ts` → `publishNotification()`; the digest is one
   publish call at tick end, deduped per local date.
 
+### Notifications follow-ups (P0–P3 shipped on `feat/notifications`)
+
+Open when the human merge happens; none blocks the merge. The reasons are in `gaps.md`.
+
+- **P4 is a separate design pass, not started.** `notification_deliveries` outbox, webpush/chat
+  adapters, and per-user channel preferences. The event/inbox split exists to make that additive.
+- **Later producers are one call each, none promised:** review decided, chore assigned, chore lost,
+  takeover requested, un-completion, points forgiveness. Each needs a publish call + a test; the bus
+  does not change.
+- **No sample notifications in the seed.** The dev bell is empty until real work runs; the seed
+  script's `pg` branch is already untested, so adding rows there was deliberately skipped.
+- **The UI has no render test.** The bell and `/notifications` page are JSX-reviewed only, same as
+  the points UI (see `gaps.md`).
+
 ## 2. `memberships.role` → leader/helper authority sweep (D26)
 
 The vocabulary still says `parent` / `child` in places where it means something else. Every module

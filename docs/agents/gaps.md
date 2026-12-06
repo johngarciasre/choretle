@@ -42,6 +42,17 @@ is either unproven, or a decision someone made and wrote down.
   contradiction was resolved on 1 Dec 2026: `UNTOUCHED` ignores the three non-moving takeover
   history actions. Details in `docs/agents/archive/ownership-reviews/handoff.md`.
 
+- **The notifications UI is JSX-reviewed only.** `NotificationsBell`, the `/notifications` page and
+  the bell's 60s poll have no React environment to render in; the route beneath them is
+  integration-tested, the components are not.
+- **The notifications seed is absent.** `scripts/seed.mjs` writes no sample `notification_events` /
+  `notifications`, so a freshly seeded dev bell is empty until the tick auto-approves something.
+- **Plan §4's "a pool job cannot reach `under_review`" is wrong; the code is right.** The legacy
+  collection path can submit an unassigned job, and `completeJob` then claims it to the requester
+  (or history submitter, or refuses when nobody is identifiable) before P1 reads `assigned_to`. So
+  the worker who did the chore is notified. Correct the plan text on its next edit; do not "fix" the
+  producer to match the sentence.
+
 ## Deliberately deferred, with the reason
 
 - **Notification retention/pruning is not implemented.** `notification_events` and
@@ -49,6 +60,14 @@ is either unproven, or a decision someone made and wrote down.
   sweep belongs in the tick (e.g. delete read inbox rows older than ~90 days, then events with no
   remaining inbox rows); keep the two sides in step, because the inbox route joins events while
   `unreadCount` counts `notifications` alone.
+- **A retried household-day keeps the first digest count.** The digest is deduped on
+  `digest:<localDate>` (N7), so if the day is split across a retry and the second run auto-approves
+  more work, no second digest is sent and the published count undercounts the final total. Per-worker
+  `job_auto_approved` notices and the ledger stay exact. A "final total" digest would need an update
+  mechanism, not `ON CONFLICT DO NOTHING`; the plan's dedupe semantics accept the miss.
+- **`registry.defaultAudience` is not read.** The publisher always takes an explicit audience, so the
+  field is plan §3 config with no consumer today. Kept because the plan names it; wire it up if a
+  producer ever omits its audience.
 - **No leader-facing UI for `restricted_board_scope`.** `PUT /api/household/[householdId]` accepts
   `restrictedBoardScope` (leader-only, validated, 400 on a bad value), but there is no control in
   `HouseholdPage.tsx`. A household cannot switch to a shared board from the UI.
