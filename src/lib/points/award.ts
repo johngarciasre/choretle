@@ -127,14 +127,16 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
         await db
           .prepare(
             `INSERT INTO points_ledger
-               (id, household_id, user_id, kind, points, cycle, source, note, created_at)
-             VALUES (?, ?, ?, 'forgiveness', ?, 0, 'auto_forgiveness', ?, ?)`,
+               (id, household_id, user_id, job_id, kind, points, cycle, source, note, created_at)
+             VALUES (?, ?, ?, ?, 'forgiveness', ?, ?, 'auto_forgiveness', ?, ?)`,
           )
           .run(
             forgivenessId,
             input.householdId,
             input.userId,
+            input.jobId ?? null,
             refund,
+            input.cycle ?? 0,
             `Auto-forgiveness: ${flag} is disabled`,
             createdAt,
           );

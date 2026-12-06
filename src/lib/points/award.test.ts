@@ -330,10 +330,27 @@ describe("awardPoints", () => {
 
     expect(await totalOf()).toBe(-2);
     const rows = await ledgerRows();
-    const oldDebit = rows.find((row) => row.job_id === "job-old")!;
-    const newDebit = rows.find((row) => row.job_id === "job-new")!;
+    // Match the kind too: the auto-forgiveness row now carries the debit's
+    // `job_id`, so `job_id` alone can select the +5 offset instead of the debit.
+    const oldDebit = rows.find(
+      (row) => row.job_id === "job-old" && row.kind === "loss_penalty",
+    )!;
+    const newDebit = rows.find(
+      (row) => row.job_id === "job-new" && row.kind === "loss_penalty",
+    )!;
+    const forgiveness = rows.find(
+      (row) => row.job_id === "job-new" && row.kind === "forgiveness",
+    )!;
     expect(oldDebit).toMatchObject({ points: -2, covered_points: 0 });
     expect(newDebit).toMatchObject({ points: -5, covered_points: 5 });
+    expect(newDebit.covered_by).toBe(forgiveness.id);
+    expect(forgiveness).toMatchObject({
+      kind: "forgiveness",
+      job_id: "job-new",
+      cycle: 0,
+      points: 5,
+      source: "auto_forgiveness",
+    });
     expect(rows.reduce((sum, row) => sum + row.points, 0)).toBe(await totalOf());
   });
 

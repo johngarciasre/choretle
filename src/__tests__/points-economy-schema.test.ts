@@ -13,9 +13,19 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { resetDb, getDb } from "@/db";
 
 const MIGRATION = path.join(process.cwd(), "db", "migrations", "006_points_economy.sql");
+const MIGRATION_007 = path.join(
+  process.cwd(),
+  "db",
+  "migrations",
+  "007_points_ledger_non_scoped_index.sql",
+);
 
 function migrationSql(): string {
   return fs.readFileSync(MIGRATION, "utf8");
+}
+
+function migration007Sql(): string {
+  return fs.readFileSync(MIGRATION_007, "utf8");
 }
 
 async function columns(table: string): Promise<string[]> {
@@ -198,6 +208,10 @@ describe("points economy schema (migration 006)", () => {
   });
 
   it("creates the checks and index definitions", async () => {
+    // The migration suite runs 007 after 006; apply it here too because earlier
+    // cases re-exec 006 and would otherwise restore the old index.
+    await getDb()!.exec(migration007Sql());
+
     expect(await checkClause("memberships_points_bonus_pct_check")).toContain("points_bonus_pct");
     expect(await checkClause("memberships_points_bonus_pct_check")).toContain("35");
     expect(await checkClause("jobs_points_bonus_pct_check")).toContain("points_bonus_pct");
@@ -215,6 +229,11 @@ describe("points economy schema (migration 006)", () => {
     expect(jobIndex).toContain("job_id IS NOT NULL");
     expect(jobIndex).toContain("verification");
     expect(jobIndex).toContain("verification_reversal");
+    // 007: forgiveness/amnesty/adjustment are not job-scoped, so they must be
+    // exempt from the job uniqueness (plan §5).
+    expect(jobIndex).toContain("amnesty");
+    expect(jobIndex).toContain("forgiveness");
+    expect(jobIndex).toContain("adjustment");
 
     const reviewIndex = await indexDef("idx_points_ledger_review_kind");
     expect(reviewIndex).toContain("UNIQUE");
@@ -250,6 +269,39 @@ describe("points economy schema (migration 006)", () => {
 
     // The same review cannot pay twice.
     await expect(insert("pl-ver-3", "verification", "job-1", "rev-1")).rejects.toThrow();
+  });
+
+  it("exempts non-job-scoped kinds and re-applies 007 idempotently", async () => {
+    // 007 is a drop/create, so applying it twice must be safe. Apply it here so
+    // an earlier 006 re-run cannot leave the old index in place.
+    await getDb()!.exec(migration007Sql());
+    await getDb()!.exec(migration007Sql());
+
+    await seedHousehold("hh-ledger-007");
+    const insert = (id: string, kind: string) =>
+      getDb()!
+        .prepare(
+          `INSERT INTO points_ledger (id, household_id, user_id, job_id, kind, points, cycle)
+           VALUES (?, 'hh-ledger-007', 'u-ledger', 'job-007', ?, 1, 0)`,
+        )
+        .run(id, kind);
+
+    // Several offsets against the same job/cycle are legitimate.
+    await insert("pl-forgive-1", "forgiveness");
+    await insert("pl-forgive-2", "forgiveness");
+    await insert("pl-amnesty-1", "amnesty");
+    await insert("pl-amnesty-2", "amnesty");
+
+    // A job-scoped kind is still unique per (job, kind, cycle).
+    await insert("pl-assign-1", "assignment");
+    await expect(insert("pl-assign-2", "assignment")).rejects.toThrow();
+
+    const index = await indexDef("idx_points_ledger_job_kind_cycle");
+    expect(index).toContain("UNIQUE");
+    expect(index).toContain("job_id IS NOT NULL");
+    expect(index).toContain("amnesty");
+    expect(index).toContain("forgiveness");
+    expect(index).toContain("adjustment");
   });
 
   it("rejects values the plan forbids", async () => {
