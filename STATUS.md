@@ -2,14 +2,14 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
-**As of 5 Dec 2026 (UTC):** the points economy **P0–P5 is complete and reviewed on
-`feat/points-economy`** (head `f77a68f`), **not merged**; `production` is untouched. It ships the
+**As of 5 Dec 2026 (UTC):** the points economy **P0–P5 is complete, reviewed and merged to `main`**
+(`95deff9`); `production` is untouched. It ships the
 ledger as the source of truth (`points_total` is a cache rebuilt from it), optional points with
 per-user adjustments and per-member boost, completion/loss/verification fees, loss and
 un-completion penalties, negative balances with amnesty/forgiveness, un-completion cycles,
 household settings including the destructive points-off reset, the UI, and transaction links. The
 ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
-context, not this branch's change set.
+context, not this change set.
 
 The points-economy plan is at `/home/fezzik/.opencode/plan/points-economy-plan.md`; it is **not yet
 archived**. The earlier completed design/handoff documents are under `docs/agents/archive/` (with
@@ -21,7 +21,7 @@ live documents are:
 
 ## Test suite
 
-**905 tests across 74 files on `feat/points-economy`.** Green in the pinned
+**905 tests across 74 files on `main`.** Green in the pinned
 `America/Los_Angeles` and in `Asia/Tokyo`. `npm run build` clean apart from three known Turbopack
 warnings (see gaps).
 
@@ -62,8 +62,8 @@ any slate/rotation edit (reconcile).
 
 ## Recent history worth keeping
 
-- **Points economy P0–P5** is complete and reviewed on `feat/points-economy` at `f77a68f`, **not
-  merged**: P0 safety, P1 schema/scoring/settings/ledger, P2 completion/loss/fees/penalties/
+- **Points economy P0–P5** is complete, reviewed and merged to `main` at `95deff9`:
+  P0 safety, P1 schema/scoring/settings/ledger, P2 completion/loss/fees/penalties/
   negative/amnesty/forgiveness, P3 un-completion cycles, P4 UI/settings/points-off, P5
   links/docs/seed. The plan is `/home/fezzik/.opencode/plan/points-economy-plan.md` (not archived).
 - **Ownership/reviews P0–P5** are complete and merged to `main` at `b76c75e` (P0 schema + single
