@@ -44,6 +44,11 @@ is either unproven, or a decision someone made and wrote down.
 
 ## Deliberately deferred, with the reason
 
+- **Notification retention/pruning is not implemented.** `notification_events` and
+  `notifications` grow without bound, and the partial dedupe index does not shrink on its own. The
+  sweep belongs in the tick (e.g. delete read inbox rows older than ~90 days, then events with no
+  remaining inbox rows); keep the two sides in step, because the inbox route joins events while
+  `unreadCount` counts `notifications` alone.
 - **No leader-facing UI for `restricted_board_scope`.** `PUT /api/household/[householdId]` accepts
   `restrictedBoardScope` (leader-only, validated, 400 on a bad value), but there is no control in
   `HouseholdPage.tsx`. A household cannot switch to a shared board from the UI.

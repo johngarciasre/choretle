@@ -12,11 +12,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold, clearGeneratedLists } from "./integration/fixtures";
+import { signInAndGetHousehold, clearGeneratedLists, addHouseholdMember } from "./integration/fixtures";
 import { catchUpWindowDays, lastFinishedRun, MAX_ATTEMPTS, runHouseholdDay, runTick } from "@/lib/tick";
 import { generateForSlateDay } from "@/lib/slateAutoGen";
 import * as reviewModule from "@/lib/review";
-import { addDaysToLocalDate, startOfLocalDay, todayIn } from "@/lib/schedule";
+import { addDaysToLocalDate, calendarDateOf, startOfLocalDay, todayIn } from "@/lib/schedule";
 
 // The fixture household's zone; Kiritimati is UTC+14 with no DST, so the two
 // never agree about which day it is.
@@ -814,5 +814,196 @@ describe("the leader-facing Generate now", () => {
     expect(res.body.localDate).toBe(day);
     // Nothing was generated for the day the caller tried to name.
     expect(await listsOf(slateId)).toEqual(day ? [day] : []);
+  });
+});
+
+/** Anchor on the next Tuesday; the fixture household is America/New_York. */
+function nextTuesday(): string {
+  let day = addDaysToLocalDate(todayIn(TZ), 2);
+  while (calendarDateOf(day).getDay() !== 2) {
+    day = addDaysToLocalDate(day, 1);
+  }
+  return day;
+}
+
+const DIGEST_TUE = nextTuesday();
+const DIGEST_WED = addDaysToLocalDate(DIGEST_TUE, 1);
+
+describe("auto-approval digest (P3)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  async function castSlate(harness: TestHarness, slateId: string, userId: string) {
+    const res = await harness.invokeHandler("/api/rotations", "POST", { slateId, userId });
+    expect([200, 201]).toContain(res.status);
+    // Casting reconciles today's list; these cases generate their own days.
+    await clearGeneratedLists(slateId);
+  }
+
+  async function submitForReview(harness: TestHarness, jobId: string) {
+    for (const status of ["doing", "under_review"]) {
+      const moved = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status }, { jobId });
+      expect(moved.status).toBe(200);
+    }
+  }
+
+  /**
+   * A signed-in parent whose TUE job was submitted for review, ready to be
+   * auto-approved by the WED tick.
+   */
+  async function submittedForReview(harness: TestHarness, email = "admin@choretle.dev") {
+    const { householdId, userId } = await signInAndGetHousehold(harness, email);
+    const { slateId } = await slateWith(harness, { name: "Daily" }, ["Wash car"]);
+    await setCreatedDay(slateId, DIGEST_TUE);
+    await castSlate(harness, slateId, userId);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, DIGEST_TUE);
+    const jobId = dayOne.created[0].id as string;
+    const listId = dayOne.created[0].listId as string;
+    await submitForReview(harness, jobId);
+    return { householdId, userId, slateId, jobId, listId };
+  }
+
+  async function digestEventsFor(householdId: string): Promise<any[]> {
+    return (await getDb()!
+      .prepare(
+        `SELECT * FROM notification_events
+          WHERE household_id = ? AND type = 'auto_approval_digest'
+          ORDER BY created_at`,
+      )
+      .all(householdId)) as any[];
+  }
+
+  async function digestInboxFor(householdId: string): Promise<any[]> {
+    return (await getDb()!
+      .prepare(
+        `SELECT n.* FROM notifications n
+           JOIN notification_events e ON e.id = n.event_id
+          WHERE n.household_id = ? AND e.type = 'auto_approval_digest'
+          ORDER BY n.recipient_user_id`,
+      )
+      .all(householdId)) as any[];
+  }
+
+  function payloadOf(event: any): Record<string, unknown> {
+    return typeof event.payload === "string" ? JSON.parse(event.payload) : event.payload;
+  }
+
+  it("publishes one digest to the leaders only, once per household-day", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const secondParent = await addHouseholdMember(householdId, "parent", "Second Parent");
+    const helper = await addHouseholdMember(householdId, "helper", "Helper");
+
+    const { slateId } = await slateWith(harness, { name: "Daily" }, ["Wash car"]);
+    await setCreatedDay(slateId, DIGEST_TUE);
+    await castSlate(harness, slateId, userId);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, DIGEST_TUE);
+    await submitForReview(harness, dayOne.created[0].id);
+
+    const result = await runTick(noonOn(DIGEST_WED));
+    expect(result.jobsAutoDone).toBe(1);
+
+    const events = await digestEventsFor(householdId);
+    expect(events).toHaveLength(1);
+    expect(events[0].dedupe_key).toBe(`digest:${DIGEST_WED}`);
+    expect(payloadOf(events[0])).toEqual({ count: 1, localDate: DIGEST_WED });
+
+    const inbox = await digestInboxFor(householdId);
+    expect(inbox.map((row) => row.recipient_user_id).sort()).toEqual(
+      [userId, secondParent].sort(),
+    );
+    expect(inbox.every((row) => row.read_at === null)).toBe(true);
+    expect(inbox.some((row) => row.recipient_user_id === helper)).toBe(false);
+  });
+
+  it("publishes no digest when nothing was auto-approved", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+
+    const result = await runTick(noonOn(DIGEST_WED));
+    expect(result.jobsAutoDone).toBe(0);
+    expect(await digestEventsFor(householdId)).toHaveLength(0);
+    expect(await digestInboxFor(householdId)).toHaveLength(0);
+  });
+
+  it("does not duplicate the digest when the same local day is run again", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId, listId } = await submittedForReview(harness);
+
+    const first = await runTick(noonOn(DIGEST_WED));
+    expect(first.jobsAutoDone).toBe(1);
+
+    // A second piece of submitted work appears for the same household-day, and
+    // the WED unit is made claimable again.
+    await getDb()!
+      .prepare(
+        `INSERT INTO jobs (id, list_id, name, points, status, assigned_to)
+         VALUES (?, ?, ?, ?, 'under_review', ?)`,
+      )
+      .run(`job-${crypto.randomUUID()}`, listId, "Extra chore", 2, userId);
+    await getDb()!
+      .prepare(
+        `UPDATE run_units SET status = 'pending', attempts = 0, lease_expires_at = NULL
+          WHERE household_id = ? AND local_date = ?`,
+      )
+      .run(householdId, DIGEST_WED);
+
+    const second = await runTick(noonOn(DIGEST_WED));
+    expect(second.jobsAutoDone).toBe(1);
+
+    const events = await digestEventsFor(householdId);
+    expect(events).toHaveLength(1);
+    expect(payloadOf(events[0])).toEqual({ count: 1, localDate: DIGEST_WED });
+    expect(await digestInboxFor(householdId)).toHaveLength(1);
+  });
+
+  it("publishes a digest per household, each to its own leaders", async () => {
+    const harnessA = new TestHarness();
+    const a = await submittedForReview(harnessA, "a@choretle.dev");
+    const harnessB = new TestHarness();
+    const b = await submittedForReview(harnessB, "b@choretle.dev");
+    expect(a.householdId).not.toBe(b.householdId);
+
+    const result = await runTick(noonOn(DIGEST_WED));
+    expect(result.jobsAutoDone).toBe(2);
+
+    const eventsA = await digestEventsFor(a.householdId);
+    const eventsB = await digestEventsFor(b.householdId);
+    expect(eventsA).toHaveLength(1);
+    expect(eventsB).toHaveLength(1);
+    expect(payloadOf(eventsA[0])).toEqual({ count: 1, localDate: DIGEST_WED });
+    expect(payloadOf(eventsB[0])).toEqual({ count: 1, localDate: DIGEST_WED });
+
+    const inboxA = await digestInboxFor(a.householdId);
+    const inboxB = await digestInboxFor(b.householdId);
+    expect(inboxA.map((row) => row.recipient_user_id)).toEqual([a.userId]);
+    expect(inboxB.map((row) => row.recipient_user_id)).toEqual([b.userId]);
+  });
+
+  it("still publishes the digest when a unit fails after auto-approving work", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await submittedForReview(harness);
+
+    // Fail the expiry phase only; retirement (phase 4) still auto-approves the
+    // submitted job, so the unit is recorded as retrying with a partial count.
+    const spy = vi
+      .spyOn(reviewModule, "expireTakeovers")
+      .mockRejectedValueOnce(new Error("expiry unavailable"));
+    try {
+      const result = await runTick(noonOn(DIGEST_WED));
+
+      expect(result.jobsAutoDone).toBe(1);
+      expect(result.units).toHaveLength(1);
+      expect(result.units[0]).toMatchObject({ status: "retrying", jobsAutoDone: 1 });
+
+      const events = await digestEventsFor(householdId);
+      expect(events).toHaveLength(1);
+      expect(payloadOf(events[0])).toEqual({ count: 1, localDate: DIGEST_WED });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

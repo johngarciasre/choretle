@@ -47,6 +47,19 @@ function renderJobAutoApproved(payload: Record<string, unknown>): RenderedNotifi
   };
 }
 
+function renderAutoApprovalDigest(payload: Record<string, unknown>): RenderedNotification {
+  const raw = payload.count;
+  const count = typeof raw === "number" && Number.isInteger(raw) && raw > 0 ? raw : 0;
+  const noun = count === 1 ? "chore was" : "chores were";
+
+  return {
+    title: "Chores auto-approved",
+    body: `${count} submitted ${noun} auto-approved today because nobody reviewed ${count === 1 ? "it" : "them"} in time.`,
+    // The leader's household overview; a digest has no single job to link.
+    href: "/dashboard",
+  };
+}
+
 /**
  * Render one notification. Add a case per `NotificationType`; TypeScript keeps
  * the switch exhaustive as the union grows.
@@ -58,6 +71,8 @@ export function renderNotification(
   switch (type) {
     case "job_auto_approved":
       return renderJobAutoApproved(payload);
+    case "auto_approval_digest":
+      return renderAutoApprovalDigest(payload);
     default: {
       const exhaustive: never = type;
       throw new Error(`renderNotification: unhandled type ${String(exhaustive)}`);

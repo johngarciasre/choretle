@@ -5,7 +5,12 @@
  * audience and category. The publisher validates every publish against this
  * table, so adding a type is code-only (plan §2: no DB check constraint).
  */
-import type { Audience, JobAutoApprovedPayload, NotificationType } from "./types";
+import type {
+  Audience,
+  AutoApprovalDigestPayload,
+  JobAutoApprovedPayload,
+  NotificationType,
+} from "./types";
 
 export interface NotificationDefinition {
   /** Groups copy and later channel routing; e.g. "points". */
@@ -38,6 +43,20 @@ export function isJobAutoApprovedPayload(
   );
 }
 
+/** `auto_approval_digest` payload: a positive count on a valid day key. */
+export function isAutoApprovalDigestPayload(
+  payload: unknown,
+): payload is AutoApprovalDigestPayload {
+  if (!isRecord(payload)) return false;
+  return (
+    typeof payload.count === "number" &&
+    Number.isInteger(payload.count) &&
+    payload.count > 0 &&
+    typeof payload.localDate === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(payload.localDate)
+  );
+}
+
 export const REGISTRY: Record<NotificationType, NotificationDefinition> = {
   job_auto_approved: {
     category: "points",
@@ -45,6 +64,12 @@ export const REGISTRY: Record<NotificationType, NotificationDefinition> = {
     // safe default; a producer must state it.
     defaultAudience: null,
     validate: isJobAutoApprovedPayload,
+  },
+  auto_approval_digest: {
+    category: "points",
+    // P3: the leaders of the household (plan §6/P3).
+    defaultAudience: { kind: "role", role: "parent" },
+    validate: isAutoApprovalDigestPayload,
   },
 };
 
