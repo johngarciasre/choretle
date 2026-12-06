@@ -43,12 +43,18 @@ export default function NewTaskPage() {
   const authChecked = useAuthRedirect();
   const [tags, setTags] = useState<Tag[]>([]);
   const [loading, setLoading] = useState(true);
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState<{
+    name: string;
+    description: string;
+    points: number | null;
+    tagIds: string[];
+    schedule: Schedule | null;
+  }>({
     name: "",
     description: "",
-    points: 10,
-    tagIds: [] as string[],
-    schedule: null as Schedule | null,
+    points: null,
+    tagIds: [],
+    schedule: null,
   });
 
   useEffect(() => {
@@ -132,10 +138,20 @@ export default function NewTaskPage() {
               id="task-points"
               type="number"
               min={0}
-              value={formData.points}
-              onChange={(e) => setFormData(prev => ({ ...prev, points: parseInt(e.target.value) || 0 }))}
+              value={formData.points ?? ""}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (raw === "") {
+                  setFormData(prev => ({ ...prev, points: null }));
+                } else {
+                  const value = Number(raw);
+                  if (Number.isFinite(value)) setFormData(prev => ({ ...prev, points: value }));
+                }
+              }}
+              placeholder="No points"
               className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none"
             />
+            <p className="mt-1 text-sm text-ink/60">Leave blank for a task worth no points.</p>
           </div>
 
           <div>

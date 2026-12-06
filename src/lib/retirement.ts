@@ -28,6 +28,7 @@
 import { withTx } from "@/db";
 import { addDaysToLocalDate, localDateOf, startOfLocalDay } from "@/lib/schedule";
 import { completeJob } from "@/lib/jobCompletion";
+import { resolveLostJob, type LossReason } from "@/lib/jobLoss";
 
 /** Why a job was retired. Recorded verbatim in `job_history.details`. */
 export type RetirementReason = "superseded" | "slate_inactive" | "stale";
@@ -75,39 +76,23 @@ interface RetirableJob {
  *   day a chore expired on.
  */
 /**
- * Mark one job `lost` and record why. The single implementation of that write:
- * retirement and reconcile-on-edit both need it, and two copies is how a reason
- * or an action name drifts.
+ * Mark one job `lost` and record why. Kept as a delegate so existing callers
+ * (and tests) keep working; `resolveLostJob` owns the write.
  *
  * `status IN ('todo','doing')` in the WHERE is what keeps `done` (and a `lost`
  * decided by a concurrent caller) out of reach. Returns whether it happened.
  */
 export async function retireJob(
-  db: any,
+  _db: any,
   jobId: string,
   reason: string,
   now: string = new Date().toISOString(),
 ): Promise<boolean> {
-  const updated = (await db
-    .prepare(
-      `UPDATE jobs SET status = 'lost', updated_at = ?
-        WHERE id = ? AND status IN ('todo','doing')
-          AND NOT EXISTS (
-            SELECT 1 FROM reviews r
-             WHERE r.job_id = jobs.id AND r.kind = 'takeover' AND r.status = 'pending'
-          )
-        RETURNING id`,
-    )
-    .all(now, jobId)) as any[];
-  if (updated.length === 0) return false;
-
-  await db
-    .prepare(
-      `INSERT INTO job_history (id, job_id, action, details, user_id, created_at)
-       VALUES (?, ?, 'lost', ?, NULL, ?)`,
-    )
-    .run(`jh-${crypto.randomUUID()}`, jobId, reason, now);
-  return true;
+  // The exported path is called outside any transaction. Wrap the status write,
+  // history and ledger awards so a failure cannot leave a half-applied loss.
+  // Production callers inside their own transaction call `resolveLostJob`
+  // directly; `withTx` cannot nest on PGlite.
+  return withTx((tx) => resolveLostJob(tx, jobId, reason as LossReason, now));
 }
 
 export async function markLostJobs(
@@ -204,7 +189,7 @@ export async function markLostJobs(
       // payout path; only genuinely open work is lost here.
       if (job.status === "under_review") continue;
 
-      if (await retireJob(db, job.id, job.reason, now)) lostCount += 1;
+      if (await resolveLostJob(db, job.id, job.reason, now)) lostCount += 1;
     }
 
     // A dead slate has no replacement list, so nothing will close its lists on

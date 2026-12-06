@@ -524,7 +524,8 @@ describe("takeover expiry before retirement (P4)", () => {
     const [review] = await reviewRows(jobId);
     expect(review.id).toBe(reviewId);
     expect(review.status).toBe("expired");
-    expect(review.decision_source).toBe("system");
+    expect(review.decision_source).toBeNull();
+    expect(review.decision_role).toBe("system");
     expect(review.reviewer_id).toBeNull();
 
     expect(

@@ -14,6 +14,7 @@ interface MemberRow {
   avatar_url: string | null;
   role: string;
   points_total: number;
+  points_bonus_pct: number | null;
   household_id: string;
 }
 
@@ -26,11 +27,13 @@ function mapUser(u: MemberRow) {
     avatarUrl: u.avatar_url || null,
     householdId: u.household_id || null,
     pointsTotal: u.points_total || 0,
+    pointsBonusPct: u.points_bonus_pct ?? 0,
   };
 }
 
 const MEMBER_SELECT = `
-  select u.id, u.name, u.email, u.avatar_url, m.role, m.points_total, m.household_id
+  select u.id, u.name, u.email, u.avatar_url, m.role, m.points_total,
+         m.points_bonus_pct, m.household_id
     from memberships m
     join users u on u.id = m.user_id
 `;

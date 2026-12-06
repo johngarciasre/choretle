@@ -44,15 +44,21 @@ describe("Row-level security", () => {
       .prepare(
         `select relname from pg_class
           where relrowsecurity
-            and relname in ('households','memberships','tasks','lists','jobs','users')
+            and relname in ('households','memberships','tasks','lists','jobs','users',
+                            'points_ledger','points_ledger_links',
+                            'household_points_settings','slate_task_user_adjustments')
           order by relname`,
       )
       .all()) as { relname: string }[];
     expect(tables.map((row) => row.relname)).toEqual([
+      "household_points_settings",
       "households",
       "jobs",
       "lists",
       "memberships",
+      "points_ledger",
+      "points_ledger_links",
+      "slate_task_user_adjustments",
       "tasks",
       "users",
     ]);
@@ -123,6 +129,88 @@ describe("Row-level security", () => {
       name: string;
     };
     expect(row.name).toBe("B");
+  });
+
+  it("isolates points ledger, settings and adjustments by household", async () => {
+    await seedHousehold("hh-a", "A");
+    await seedHousehold("hh-b", "B");
+
+    const db = getDb();
+    for (const hh of ["hh-a", "hh-b"]) {
+      await db
+        .prepare(
+          `insert into points_ledger (id, household_id, user_id, kind, points)
+           values (?, ?, ?, 'work', 5)`,
+        )
+        .run(`pl-${hh}`, hh, `u-${hh}`);
+      await db
+        .prepare(
+          `insert into points_ledger_links (from_id, to_id, relation)
+           values (?, ?, 'amnesty')`,
+        )
+        .run(`pl-${hh}`, `pl-${hh}`);
+      await db
+        .prepare(`insert into household_points_settings (household_id) values (?)`)
+        .run(hh);
+      await db
+        .prepare(`insert into slates (id, household_id, name) values (?, ?, ?)`)
+        .run(`s-${hh}`, hh, hh);
+      await db
+        .prepare(`insert into slate_tasks (id, slate_id, task_id) values (?, ?, ?)`)
+        .run(`st-${hh}`, `s-${hh}`, `t-${hh}`);
+      // No FKs on the adjustment table: the policy is its only isolation.
+      await db
+        .prepare(
+          `insert into slate_task_user_adjustments (slate_task_id, user_id, adjustment)
+           values (?, ?, 2)`,
+        )
+        .run(`st-${hh}`, `u-${hh}`);
+    }
+
+    const ledger = (await runWithTenant("hh-a", () =>
+      getDb().prepare(`select id from points_ledger order by id`).all(),
+    )) as { id: string }[];
+    expect(ledger.map((row) => row.id)).toEqual(["pl-hh-a"]);
+
+    const settings = (await runWithTenant("hh-a", () =>
+      getDb().prepare(`select household_id from household_points_settings order by household_id`).all(),
+    )) as { household_id: string }[];
+    expect(settings.map((row) => row.household_id)).toEqual(["hh-a"]);
+
+    // No household_id on the row: the policy reaches through slate_tasks -> slates.
+    const adjustments = (await runWithTenant("hh-a", () =>
+      getDb().prepare(`select slate_task_id from slate_task_user_adjustments order by slate_task_id`).all(),
+    )) as { slate_task_id: string }[];
+    expect(adjustments.map((row) => row.slate_task_id)).toEqual(["st-hh-a"]);
+
+    // No household_id on the row: the policy reaches through points_ledger.
+    const links = (await runWithTenant("hh-a", () =>
+      getDb().prepare(`select to_id from points_ledger_links order by to_id`).all(),
+    )) as { to_id: string }[];
+    expect(links.map((row) => row.to_id)).toEqual(["pl-hh-a"]);
+
+    // And an unscoped owner read still sees both, which is what proves the
+    // policy is doing the filtering rather than an empty table.
+    const all = (await db.prepare(`select id from points_ledger order by id`).all()) as { id: string }[];
+    expect(all.map((row) => row.id)).toEqual(["pl-hh-a", "pl-hh-b"]);
+
+    const allLinks = (await db
+      .prepare(`select to_id from points_ledger_links order by to_id`)
+      .all()) as { to_id: string }[];
+    expect(allLinks.map((row) => row.to_id)).toEqual(["pl-hh-a", "pl-hh-b"]);
+
+    // Both ends must be in the tenant: a link from my coverer to another
+    // household's debit is rejected by the with-check clause.
+    await expect(
+      runWithTenant("hh-a", () =>
+        getDb()
+          .prepare(
+            `insert into points_ledger_links (from_id, to_id, relation)
+             values ('pl-hh-a', 'pl-hh-b', 'amnesty')`,
+          )
+          .run(),
+      ),
+    ).rejects.toThrow(/row-level security/);
   });
 
   it("sees nothing when the scope names a household with no data", async () => {

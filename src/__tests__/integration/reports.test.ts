@@ -191,7 +191,8 @@ describe("Reports API", () => {
     expect(res.status).toBe(200);
     expect(res.body.type).toBe("member");
     const me = res.body.stats.find((s: any) => s.userId === userId);
-    expect(me).toMatchObject({ totalPoints: 7, totalJobs: 1, doneJobs: 1 });
+    // Work 7 + the leader's assignment fee floor(7 × 25%) = 1.
+    expect(me).toMatchObject({ totalPoints: 8, totalJobs: 1, doneJobs: 1 });
     const kid = res.body.stats.find((s: any) => s.userId === kidId);
     expect(kid).toMatchObject({ totalPoints: 0, totalJobs: 0, doneJobs: 0 });
   });

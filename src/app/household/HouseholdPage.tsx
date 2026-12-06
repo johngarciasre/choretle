@@ -5,6 +5,8 @@ import { Star, Users, Plus, Pencil, Trash2, Tag as TagIcon } from "lucide-react"
 import { getAvatarEmoji } from "@/lib/avatar";
 import { error } from "@/lib/logger";
 import { HouseholdAccessPanel } from "@/components/HouseholdAccessPanel";
+import { PointsSettingsSection } from "@/components/PointsSettingsSection";
+import { MemberBoostInput } from "@/components/MemberBoostInput";
 
 interface Household {
   id: string;
@@ -33,6 +35,7 @@ interface User {
   role: string;
   householdId: string;
   pointsTotal: number;
+  pointsBonusPct?: number;
 }
 
 export default function HouseholdPage() {
@@ -40,6 +43,7 @@ export default function HouseholdPage() {
   const [isAuthenticated] = useState(true);
   const [householdId, setHouseholdId] = useState("");
   const [viewingHousehold, setViewingHousehold] = useState<string | null>(null);
+  const [canAuthor, setCanAuthor] = useState(false);
 
   // Data loading states
   const [loading, setLoading] = useState(false);
@@ -70,6 +74,7 @@ export default function HouseholdPage() {
 
   // Member management state
   const [deletingMemberId, setDeletingMemberId] = useState<string | null>(null);
+  const [showPoints, setShowPoints] = useState(true);
 
   // Name editing state
   const [editingName, setEditingName] = useState(false);
@@ -84,6 +89,8 @@ export default function HouseholdPage() {
         if (data.authenticated && data.householdId) {
           setHouseholdId(data.householdId);
           setViewingHousehold(data.householdId);
+          setCanAuthor(Boolean(data.canAuthor));
+          setShowPoints(Boolean(data.pointsEnabled));
           return;
         }
       }
@@ -882,12 +889,25 @@ export default function HouseholdPage() {
                         </span>
                       )}
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-ink/60">Total Points:</span>
-                      <Badge status="points">
-                        {user.pointsTotal.toLocaleString()} pts
-                      </Badge>
-                    </div>
+                    {showPoints && (
+                      <div className="flex justify-between">
+                        <span className="text-ink/60">Total Points:</span>
+                        <Badge status="points">
+                          {user.pointsTotal.toLocaleString()} pts
+                        </Badge>
+                      </div>
+                    )}
+                    {viewingHousehold && canAuthor && (
+                      <MemberBoostInput
+                        userId={user.id}
+                        boostPct={user.pointsBonusPct ?? 0}
+                        onSaved={(boostPct) =>
+                          setUsers((prev) =>
+                            prev.map((u) => (u.id === user.id ? { ...u, pointsBonusPct: boostPct } : u)),
+                          )
+                        }
+                      />
+                    )}
                   </div>
 
                   {/* Delete member button */}
@@ -923,6 +943,10 @@ export default function HouseholdPage() {
             </div>
           )}
         </section>
+
+        {viewingHousehold ? (
+          <PointsSettingsSection householdId={viewingHousehold} canAuthor={canAuthor} />
+        ) : null}
 
         {viewingHousehold ? (
           <HouseholdAccessPanel

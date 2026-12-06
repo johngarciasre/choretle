@@ -7,7 +7,12 @@ import { seesHouseholdBoard } from "@/lib/boardScope";
 import { getHouseholdBoardSettings } from "@/lib/db/service";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
+import { reassignJob, type ReassignUpdate } from "@/lib/jobAssignment";
 import { applyReview, cancelPendingTakeoversForJob } from "@/lib/review";
+import { priceForUser } from "@/lib/points/pricing";
+import { resolveJobPoints } from "@/lib/points/score";
+import { normalizePointValue } from "@/lib/points/input";
+import { serializeJob } from "@/lib/jobSerialize";
 
 async function verifyLocalAuth(request: NextRequest): Promise<AuthResult | { error: string }> {
   const auth = await verifyAuth(request);
@@ -27,20 +32,6 @@ async function verifyLocalAuth(request: NextRequest): Promise<AuthResult | { err
     error({ err: String(err), stack: (err as Error).stack }, "Token verification failed");
     return { error: "Invalid token" };
   }
-}
-
-/** DB rows are snake_case; the job API contract is camelCase. */
-function serializeJob(job: any) {
-  return {
-    id: job.id, listId: job.list_id, name: job.name, description: job.description,
-    points: job.points || 0, status: job.status,
-    assignedTo: job.assigned_to || job.assignedTo,
-    slateTaskId: job.slate_task_id || job.slateTaskId,
-    completedAt: job.completed_at ? new Date(job.completed_at).toISOString() : null,
-    dueDate: job.due_date || null,
-    verifyRequired: !!job.verify_required,
-    reviewedAt: job.reviewed_at ? new Date(job.reviewed_at).toISOString() : null,
-  };
 }
 
 /**
@@ -86,7 +77,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
 
     const jobList = await rawDb.prepare(`SELECT household_id FROM lists WHERE id = ?`).get(job.list_id) as any;
     if (!jobList || jobList.household_id !== authResult.householdId)
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+      return NextResponse.json({ error: "Job not found" }, { status: 404 });
 
     // A restricted session reads its own chores, and — when the household shares
     // its board (D13) — any chore that board is showing. Without the wide half,
@@ -121,15 +112,29 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
     // the job page learns nothing a caller could not already see.
     const pendingReviews = await loadPendingReviews(rawDb, jobId);
 
+    // The job's own ledger rows are part of its breakdown, and are read only
+    // after the household and visibility gates above — never for a caller who
+    // could not see the job itself.
+    const ledgerRaw = await rawDb.prepare(
+      `SELECT id, kind, points, cycle, user_id, review_id, source, note, created_at
+         FROM points_ledger
+        WHERE job_id = ?
+        ORDER BY created_at, id`,
+    ).all(jobId) as any[];
+    const ledger = (ledgerRaw || []).map((row: any) => ({
+      id: row.id,
+      kind: row.kind,
+      points: row.points,
+      cycle: row.cycle,
+      userId: row.user_id ?? null,
+      reviewId: row.review_id ?? null,
+      source: row.source ?? null,
+      note: row.note ?? null,
+      createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
+    }));
+
     return NextResponse.json({
-      id: job.id, listId: job.list_id, name: job.name, description: job.description,
-      points: job.points || 0, status: job.status,
-      assignedTo: job.assigned_to || job.assignedTo,
-      slateTaskId: job.slate_task_id || job.slateTaskId,
-      completedAt: job.completed_at ? new Date(job.completed_at).toISOString() : null,
-      dueDate: job.due_date || null,
-      verifyRequired: !!job.verify_required,
-      reviewedAt: job.reviewed_at ? new Date(job.reviewed_at).toISOString() : null,
+      ...serializeJob(job),
       task: task ? { id: task.id, name: task.name, description: task.description, points: task.points } : null,
       comments: (commentsRaw || []).map((c: any) => ({
         id: c.id, content: c.content, userId: c.user_id, userName: c.user_name,
@@ -141,6 +146,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ jobId: 
         createdAt: h.created_at ? new Date(h.created_at).toISOString() : new Date().toISOString(),
       })),
       pendingReviews,
+      ledger,
     });
   } catch (err) {
     error({ err: String(err), stack: (err as Error).stack }, "Job GET failed");
@@ -196,9 +202,22 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     // Grabbing an unassigned chore: the WHERE clause keeps the check and the
     // write in one step, so two kids racing for it cannot both win.
     if (claim) {
+      const price = await priceForUser(rawDb, authResult.householdId, job, authResult.userId);
       const claimed = await rawDb.prepare(
-        `UPDATE jobs SET assigned_to = ?, updated_at = ? WHERE id = ? AND assigned_to IS NULL AND status = 'todo'`
-      ).run(authResult.userId, now, jobId);
+        `UPDATE jobs
+            SET assigned_to = ?, assigned_by = ?,
+                points_adjustment = ?, points_bonus_pct = ?,
+                points = ?, updated_at = ?
+          WHERE id = ? AND assigned_to IS NULL AND status = 'todo'`
+      ).run(
+        authResult.userId,
+        authResult.userId,
+        price.adjustment,
+        price.boostPct,
+        price.points,
+        now,
+        jobId,
+      );
       if (claimed.changes === 0) {
         return NextResponse.json({ error: "This chore has already been grabbed." }, { status: 409 });
       }
@@ -209,11 +228,72 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
       return NextResponse.json({ success: true, job: await jobPayload(grabbed) });
     }
 
+    // `done` and `lost` are closed: their owner and their price are history, not
+    // an editor's to move. Refuse both here, before the transition table turns a
+    // reassignment of closed work into a plausible-looking 400.
+    const changesAssignee = Boolean(assignedTo && assignedTo !== job.assigned_to);
+    const includesPoints = body.points !== undefined;
+    if ((job.status === "done" || job.status === "lost") && (changesAssignee || includesPoints)) {
+      return NextResponse.json(
+        { error: "Closed chores cannot be reassigned or re-priced." },
+        { status: 409 },
+      );
+    }
+
     if (!canTransition(job.status, status)) {
       return NextResponse.json(
         { error: `Invalid status change from "${job.status}" to "${status}"` },
         { status: 400 },
       );
+    }
+
+    // F1: a pool job may be `doing` unclaimed, but it must never reach
+    // `under_review` or `done` with nobody owning the work. A leader names the
+    // assignee (or gets a 409 for F4's picker); a non-leader taking the work is
+    // claimed to themselves, re-priced, and then proceeds. An already-assigned
+    // job keeps the existing rules.
+    if (!job.assigned_to && (status === "under_review" || status === "done")) {
+      if (status === "under_review" && !assignedTo) {
+        if (canAuthor(authResult)) {
+          return NextResponse.json(
+            { error: "Choose an assignee before submitting or completing this pool chore." },
+            { status: 409 },
+          );
+        }
+        const price = await priceForUser(rawDb, authResult.householdId, job, authResult.userId);
+        const claimed = await rawDb.prepare(
+          `UPDATE jobs
+              SET assigned_to = ?, assigned_by = ?,
+                  points_adjustment = ?, points_bonus_pct = ?,
+                  points = ?, updated_at = ?
+            WHERE id = ? AND assigned_to IS NULL AND status = ?`,
+        ).run(
+          authResult.userId,
+          authResult.userId,
+          price.adjustment,
+          price.boostPct,
+          price.points,
+          now,
+          jobId,
+          job.status,
+        );
+        if (claimed.changes === 0) {
+          return NextResponse.json(
+            { error: "This chore changed while you were editing; refresh and try again." },
+            { status: 409 },
+          );
+        }
+        job.assigned_to = authResult.userId;
+        job.assigned_by = authResult.userId;
+        job.points_adjustment = price.adjustment;
+        job.points_bonus_pct = price.boostPct;
+        job.points = price.points;
+      } else if (status === "done" && !assignedTo && canAuthor(authResult)) {
+        return NextResponse.json(
+          { error: "Choose an assignee before submitting or completing this pool chore." },
+          { status: 409 },
+        );
+      }
     }
 
     // Chores that need verification can only be closed by a parent.
@@ -226,9 +306,36 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     }
 
     // Moving the chore to another person before it is closed: the assignee is
-    // written first so points go to whoever actually gets credit.
+    // written first so points go to whoever actually gets credit. The write
+    // re-asserts the status read above, so a completion or retirement that
+    // landed in between cannot have its closed row rewritten after payout.
     if (assignedTo && assignedTo !== job.assigned_to) {
-      await rawDb.prepare(`UPDATE jobs SET assigned_to = ?, updated_at = ? WHERE id = ?`).run(assignedTo, now, jobId);
+      let reassignUpdate: ReassignUpdate = { assignedBy: authResult.userId };
+      // A `todo` row re-prices, and so does a first assignment: an unassigned
+      // `doing`/`under_review` job has no snapshot for a person yet. Once a job
+      // is assigned, `doing`/`under_review` move owner and assigner but keep
+      // their price locked (§2.1).
+      if (job.status === "todo" || !job.assigned_to) {
+        const override = normalizePointValue(body.points);
+        const pointsBase = override !== null
+          ? Math.max(0, override)
+          : job.points_base ?? 0;
+        const price = await priceForUser(rawDb, authResult.householdId, job, assignedTo);
+        reassignUpdate = {
+          assignedBy: authResult.userId,
+          pointsBase,
+          pointsAdjustment: price.adjustment,
+          pointsBonusPct: price.boostPct,
+          points: resolveJobPoints(pointsBase, price.adjustment, price.boostPct),
+        };
+      }
+      const moved = await reassignJob(rawDb, jobId, assignedTo, job.status, now, reassignUpdate);
+      if (!moved) {
+        return NextResponse.json(
+          { error: "This chore changed while you were editing; refresh and try again." },
+          { status: 409 },
+        );
+      }
 
       // Every move writes its own audit row (§16.10); direct reassignment used
       // to be the one gap. Name both owners so "who moved this, and from whom?"
@@ -267,9 +374,15 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     if (status === "done") {
       const effectiveAssignee = assignedTo && assignedTo !== job.assigned_to ? assignedTo : job.assigned_to;
       const pendingCompletion = await rawDb
-        .prepare(`SELECT 1 FROM reviews WHERE job_id = ? AND kind = 'completion' AND status = 'pending'`)
-        .get(jobId);
-      if (pendingCompletion && effectiveAssignee === authResult.userId && !canAuthor(authResult)) {
+        .prepare(`SELECT requested_by FROM reviews WHERE job_id = ? AND kind = 'completion' AND status = 'pending'`)
+        .get(jobId) as any;
+      const isOwnPendingWork =
+        !!pendingCompletion &&
+        (effectiveAssignee === authResult.userId ||
+          // A legacy unassigned submission has no assignee to compare, so the
+          // pending asker is the worker whose own approval would pay them.
+          (!job.assigned_to && pendingCompletion.requested_by === authResult.userId));
+      if (isOwnPendingWork && !canAuthor(authResult)) {
         return NextResponse.json(
           { error: "You cannot approve your own work; wait for a reviewer." },
           { status: 403 },

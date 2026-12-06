@@ -5,6 +5,7 @@ import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { noCache } from "@/lib/http";
 import { currentStreakFromDays } from "@/lib/streak";
+import { getHouseholdPointsSettings } from "@/lib/points/settings";
 
 /**
  * Kiosk payload for an idle tablet: first names, avatars, points and streaks.
@@ -27,6 +28,20 @@ async function GET(request: NextRequest) {
     const household = (await db.prepare(`select name from households where id = ?`).get(householdId)) as
       | { name: string }
       | undefined;
+
+    // A hidden leaderboard ships an empty member list, keeping the payload shape
+    // so every kiosk consumer keeps working (P4b-iii).
+    const { leaderboardEnabled } = await getHouseholdPointsSettings(householdId);
+    if (!leaderboardEnabled) {
+      return noCache(
+        NextResponse.json({
+          household: { name: household?.name ?? "" },
+          updatedAt: new Date().toISOString(),
+          enabled: false,
+          members: [],
+        }),
+      );
+    }
 
     const members = (await db
       .prepare(
@@ -69,6 +84,7 @@ async function GET(request: NextRequest) {
       NextResponse.json({
         household: { name: household?.name ?? "" },
         updatedAt: new Date().toISOString(),
+        enabled: true,
         members: withStreaks,
       }),
     );

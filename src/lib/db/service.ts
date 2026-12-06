@@ -1,5 +1,6 @@
 import { initDb, getDb } from "@/db";
 import { localDateOf, startOfLocalDay } from "@/lib/schedule";
+import { ensureHouseholdPointsSettings } from "@/lib/points/settings";
 
 let db: any = null;
 
@@ -15,32 +16,6 @@ async function ensureDb(): Promise<any> {
 }
 
 function nowISO(): string { return new Date().toISOString(); }
-
-export async function canTransition(currentStatus: string, nextStatus: string): Promise<boolean> {
-  const validTransitions: Record<string, string[]> = {
-    todo: ["doing", "done"],
-    doing: ["done", "todo", "under_review"],
-    under_review: ["doing", "done"],
-  };
-  return (validTransitions[currentStatus] || []).includes(nextStatus);
-}
-
-export async function getValidNextStatuses(status: string): Promise<string[]> {
-  const validTransitions: Record<string, string[]> = {
-    todo: ["doing", "done"],
-    doing: ["done", "todo", "under_review"],
-    under_review: ["doing", "done"],
-  };
-  return validTransitions[status] || [];
-}
-
-export async function calculateJobPoints(jobData: any): Promise<number> {
-  if (!jobData) return 0;
-  const basePoints = jobData.points || 0;
-  let multiplier = 1;
-  if (jobData.status === "done") multiplier = 1.5;
-  return Math.round(basePoints * multiplier);
-}
 
 // ─── Families ────────────────────────────────────────────────────────
 export async function getHouseholdById(id: string) {
@@ -92,6 +67,7 @@ export async function createHousehold(data: any) {
   await rawDb.prepare(
     `INSERT INTO households (id, name, slug, logo_url, timezone, week_start_day, theme, teams_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, 'America/New_York', 0, 'coral', false, ?, ?)`
   ).run(id, data.name, data.slug, null, now, now);
+  await ensureHouseholdPointsSettings(rawDb, id);
   const res = await rawDb.prepare(`SELECT * FROM households WHERE id = ?`).get(id) as any;
   return res || null;
 }
@@ -123,14 +99,6 @@ export async function getUserByEmail(email: string) {
   const rawDb = await ensureDb();
   if (!rawDb) return null;
   const res = await rawDb.prepare(`SELECT id, email, name, avatar_url, birth_year, created_at, updated_at FROM users WHERE email = ?`).get(email) as any;
-  return res || null;
-}
-
-export async function updateUserPoints(id: string, points: number) {
-  const rawDb = await ensureDb();
-  if (!rawDb) return null;
-  await rawDb.prepare(`UPDATE memberships SET points_total = ? WHERE user_id = ?`).run(points, id);
-  const res = await rawDb.prepare(`SELECT id, email, name, avatar_url, birth_year, created_at, updated_at FROM users WHERE id = ?`).get(id) as any;
   return res || null;
 }
 
@@ -373,40 +341,6 @@ export async function deleteInvite(id: string) {
   return true;
 }
 
-// ─── Job Status Transitions ──────────────────────────────────────
-export async function updateJobStatus(jobId: string, newStatus: string, userId: string) {
-  const rawDb = await ensureDb();
-  if (!rawDb) return null;
-  const now = nowISO();
-
-  const job = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
-  if (!job) return null;
-
-  const validTransitions: Record<string, string[]> = {
-    todo: ["doing", "done"],
-    doing: ["done", "todo", "under_review"],
-    under_review: ["doing", "done"],
-  };
-
-  if (!validTransitions[job.status]?.includes(newStatus)) {
-    return { error: `Invalid transition from ${job.status} to ${newStatus}` };
-  }
-
-  const historyId = `jh-${crypto.randomUUID()}`;
-  await rawDb.prepare(
-    `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(historyId, jobId, `status_${job.status}_to_${newStatus}`, `Status changed from ${job.status} to ${newStatus}`, userId, now);
-
-  const updateFields: string[] = ["status = ?", "updated_at = ?"];
-  const values: any[] = [newStatus, now];
-  if (newStatus === "done") { updateFields.push("completed_at = ?"); values.push(now); }
-  values.push(jobId);
-  await rawDb.prepare(`UPDATE jobs SET ${updateFields.join(", ")} WHERE id = ?`).run(...values);
-
-  const updatedJob = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
-  return updatedJob || null;
-}
-
 // ─── List Tasks ──────────────────────────────────────────────────
 export async function getListBySlateAndDate(slateId: string, localDate: string) {
   const rawDb = await ensureDb();
@@ -469,9 +403,13 @@ export async function createJob(data: any) {
   if (!rawDb) return null;
   const now = nowISO();
   const id = `job-${crypto.randomUUID()}`;
+  const points = data.points || 0;
   await rawDb.prepare(
-    `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points, status, due_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`
-  ).run(id, data.listId, data.slateTaskId, data.assignedTo || null, data.name || "", data.points || 0,
+    `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, assigned_by, name, points,
+                       points_base, points_adjustment, points_bonus_pct,
+                       status, due_date, created_at, updated_at)
+     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 0, 0, 'todo', ?, ?, ?)`
+  ).run(id, data.listId, data.slateTaskId, data.assignedTo || null, data.name || "", points, points,
     data.dueDate?.toISOString() || now, now, now);
   const res = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(id) as any;
   return res || null;

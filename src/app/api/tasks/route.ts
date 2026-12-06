@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { verifyAuth, canAuthor } from "@/lib/auth";
+import { hasOwnPoints, normalizePointValue } from "@/lib/points/input";
 
 async function GET(request: NextRequest) {
   try {
@@ -93,7 +94,7 @@ async function POST(request: NextRequest) {
       householdId,
       title || name || "",
       description || null,
-      points || 0,
+      normalizePointValue(points),
       icon || null,
       archtype || "job",
       1,
@@ -161,14 +162,19 @@ async function PUT(request: NextRequest) {
       }
     }
 
-    // Update task fields
+    // Update task fields. An omitted `points` keeps the stored value — a PUT
+    // that only renames a task must not silently clear its points.
+    const pointsPresent = hasOwnPoints(body);
     const scheduleStr = typeof schedule === "string" ? schedule : JSON.stringify(schedule);
     await rawDb.prepare(
-      `UPDATE tasks SET name = ?, description = ?, points = ?, icon = ?, archtype = ?, is_active = ?, verify_required = ?, schedule = ? WHERE id = ? AND household_id = ?`
+      `UPDATE tasks SET name = ?, description = ?,
+              points = CASE WHEN ?::boolean THEN ?::integer ELSE points END,
+              icon = ?, archtype = ?, is_active = ?, verify_required = ?, schedule = ? WHERE id = ? AND household_id = ?`
     ).run(
       title || name,
       description || null,
-      points,
+      pointsPresent,
+      pointsPresent ? normalizePointValue(points) : null,
       icon || null,
       archtype,
       isActive !== false ? 1 : 0,

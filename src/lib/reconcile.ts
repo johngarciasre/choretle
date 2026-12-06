@@ -37,7 +37,7 @@
  * Two judgement calls, both documented where they live: `UNTOUCHED` (a comment
  * counts as a touch) and the transaction boundary in `reconcileSlateToday`.
  */
-import { withTx } from "@/db";
+import { withTx, getDb } from "@/db";
 import {
   countListsBefore,
   getHouseholdTimezone,
@@ -47,7 +47,8 @@ import {
   resolveSlateTaskSet,
 } from "@/lib/db/service";
 import { generateForSlateDay, normalizeRotations, planSlateJobs, tasksForDay, type PlannedJob } from "@/lib/slateAutoGen";
-import { retireJob } from "@/lib/retirement";
+import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
+import { resolveLostJob } from "@/lib/jobLoss";
 import { shouldGenerateList } from "@/lib/points";
 import { calendarDateOf, todayIn } from "@/lib/schedule";
 import { error as logError, info as logInfo } from "@/lib/logger.server";
@@ -123,6 +124,10 @@ interface ExistingJob {
   assignedTo: string | null;
   name: string;
   points: number;
+  /** Pricing snapshot; a change in any of these re-prices an untouched `todo` row. */
+  pointsBase: number;
+  pointsAdjustment: number;
+  pointsBonusPct: number;
   status: string;
   /** Anything a person did to this row (see `UNTOUCHED`). */
   touched: boolean;
@@ -144,7 +149,10 @@ function matches(job: ExistingJob, target: PlannedJob): boolean {
     job.slot === target.slot &&
     (job.assignedTo ?? null) === (target.assignedTo ?? null) &&
     job.name === target.name &&
-    (job.points ?? 0) === (target.points ?? 0)
+    (job.points ?? 0) === (target.points ?? 0) &&
+    (job.pointsBase ?? 0) === (target.pointsBase ?? 0) &&
+    (job.pointsAdjustment ?? 0) === (target.pointsAdjustment ?? 0) &&
+    (job.pointsBonusPct ?? 0) === (target.pointsBonusPct ?? 0)
   );
 }
 
@@ -226,7 +234,12 @@ export async function reconcileSlateToday(
   const slateTasks = await resolveSlateTaskSet(slateId);
   const dueTasks = tasksForDay(slateTasks, calendarDateOf(localDate));
   const rotations = normalizeRotations(await getRotationsBySlate(slateId), slateId);
-  const planned = planSlateJobs(slate, dueTasks, rotations, await countListsBefore(slateId, localDate));
+  const pricingContext = await loadPricingContext(
+    getDb(),
+    householdId,
+    dueTasks.map((task: any) => task.slateTaskId),
+  );
+  const planned = planSlateJobs(slate, dueTasks, rotations, await countListsBefore(slateId, localDate), pricingFor(pricingContext));
 
   const onSlate = new Set<string>(slateTasks.map((task: any) => task.slateTaskId));
 
@@ -252,7 +265,8 @@ export async function reconcileSlateToday(
     const rows = (await db
       .prepare(
         `SELECT jobs.id, jobs.slate_task_id, jobs.generation_slot, jobs.assigned_to,
-                jobs.name, jobs.points, jobs.status,
+                jobs.name, jobs.points, jobs.points_base, jobs.points_adjustment,
+                jobs.points_bonus_pct, jobs.status,
                 (NOT (${UNTOUCHED})) AS touched
            FROM jobs
           WHERE jobs.list_id = ?`,
@@ -268,6 +282,9 @@ export async function reconcileSlateToday(
         assignedTo: row.assigned_to ?? null,
         name: row.name,
         points: row.points ?? 0,
+        pointsBase: row.points_base ?? 0,
+        pointsAdjustment: row.points_adjustment ?? 0,
+        pointsBonusPct: row.points_bonus_pct ?? 0,
         status: row.status,
         touched: Boolean(row.touched),
       };
@@ -372,7 +389,9 @@ export async function reconcileSlateToday(
       const result = await db
         .prepare(
           `UPDATE jobs
-              SET assigned_to = ?, name = ?, points = ?, generation_slot = ?, updated_at = ?
+              SET assigned_to = ?, name = ?, points = ?,
+                  points_base = ?, points_adjustment = ?, points_bonus_pct = ?,
+                  generation_slot = ?, updated_at = ?
             WHERE jobs.id = ?
               AND ${UNTOUCHED}
               AND jobs.generation_slot IS NOT DISTINCT FROM ?`,
@@ -381,6 +400,9 @@ export async function reconcileSlateToday(
           change.target.assignedTo,
           change.target.name,
           change.target.points,
+          change.target.pointsBase,
+          change.target.pointsAdjustment,
+          change.target.pointsBonusPct,
           change.target.slot,
           nowISO,
           change.job.id,
@@ -395,8 +417,10 @@ export async function reconcileSlateToday(
       // nothing.
       const inserted = (await db
         .prepare(
-          `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points, status, due_date, generation_slot, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
+          `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points,
+                             points_base, points_adjustment, points_bonus_pct,
+                             status, due_date, generation_slot, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
            ON CONFLICT (list_id, slate_task_id, generation_slot) WHERE slate_task_id IS NOT NULL DO NOTHING
            RETURNING id`,
         )
@@ -407,6 +431,9 @@ export async function reconcileSlateToday(
           target.assignedTo,
           target.name,
           target.points,
+          target.pointsBase,
+          target.pointsAdjustment,
+          target.pointsBonusPct,
           dueDate,
           target.slot,
           nowISO,
@@ -442,8 +469,9 @@ export async function reconcileSlateToday(
     for (const jobId of losses) {
       // One implementation of "retire as lost", shared with retirement: the
       // token in `details` is what the digest groups on, exactly as its reasons
-      // are ("superseded", "slate_inactive", "stale").
-      if (await retireJob(db, jobId, REMOVED_FROM_SLATE, nowISO)) lost += 1;
+      // are ("superseded", "slate_inactive", "stale"). `removed_from_slate` is
+      // administrative and stays neutral.
+      if (await resolveLostJob(db, jobId, REMOVED_FROM_SLATE, nowISO)) lost += 1;
     }
 
     // §8 asks for the `list_task` to go with a removed job. It is one row per

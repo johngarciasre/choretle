@@ -156,8 +156,9 @@ describe("retirement: repeating work (D4)", () => {
     expect(untouched.completed_at).toBeTruthy();
     expect((await historyFor(trash.id)).filter((row) => row.action === "lost")).toHaveLength(0);
 
-    // Lost work awards nothing: only the completed chore paid out.
-    expect(await pointsOf(userId)).toBe(2);
+    // The completed chore paid 2; the lost chore added its worker penalty
+    // (ceil(2 × 25%) = 1) as a negative row.
+    expect(await pointsOf(userId)).toBe(1);
   });
 
   it("writes a job_history row with the reason, so 'where did my chore go' is answerable", async () => {
@@ -306,11 +307,17 @@ describe("retirement: a slate that is gone (D4)", () => {
     const day = await generateForSlateDay(slateId, householdId, TUE);
     await getDb().prepare(`UPDATE slates SET is_active = 0 WHERE id = ?`).run(slateId);
 
-    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 1, autoApproved: 0 });
+    await getDb()
+      .prepare(`UPDATE memberships SET points_total = 11 WHERE user_id = ? AND household_id = ?`)
+      .run(userId, householdId);
+    expect((await markLostJobs(householdId, WED))).toEqual({ lost: 1, autoApproved: 0 });
 
     const job = await jobRow(day.created[0].id);
     expect(job.status).toBe("lost");
     expect((await historyFor(job.id))[0]).toMatchObject({ action: "lost", details: "slate_inactive" });
+    // `slate_inactive` is administrative: the assignee neither gains nor loses,
+    // and a reset-to-zero would fail this nonzero assertion.
+    expect(await pointsOf(userId)).toBe(11);
 
     const list = (await getDb().prepare(`SELECT status FROM lists WHERE id = ?`).get(day.created[0].listId)) as any;
     expect(list.status).toBe("closed");
@@ -462,7 +469,8 @@ describe("retirement honours a pending takeover (P4)", () => {
 
     const takeover = await reviewById(takeoverId);
     expect(takeover.status).toBe("cancelled");
-    expect(takeover.decision_source).toBe("system");
+    expect(takeover.decision_source).toBeNull();
+    expect(takeover.decision_role).toBe("system");
   });
 
   it("does not lose a stale one-off job whose owner has asked to hand it over", async () => {

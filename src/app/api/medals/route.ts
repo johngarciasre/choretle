@@ -4,6 +4,8 @@ import { getDb } from "@/db";
 import { verifyAuth } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
 import { currentStreakFromDays } from "@/lib/streak";
+import { getHouseholdPointsSettings } from "@/lib/points/settings";
+import { pointsVisibility } from "@/lib/points/visibility";
 
 interface Completion {
   completed_at: string;
@@ -24,9 +26,17 @@ async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Household ID and User ID required" }, { status: 400 });
     }
 
+    // Medals and rank are competitive surfaces: hide them when the leaderboard
+    // is off or points are dark, keeping the payload shape (P4b-iii).
+    const settings = await getHouseholdPointsSettings(householdId);
+    const { showCompetitive } = pointsVisibility(settings);
+    if (!showCompetitive) {
+      return NextResponse.json({ medals: [] });
+    }
+
     const rawDb = getDb();
     if (!rawDb) {
-      return NextResponse.json([]);
+      return NextResponse.json({ medals: [] });
     }
 
     const householdLists = `(SELECT id FROM lists WHERE household_id = ?)`;

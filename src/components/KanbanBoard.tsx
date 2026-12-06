@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui";
 import { Star, Clock, CheckCircle2, PlayCircle } from "lucide-react";
 import { statusStyle } from "@/lib/statusColor";
 import { takeoverBoardMarker } from "@/lib/reviewCopy";
+import { shouldShowPointsBadge } from "@/lib/points/display";
 
 interface KanbanJob {
   id: string;
@@ -23,6 +24,8 @@ interface KanbanJob {
 interface KanbanBoardProps {
   jobs: KanbanJob[];
   onStatusChange?: (jobId: string, newStatus: string) => void;
+  /** Points-off dark mode (P4b-iii): hide every numeric points surface. */
+  showPoints?: boolean;
 }
 
 const COLUMNS: Array<{ key: "todo" | "doing" | "done"; label: string; icon: React.ReactNode }> = [
@@ -31,7 +34,7 @@ const COLUMNS: Array<{ key: "todo" | "doing" | "done"; label: string; icon: Reac
   { key: "done", label: "Done", icon: <CheckCircle2 size={14} /> },
 ];
 
-export default function KanbanBoard({ jobs, onStatusChange }: KanbanBoardProps) {
+export default function KanbanBoard({ jobs, onStatusChange, showPoints = true }: KanbanBoardProps) {
   const [draggedJobId, setDraggedJobId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<string | null>(null);
 
@@ -75,7 +78,8 @@ export default function KanbanBoard({ jobs, onStatusChange }: KanbanBoardProps) 
       {/* Summary bar */}
       <div className="flex items-center gap-4 mb-6">
         <span className="text-sm text-ink/60 font-bold">
-          {jobs.filter((j) => j.status === "done").length} completed · {totalPoints} pts available
+          {jobs.filter((j) => j.status === "done").length} completed
+          {showPoints && totalPoints > 0 ? ` · ${totalPoints} pts available` : ""}
         </span>
       </div>
 
@@ -119,6 +123,7 @@ export default function KanbanBoard({ jobs, onStatusChange }: KanbanBoardProps) 
                   key={job.id}
                   job={job}
                   columnKey={col.key}
+                  showPoints={showPoints}
                   onDragStart={() => handleDragStart(job.id)}
                   onMove={(newStatus) => moveJob(job.id, newStatus)}
                 />
@@ -141,11 +146,12 @@ export default function KanbanBoard({ jobs, onStatusChange }: KanbanBoardProps) 
 interface KanbanCardProps {
   job: KanbanJob;
   columnKey: string;
+  showPoints: boolean;
   onDragStart: () => void;
   onMove: (newStatus: string) => void;
 }
 
-function KanbanCard({ job, columnKey, onDragStart, onMove }: KanbanCardProps) {
+function KanbanCard({ job, columnKey, showPoints, onDragStart, onMove }: KanbanCardProps) {
   // Deliberately no overdue check here. `due_date` is the day's UTC midnight, and
   // the board's rows have already been split on the household's clock by the API,
   // so anything still on the board is *not* past due. Comparing a day key to an
@@ -174,9 +180,11 @@ function KanbanCard({ job, columnKey, onDragStart, onMove }: KanbanCardProps) {
         <Link href={`/jobs/${job.id}`} className="font-bold text-ink text-sm truncate flex-1 hover:underline">
           {job.name}
         </Link>
-        <Badge status="points" className="text-xs px-2 py-0.5 shrink-0">
-          <Star size={8} fill="currentColor" /> {job.points}
-        </Badge>
+        {showPoints && shouldShowPointsBadge(job.points) && (
+          <Badge status="points" className="text-xs px-2 py-0.5 shrink-0">
+            <Star size={8} fill="currentColor" /> {job.points}
+          </Badge>
+        )}
       </div>
 
       {isOverdue && (
@@ -203,7 +211,7 @@ function KanbanCard({ job, columnKey, onDragStart, onMove }: KanbanCardProps) {
         </span>
       )}
 
-      {columnKey === "done" && job.points > 0 && (
+      {showPoints && columnKey === "done" && shouldShowPointsBadge(job.points) && (
         <div className={`flex items-center gap-1 mt-2 font-bold text-sm ${statusStyle("done").text}`}>
           <CheckCircle2 size={12} /> +{job.points} pts
         </div>

@@ -5,6 +5,8 @@ import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
 import { noCache } from "@/lib/http";
 import { suspendTenant } from "@/db/tenant";
+import { getMembershipFor } from "@/lib/membership";
+import { getHouseholdPointsSettings } from "@/lib/points/settings";
 
 /**
  * Identity for the current request. Resolves adults (Supabase / dev cookie),
@@ -38,6 +40,10 @@ async function GET(request: NextRequest) {
     const household = (await db
       .prepare(`select id, name from households where id = ?`)
       .get(auth.householdId)) as { id: string; name: string } | undefined;
+    const membership = await getMembershipFor(auth.userId, auth.householdId);
+    // Effective flags for the household: `leaderboardEnabled` is already false
+    // while points are off. Every page reads these instead of re-deriving them.
+    const pointsSettings = await getHouseholdPointsSettings(auth.householdId);
 
     // Every household this person can act in, so the UI can offer a switcher.
     // Cross-household by definition, and scoped to the caller's own memberships.
@@ -72,6 +78,12 @@ async function GET(request: NextRequest) {
         // the role string.
         canAuthor: canAuthor(auth),
         canApprove: canApprove(auth),
+        // P4b-iii: one place for the household's points/leaderboard visibility.
+        pointsEnabled: pointsSettings.pointsEnabled,
+        leaderboardEnabled: pointsSettings.leaderboardEnabled,
+        // The un-complete dialog defaults its Waive box to this leader's last
+        // choice (points-economy plan §2.5).
+        lastWaiveUncompletionPenalty: membership?.lastWaiveUncompletionPenalty ?? 0,
         households: households.map((row) => ({ id: row.household_id, name: row.name, role: row.role })),
       }),
     );

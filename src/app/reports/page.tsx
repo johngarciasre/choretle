@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { PageShell, PageHeader, Card, Badge, StatCard, EmptyState, PageLoader, TagPill } from "@/components/ui";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 import { isJobStatus, type JobStatus } from "@/lib/statusColor";
+import { formatPoints, isNoPoints, shouldShowPointsBadge } from "@/lib/points/display";
 
 interface JobRow {
   id: string;
@@ -113,10 +114,25 @@ export default function ReportsPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [startDate, setStartDate] = useState(isoDay(-7));
   const [endDate, setEndDate] = useState(isoDay());
+  const [showPoints, setShowPoints] = useState(true);
+  const [showLeaderboard, setShowLeaderboard] = useState(true);
 
   useEffect(() => {
     if (typeof window !== "undefined") document.title = "Choretle - Reports";
+    fetch("/api/auth/me", { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((auth) => {
+        if (!auth) return;
+        setShowPoints(Boolean(auth.pointsEnabled));
+        setShowLeaderboard(Boolean(auth.leaderboardEnabled));
+      })
+      .catch(() => {});
   }, []);
+
+  // A hidden leaderboard must not leave the Wallboard tab selectable.
+  useEffect(() => {
+    if (!showLeaderboard && type === "wallboard") setType("daily");
+  }, [showLeaderboard, type]);
 
   useEffect(() => {
     if (!authChecked) return;
@@ -177,7 +193,7 @@ export default function ReportsPage() {
       <main className="space-y-8">
         <section>
           <div className="flex flex-wrap gap-3 mb-6">
-            {TABS.map((tab) => (
+            {TABS.filter((tab) => showLeaderboard || tab.id !== "wallboard").map((tab) => (
               <TagPill key={tab.id} active={type === tab.id} onClick={() => setType(tab.id)}>
                 {tab.label}
               </TagPill>
@@ -224,7 +240,9 @@ export default function ReportsPage() {
                 {type === "member" ? (
                   <>
                     <StatCard icon={<span className="text-xl">👥</span>} label="Members" value={memberStats.length} accent="grape" />
-                    <StatCard icon={<span className="text-xl">⭐</span>} label="Points Earned" value={memberPoints} accent="coral" />
+                    {showPoints && (
+                      <StatCard icon={<span className="text-xl">⭐</span>} label="Points Earned" value={memberPoints} accent="coral" />
+                    )}
                   </>
                 ) : type === "wallboard" ? (
                   <StatCard icon={<span className="text-xl">👥</span>} label="Members" value={wallboard.length} accent="teal" />
@@ -234,13 +252,15 @@ export default function ReportsPage() {
                     <StatCard icon={<span className="text-xl">✅</span>} label="Jobs Completed" value={scheduledDone} accent="teal" />
                     {type === "task" ? (
                       <StatCard icon={<span className="text-xl">🗂️</span>} label="Tasks" value={taskStats.length} accent="coral" />
-                    ) : (
+                    ) : showPoints ? (
                       <StatCard icon={<span className="text-xl">⭐</span>} label="Points Earned" value={pointsFromJobs} accent="coral" />
-                    )}
+                    ) : null}
                   </>
                 ) : (
                   <>
-                    <StatCard icon={<span className="text-xl">⭐</span>} label="Points Earned" value={pointsFromJobs} accent="coral" />
+                    {showPoints && (
+                      <StatCard icon={<span className="text-xl">⭐</span>} label="Points Earned" value={pointsFromJobs} accent="coral" />
+                    )}
                     <StatCard icon={<span className="text-xl">✅</span>} label="Jobs Completed" value={doneJobs.length} accent="teal" />
                     <StatCard icon={<span className="text-xl">🔄</span>} label="In Progress" value={jobs.filter((j) => j.status === "doing").length} accent="sunny" />
                   </>
@@ -270,10 +290,18 @@ export default function ReportsPage() {
                             </span>
                           </div>
                           {type === "done" ? (
-                            <Badge status="points">+{job.points ?? 0} pts</Badge>
+                            showPoints && shouldShowPointsBadge(job.points) ? (
+                              <Badge status="points">+{job.points} pts</Badge>
+                            ) : null
                           ) : (
                             <Badge status={statusOf(job)}>
-                              {`${job.points ?? 0} pts`}
+                              {showPoints
+                                ? isNoPoints(job.points)
+                                  ? formatPoints(job.points)
+                                  : shouldShowPointsBadge(job.points)
+                                    ? `${job.points} pts`
+                                    : statusOf(job)
+                                : statusOf(job)}
                             </Badge>
                           )}
                         </Card>
@@ -358,7 +386,9 @@ export default function ReportsPage() {
                                 {jobCompletedAt(job) ? ` · ${formatDay(jobCompletedAt(job))}` : ""}
                               </span>
                             </div>
-                            <Badge status="done">+{job.points ?? 0} pts</Badge>
+                            {showPoints && shouldShowPointsBadge(job.points) && (
+                              <Badge status="done">+{job.points} pts</Badge>
+                            )}
                           </Card>
                         ))}
                       </ul>
@@ -384,7 +414,9 @@ export default function ReportsPage() {
                               {(member.lostJobs ?? 0) > 0 ? ` · ${member.lostJobs} lost` : ""}
                             </span>
                           </div>
-                          <Badge status="points">{member.totalPoints ?? 0} pts</Badge>
+                          {showPoints && shouldShowPointsBadge(member.totalPoints ?? 0) && (
+                            <Badge status="points">{member.totalPoints} pts</Badge>
+                          )}
                         </Card>
                       ))}
                     </ul>
@@ -392,7 +424,7 @@ export default function ReportsPage() {
                 </section>
               )}
 
-              {type === "wallboard" && (
+              {type === "wallboard" && showLeaderboard && (
                 <section className="mt-8">
                   <h3 className="font-display text-xl font-bold text-ink mb-4">Wallboard</h3>
                   {wallboard.length === 0 ? (

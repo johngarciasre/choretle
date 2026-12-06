@@ -17,6 +17,8 @@ import { shouldGenerateList } from "./points";
 import { calendarDateOf, shouldGenerateOnDate, startOfLocalDay, todayIn } from "./schedule";
 import { getRotationForDate } from "./rotation";
 import { error as logError, warn as logWarn } from "./logger.server";
+import { resolveJobPoints } from "@/lib/points/score";
+import { loadPricingContext, pricingFor, type PricingFn } from "@/lib/points/pricing";
 
 // ─── Types ──────────────────────────────────────────────────────────
 
@@ -45,11 +47,19 @@ export interface PlannedJob {
   slateTaskId: string;
   taskId: string;
   name: string;
+  /** Final paid amount after adjustment and boost. */
   points: number;
+  /** Pre-boost base snapshot. */
+  pointsBase: number;
+  /** Per-(slate task, user) adjustment snapshot. */
+  pointsAdjustment: number;
+  /** Membership boost percentage snapshot. */
+  pointsBonusPct: number;
   /** Immutable generator stamp: a user id, or 'pool' for an unassigned job. */
   slot: string;
   assignedTo: string | null;
 }
+
 
 const EMPTY: SlateDayResult = { created: [], existing: 0, unassigned: 0 };
 
@@ -128,6 +138,7 @@ export function planSlateJobs(
   slateTasks: any[],
   rotations: ReturnType<typeof normalizeRotations>,
   priorOccurrences: number = 0,
+  pricing?: PricingFn,
 ): PlannedJob[] {
   const mode = slate?.assignment_mode === "all" || slate?.assignment_mode === "pool"
     ? slate.assignment_mode
@@ -139,22 +150,35 @@ export function planSlateJobs(
 
   const planned: PlannedJob[] = [];
   for (const st of slateTasks) {
-    const base = {
-      slateTaskId: st.slateTaskId,
-      taskId: st.taskId,
-      name: st.taskName || `Task ${String(st.taskId ?? "").slice(-6)}`,
-      points: st.pointsOverride || 0,
+    const pointsBase = st.pointsOverride ?? 0;
+
+    const forUser = (userId: string | null): PlannedJob => {
+      // A pool job has no person whose adjustment or boost could apply.
+      const price = userId && pricing ? pricing(st.slateTaskId, userId) : { adjustment: 0, boostPct: 0 };
+      const pointsAdjustment = userId ? price.adjustment : 0;
+      const pointsBonusPct = userId ? price.boostPct : 0;
+      return {
+        slateTaskId: st.slateTaskId,
+        taskId: st.taskId,
+        name: st.taskName || `Task ${String(st.taskId ?? "").slice(-6)}`,
+        points: resolveJobPoints(pointsBase, pointsAdjustment, pointsBonusPct),
+        pointsBase,
+        pointsAdjustment,
+        pointsBonusPct,
+        slot: userId ?? "pool",
+        assignedTo: userId,
+      };
     };
 
     if (mode === "all" && cast.length > 0) {
-      for (const userId of cast) planned.push({ ...base, slot: userId, assignedTo: userId });
+      for (const userId of cast) planned.push(forUser(userId));
       continue;
     }
     if (owner) {
-      planned.push({ ...base, slot: owner, assignedTo: owner });
+      planned.push(forUser(owner));
       continue;
     }
-    planned.push({ ...base, slot: "pool", assignedTo: null });
+    planned.push(forUser(null));
   }
   return planned;
 }
@@ -235,7 +259,12 @@ export async function generateForSlateDay(
   // slate's lists that already exist before this day. Derived from rows, never
   // stored, so it cannot drift away from the lists it counts.
   const priorOccurrences = await countListsBefore(slateId, localDate);
-  const planned = planSlateJobs(slate, dueTasks, rotations, priorOccurrences);
+  const pricingContext = await loadPricingContext(
+    getDb(),
+    householdId,
+    dueTasks.map((task: any) => task.slateTaskId),
+  );
+  const planned = planSlateJobs(slate, dueTasks, rotations, priorOccurrences, pricingFor(pricingContext));
   if (planned.length === 0) return EMPTY;
 
   const created = await withTx(async (db) => {
@@ -267,8 +296,10 @@ export async function generateForSlateDay(
     const out: GeneratedJob[] = [];
     for (const plan of planned) {
       const inserted = await db.prepare(
-        `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points, status, due_date, generation_slot, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
+        `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points,
+                           points_base, points_adjustment, points_bonus_pct,
+                           status, due_date, generation_slot, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
          ON CONFLICT (list_id, slate_task_id, generation_slot) WHERE slate_task_id IS NOT NULL DO NOTHING
          RETURNING *`,
       ).all(
@@ -278,6 +309,9 @@ export async function generateForSlateDay(
         plan.assignedTo,
         plan.name,
         plan.points,
+        plan.pointsBase,
+        plan.pointsAdjustment,
+        plan.pointsBonusPct,
         targetDate.toISOString(),
         plan.slot,
         now,

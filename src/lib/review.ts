@@ -40,6 +40,10 @@
  */
 import { getDb } from "@/db";
 import { completeJob } from "@/lib/jobCompletion";
+import { awardPoints } from "@/lib/points/award";
+import { verificationFee, resolveJobPoints } from "@/lib/points/score";
+import { getHouseholdPointsSettings } from "@/lib/points/settings";
+import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
 
 export type ReviewKind = "completion" | "takeover";
 
@@ -73,6 +77,12 @@ export interface ApplyReviewOptions {
   source: ReviewSource;
   /** Free text from the decider, appended to the history detail. */
   reason?: string;
+  /**
+   * True only for `PUT /api/reviews`. The verification fee is paid for a human
+   * completion decision through that endpoint alone; a Send Back or other
+   * internal decision changes the row and the job but pays no fee.
+   */
+  viaReviewEndpoint?: boolean;
 }
 
 export interface ApplyReviewResult {
@@ -163,13 +173,28 @@ export async function applyReview(
   // immutable for the life of a row, so this read cannot go stale in a way that
   // matters.
   const known = (await db
-    .prepare(`SELECT kind FROM reviews WHERE id = ?`)
+    .prepare(`SELECT kind, household_id FROM reviews WHERE id = ?`)
     .get(reviewId)) as any;
   if (!known) return { review: null, applied: false, changedJobId: null };
   if (known.kind === "completion" && decision === "expired") {
     throw new Error(
       "applyReview: completion reviews do not expire (O6) — approve, reject or withdraw instead",
     );
+  }
+
+  // The source is a capability, not a display label. `decision_role` is what a
+  // human sees, and `helper` can only be derived from the actor's membership.
+  const decisionSource = options.source === "system" ? null : options.actorId;
+  let decisionRole: "leader" | "helper" | "owner" | "requester" | "system";
+  if (!decisionSource) {
+    decisionRole = "system";
+  } else if (options.source === "owner" || options.source === "requester") {
+    decisionRole = options.source;
+  } else {
+    const membership = (await db
+      .prepare(`SELECT role FROM memberships WHERE user_id = ? AND household_id = ?`)
+      .get(decisionSource, known.household_id)) as any;
+    decisionRole = membership?.role === "helper" ? "helper" : "leader";
   }
 
   const now = new Date().toISOString();
@@ -180,11 +205,20 @@ export async function applyReview(
   const review = (await db
     .prepare(
       `UPDATE reviews
-          SET status = ?, decided_at = ?, decision_source = ?, reviewer_id = ?, updated_at = ?
+          SET status = ?, decided_at = ?, decision_source = ?, reviewer_id = ?,
+              decision_role = ?, updated_at = ?
         WHERE id = ? AND status = 'pending'
         RETURNING *`,
     )
-    .get(decision, now, options.source, options.actorId, now, reviewId)) as any;
+    .get(
+      decision,
+      now,
+      decisionSource,
+      options.actorId,
+      decisionRole,
+      now,
+      reviewId,
+    )) as any;
   if (!review) return { review: null, applied: false, changedJobId: null };
 
   const kind: ReviewKind = review.kind;
@@ -193,6 +227,42 @@ export async function applyReview(
 
   // ── completion ────────────────────────────────────────────────────────────
   if (kind === "completion") {
+    // A human decision on submitted work pays a verification fee, approve or
+    // reject alike, once per review. Direct/auto completions never reach here.
+    if (decision === "approved" || decision === "rejected") {
+      const job = (await db
+        .prepare(
+          `SELECT assigned_to, points, completion_cycle FROM jobs WHERE id = ?`,
+        )
+        .get(jobId)) as any;
+      if (
+        options.viaReviewEndpoint === true &&
+        options.source !== "system" &&
+        options.actorId &&
+        job &&
+        job.assigned_to !== options.actorId &&
+        // A legacy unassigned submission has no owner to compare, but the
+        // requester approving it is still self-dealing (the route 403s it).
+        !(job.assigned_to === null && options.actorId === review.requested_by)
+      ) {
+        const settings = await getHouseholdPointsSettings(review.household_id, db);
+        if (settings.feesEnabled) {
+          await awardPoints({
+            householdId: review.household_id,
+            userId: options.actorId,
+            kind: "verification",
+            points: verificationFee(job.points ?? 0, settings.verificationFeePct),
+            jobId,
+            reviewId,
+            cycle: job.completion_cycle ?? 0,
+            actorId: options.actorId,
+            source: decisionRole,
+            note: `Completion ${decision}`,
+          });
+        }
+      }
+    }
+
     if (decision === "approved") {
       // Never reimplement the payout: `completeJob` is the one implementation of
       // "done", and its own O7 cleanup resolves any remaining pending item on
@@ -201,6 +271,7 @@ export async function applyReview(
       // now-`done` job.
       const completed = await completeJob(jobId, {
         actorId: options.actorId,
+        claimToId: review.requested_by ?? null,
         reason: details,
       });
       return {
@@ -243,10 +314,27 @@ export async function applyReview(
   // between a read and a write. `=` deliberately, not `IS NOT DISTINCT FROM`: a
   // NULL `from_assignee` must not match a pool job (O9), and a NULL
   // `to_assignee` fails the membership check.
+  // Re-price only when the target row is still `todo`; the CASE below re-checks
+  // that at write time, so a job that became `doing` meanwhile keeps its price.
+  const targetJob = (await db
+    .prepare(`SELECT points_base, slate_task_id FROM jobs WHERE id = ?`)
+    .get(jobId)) as any;
+  const jobBase = targetJob?.points_base ?? 0;
+  const pricingContext = await loadPricingContext(
+    db,
+    review.household_id,
+    targetJob?.slate_task_id ? [targetJob.slate_task_id] : [],
+  );
+  const price = pricingFor(pricingContext)(targetJob?.slate_task_id ?? "", review.to_assignee);
+
   const moved = await db
     .prepare(
       `UPDATE jobs
-          SET assigned_to = ?, updated_at = ?
+          SET assigned_to = ?, assigned_by = ?,
+              points_adjustment = CASE WHEN status = 'todo' THEN ? ELSE points_adjustment END,
+              points_bonus_pct = CASE WHEN status = 'todo' THEN ? ELSE points_bonus_pct END,
+              points = CASE WHEN status = 'todo' THEN ? ELSE points END,
+              updated_at = ?
         WHERE id = ?
           AND status IN ('todo', 'doing')
           AND assigned_to = ?
@@ -256,7 +344,18 @@ export async function applyReview(
           )
         RETURNING id`,
     )
-    .get(review.to_assignee, now, jobId, review.from_assignee, review.to_assignee, review.household_id) as any;
+    .get(
+      review.to_assignee,
+      review.to_assignee,
+      price.adjustment,
+      price.boostPct,
+      resolveJobPoints(jobBase, price.adjustment, price.boostPct),
+      now,
+      jobId,
+      review.from_assignee,
+      review.to_assignee,
+      review.household_id,
+    ) as any;
 
   if (!moved) {
     // Stale request: resolve the row, do not move work. `decided_at` stays —
@@ -265,7 +364,8 @@ export async function applyReview(
     const expired = (await db
       .prepare(
         `UPDATE reviews
-            SET status = 'expired', decision_source = 'system', reviewer_id = NULL, updated_at = ?
+            SET status = 'expired', decision_source = NULL, reviewer_id = NULL,
+                decision_role = 'system', updated_at = ?
           WHERE id = ? AND status = 'approved'
           RETURNING *`,
       )
@@ -292,8 +392,9 @@ export async function applyReview(
  *
  * - every pending `takeover` becomes `cancelled` (reason "job completed");
  * - a still-pending `completion` becomes `approved` with
- *   `decision_source = 'system'`, so the tick's auto-approval resolves the row
- *   it just paid for instead of leaving it in the queue.
+ *   `decision_source = NULL` and `decision_role = 'system'`, so the tick's
+ *   auto-approval resolves the row it just paid for instead of leaving it in the
+ *   queue.
  *
  * Routed through `applyReview` so there is exactly one writer. **This cannot
  * recurse:** `completeJob` calls this only after it has moved the job to `done`,
@@ -331,10 +432,10 @@ export async function resolvePendingReviewsForCompletedJob(jobId: string): Promi
  *
  * A request whose deadline has passed is never approved — ownership defaults to
  * "no". Every row is decided through `applyReview`, so the row, its
- * `decision_source = 'system'`, its null reviewer and its `takeover_expired`
- * history row all get the one implementation. The `status = 'pending'` guard in
- * `applyReview` makes a second sweep a no-op: the row is already decided, so it
- * is not counted.
+ * `decision_source = NULL`, `decision_role = 'system'`, null reviewer and its
+ * `takeover_expired` history row all get the one implementation. The
+ * `status = 'pending'` guard in `applyReview` makes a second sweep a no-op: the
+ * row is already decided, so it is not counted.
  *
  * `now` is a parameter, the same `string | Date` shape as `takeoverExpiresAt`,
  * and is never read from the clock here; the tick hands over its own instant so

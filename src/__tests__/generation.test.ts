@@ -344,6 +344,16 @@ describe("completeJob is the only place a job pays out (P1)", () => {
     const points = await getDb()!.prepare(`SELECT points_total FROM memberships WHERE user_id = ? AND household_id = ?`).get(userId, householdId) as any;
     expect(points.points_total).toBe(5);
 
+    const ledger = await getDb()!
+      .prepare(`SELECT * FROM points_ledger WHERE job_id = ? AND kind = 'work'`)
+      .all(jobId) as any[];
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toMatchObject({ user_id: userId, points: 5, cycle: 0, source: "completion" });
+    const ledgerSum = await getDb()!
+      .prepare(`SELECT coalesce(sum(points), 0)::int AS n FROM points_ledger WHERE user_id = ? AND household_id = ?`)
+      .get(userId, householdId) as any;
+    expect(ledgerSum.n).toBe(points.points_total);
+
     const history = await getDb()!.prepare(`SELECT action FROM job_history WHERE job_id = ?`).all(jobId) as any[];
     expect(history).toHaveLength(1);
     expect(history[0].action).toBe("status_todo_to_done");
@@ -436,5 +446,145 @@ describe("generation runs on the household's local day (P2)", () => {
 
     // Same day, second run: the list is the ledger, nothing is created.
     expect(await autoGenerateJobs(householdId)).toHaveLength(0);
+  });
+});
+
+describe("points pricing snapshots", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("snapshots base, adjustment and boost, and pays the boosted total", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Mop"] });
+    await getDb()!.prepare(`UPDATE tasks SET points = 10 WHERE id = ?`).run(taskIds[0]);
+
+    const st = (await getDb()!
+      .prepare(`SELECT id FROM slate_tasks WHERE slate_id = ? AND task_id = ?`)
+      .get(slateId, taskIds[0])) as any;
+    await getDb()!
+      .prepare(`INSERT INTO slate_task_user_adjustments (slate_task_id, user_id, adjustment) VALUES (?, ?, 5)`)
+      .run(st.id, userId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(userId, householdId);
+
+    await addCast(harness, slateId, [userId]);
+    const generated = await generate(harness);
+
+    expect(generated.jobs).toHaveLength(1);
+    expect(generated.jobs[0].points).toBe(18);
+    const job = await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(generated.jobs[0].id) as any;
+    expect(job).toMatchObject({
+      points_base: 10,
+      points_adjustment: 5,
+      points_bonus_pct: 20,
+      points: 18,
+      assigned_by: null,
+    });
+  });
+
+  it("gives a pool job no adjustment or boost", async () => {
+    const harness = new TestHarness();
+    await signInAndGetHousehold(harness);
+    const { taskIds } = await slateWithTasks(harness, { taskNames: ["Bins"] });
+    await getDb()!.prepare(`UPDATE tasks SET points = 10 WHERE id = ?`).run(taskIds[0]);
+
+    const generated = await generate(harness);
+    const job = await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(generated.jobs[0].id) as any;
+    expect(job).toMatchObject({
+      assigned_to: null,
+      points_base: 10,
+      points_adjustment: 0,
+      points_bonus_pct: 0,
+      points: 10,
+    });
+  });
+
+  it("stores zero bonus when boost is disabled", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Dust"] });
+    await getDb()!.prepare(`UPDATE tasks SET points = 10 WHERE id = ?`).run(taskIds[0]);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(userId, householdId);
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET boost_enabled = false WHERE household_id = ?`)
+      .run(householdId);
+
+    await addCast(harness, slateId, [userId]);
+    const generated = await generate(harness);
+    const job = await getDb()!.prepare(`SELECT * FROM jobs WHERE id = ?`).get(generated.jobs[0].id) as any;
+    expect(job).toMatchObject({
+      points_base: 10,
+      points_adjustment: 0,
+      points_bonus_pct: 0,
+      points: 10,
+    });
+  });
+
+  it("keeps an explicit zero override distinct from an inherited base", async () => {
+    const harness = new TestHarness();
+    await signInAndGetHousehold(harness);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Zero", "Inherit"] });
+    for (const taskId of taskIds) {
+      await getDb()!.prepare(`UPDATE tasks SET points = 10 WHERE id = ?`).run(taskId);
+    }
+    await getDb()!
+      .prepare(`UPDATE slate_tasks SET points_override = 0 WHERE slate_id = ? AND task_id = ?`)
+      .run(slateId, taskIds[0]);
+    await getDb()!
+      .prepare(`UPDATE slate_tasks SET points_override = NULL WHERE slate_id = ? AND task_id = ?`)
+      .run(slateId, taskIds[1]);
+
+    const generated = await generate(harness);
+    const jobs = (await getDb()!
+      .prepare(`SELECT j.*, st.task_id FROM jobs j JOIN slate_tasks st ON st.id = j.slate_task_id
+                 WHERE j.id = ANY(?)`)
+      .all(generated.jobs.map((job) => job.id))) as any[];
+    const byTask = new Map(jobs.map((job) => [job.task_id, job]));
+    expect(byTask.get(taskIds[0])).toMatchObject({ points_base: 0, points: 0 });
+    expect(byTask.get(taskIds[1])).toMatchObject({ points_base: 10, points: 10 });
+  });
+});
+
+describe("ledger pays the priced total", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("a generated job's completion pays the final points, not the base", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Mop"] });
+    await getDb()!.prepare(`UPDATE tasks SET points = 10 WHERE id = ?`).run(taskIds[0]);
+    const st = (await getDb()!
+      .prepare(`SELECT id FROM slate_tasks WHERE slate_id = ? AND task_id = ?`)
+      .get(slateId, taskIds[0])) as any;
+    await getDb()!
+      .prepare(`INSERT INTO slate_task_user_adjustments (slate_task_id, user_id, adjustment) VALUES (?, ?, 5)`)
+      .run(st.id, userId);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(userId, householdId);
+
+    await addCast(harness, slateId, [userId]);
+    const generated = await generate(harness);
+    const jobId = generated.jobs[0].id;
+
+    const result = await completeJob(jobId, userId);
+    expect(result.pointsAwarded).toBe(18);
+
+    const total = (await getDb()!
+      .prepare(`SELECT points_total FROM memberships WHERE user_id = ? AND household_id = ?`)
+      .get(userId, householdId)) as any;
+    expect(total.points_total).toBe(18);
+    const ledger = (await getDb()!
+      .prepare(`SELECT points FROM points_ledger WHERE job_id = ? AND kind = 'work'`)
+      .all(jobId)) as any[];
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0].points).toBe(18);
   });
 });

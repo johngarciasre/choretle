@@ -6,6 +6,7 @@ import { ChevronDown, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { statusStyle } from "@/lib/statusColor";
 import { takeoverBoardMarker } from "@/lib/reviewCopy";
+import { formatPoints, isNoPoints, shouldShowPointsBadge } from "@/lib/points/display";
 import type { BacklogCounts } from "@/lib/backlog";
 
 /**
@@ -74,7 +75,7 @@ function CountPill({ status, count }: { status: "todo" | "doing" | "under_review
 }
 
 /** One quiet row: colour dot, name, due day, points. */
-function BacklogRow({ job }: { job: BacklogJob }) {
+function BacklogRow({ job, showPoints }: { job: BacklogJob; showPoints: boolean }) {
   const style = statusStyle(job.status);
   const due = formatDueDay(job);
   return (
@@ -90,21 +91,23 @@ function BacklogRow({ job }: { job: BacklogJob }) {
         </span>
       )}
       {due && <span className="shrink-0 text-xs text-ink/40">due {due}</span>}
-      {typeof job.points === "number" && job.points > 0 && (
+      {showPoints && isNoPoints(job.points) ? (
+        <span className="shrink-0 text-xs font-bold text-ink/40">{formatPoints(job.points)}</span>
+      ) : showPoints && shouldShowPointsBadge(job.points) ? (
         <span className="flex shrink-0 items-center gap-1 text-xs font-bold text-ink/50">
           <Star size={10} fill="currentColor" /> {job.points}
         </span>
-      )}
+      ) : null}
     </Link>
   );
 }
 
 /** The other half of a split payload: work that is not backlogged. */
-export function JobRows({ jobs }: { jobs: BacklogJob[] }) {
+export function JobRows({ jobs, showPoints = true }: { jobs: BacklogJob[]; showPoints?: boolean }) {
   return (
     <div className="space-y-1">
       {jobs.map((job) => (
-        <BacklogRow key={job.id} job={job} />
+        <BacklogRow key={job.id} job={job} showPoints={showPoints} />
       ))}
     </div>
   );
@@ -113,9 +116,11 @@ export function JobRows({ jobs }: { jobs: BacklogJob[] }) {
 export function BacklogSection({
   backlog,
   className,
+  showPoints = true,
 }: {
   backlog?: BacklogBlockShape | null;
   className?: string;
+  showPoints?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -168,7 +173,7 @@ export function BacklogSection({
       {expanded && (
         <div className="px-2 pb-3">
           {jobs.length > 0 ? (
-            <JobRows jobs={jobs} />
+            <JobRows jobs={jobs} showPoints={showPoints} />
           ) : (
             <p className="px-3 py-2 text-xs text-ink/50">
               Nothing old is left to finish — the rest is waiting on a review.

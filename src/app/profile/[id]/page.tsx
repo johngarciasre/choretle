@@ -5,7 +5,14 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { PageShell, StatCard, Loading, Badge, Button, Card, PageHeader } from "@/components/ui";
-import { Award, Trophy, TrendingUp, TrendingDown, Flame, Clock, Star, BarChart3, CheckCircle2, ChevronRight, Camera, ListChecks } from "lucide-react";
+import { Award, Trophy, TrendingUp, TrendingDown, Flame, Clock, Star, BarChart3, CheckCircle2, ChevronRight, Camera, ListChecks, HandCoins } from "lucide-react";
+import { formatSignedPoints, LEDGER_KIND_LABELS, shouldShowPointsBadge, type LedgerKind } from "@/lib/points/display";
+import { pointsVisibility } from "@/lib/points/visibility";
+import {
+  buildPointsSummary,
+  isForgivenessKind,
+  type ProfilePointsSummary,
+} from "@/lib/points/profileSummary";
 import { getAvatarEmoji } from "@/lib/avatar";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 import { BacklogSection, JobRows, type BacklogBlockShape, type BacklogJob } from "@/components/BacklogSection";
@@ -16,13 +23,29 @@ import {
   type ProfileUser as UserProfile,
 } from "@/lib/profile-view";
 
-async function getViewer(): Promise<{ householdId: string; userId: string; role: string }> {
+async function getViewer(): Promise<{
+  householdId: string;
+  userId: string;
+  role: string;
+  showPoints: boolean;
+  showCompetitive: boolean;
+}> {
   const authRes = await fetch("/api/auth/me", { credentials: "include" });
   if (!authRes.ok) throw new Error("Not authenticated");
   const authData = await authRes.json();
   const householdId = authData.householdId;
   if (!householdId) throw new Error("No household ID");
-  return { householdId, userId: authData.user?.id || "", role: authData.user?.role || "child" };
+  const visibility = pointsVisibility({
+    pointsEnabled: Boolean(authData.pointsEnabled),
+    leaderboardEnabled: Boolean(authData.leaderboardEnabled),
+  });
+  return {
+    householdId,
+    userId: authData.user?.id || "",
+    role: authData.user?.role || "child",
+    showPoints: visibility.showPoints,
+    showCompetitive: visibility.showCompetitive,
+  };
 }
 
 /**
@@ -66,6 +89,7 @@ export default function UserProfilePage() {
     longestStreak: 0,
   });
   const [completions, setCompletions] = useState<JobCompletion[]>([]);
+  const [points, setPoints] = useState<ProfilePointsSummary>(() => buildPointsSummary({}));
   // Open work, split by the server into today and older (§10).
   const [openJobs, setOpenJobs] = useState<BacklogJob[]>([]);
   const [backlog, setBacklog] = useState<BacklogBlockShape | null>(null);
@@ -73,6 +97,8 @@ export default function UserProfilePage() {
   const [loadError, setLoadError] = useState(false);
   const [viewerId, setViewerId] = useState("");
   const [viewerRole, setViewerRole] = useState("child");
+  const [showPoints, setShowPoints] = useState(true);
+  const [showCompetitive, setShowCompetitive] = useState(true);
   // Photo editor: null = closed, otherwise the draft URL.
   const [photoDraft, setPhotoDraft] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState("");
@@ -87,6 +113,8 @@ export default function UserProfilePage() {
       .then((viewer) => {
         setViewerId(viewer.userId);
         setViewerRole(viewer.role);
+        setShowPoints(viewer.showPoints);
+        setShowCompetitive(viewer.showCompetitive);
         return fetch(`/api/profile/${userId}?householdId=${viewer.householdId}`, { credentials: "include" });
       })
       .then((res) => {
@@ -99,6 +127,7 @@ export default function UserProfilePage() {
         setUser(view.user);
         setStats(view.stats);
         setCompletions(view.completions);
+        setPoints(view.points);
         setOpenJobs(Array.isArray(data.jobs) ? data.jobs : []);
         setBacklog(data.backlog ?? null);
         setNowMs(now);
@@ -243,11 +272,26 @@ export default function UserProfilePage() {
             </div>
 
             {/* Total Points Badge */}
-            <Badge status="points" className="text-lg px-5 py-2">
-              <Star size={16} fill="currentColor" />
-              {stats.totalPoints.toLocaleString()} pts
-            </Badge>
+            {showPoints && (
+              <Badge
+                status={points.negative ? "warning" : "points"}
+                className="text-lg px-5 py-2"
+              >
+                <Star size={16} fill="currentColor" />
+                {stats.totalPoints.toLocaleString()} pts
+              </Badge>
+            )}
           </div>
+
+          {showPoints && points.negative && (
+            <p className="relative mt-4 rounded-xl bg-ink/20 px-4 py-2 text-sm font-bold">
+              Negative balance: this member owes {Math.abs(stats.totalPoints)} pts
+              {points.forgivenTotal > 0
+                ? ` (${points.forgivenTotal} pts of debt forgiven so far)`
+                : ""}
+              .
+            </p>
+          )}
 
           {/* Streak Bar */}
           {stats.streakDays > 0 && (
@@ -262,14 +306,26 @@ export default function UserProfilePage() {
         </div>
 
         {/* Stats Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           {/* Total Points */}
-          <StatCard 
-            icon={<Trophy size={24} />}
-            label="Total Points"
-            value={stats.totalPoints.toLocaleString()}
-            accent="coral"
-          />
+          {showPoints && (
+            <StatCard 
+              icon={<Trophy size={24} />}
+              label="Total Points"
+              value={stats.totalPoints.toLocaleString()}
+              accent="coral"
+            />
+          )}
+
+          {/* Helper Earnings: fees paid to this member for assigning/verifying */}
+          {showPoints && (
+            <StatCard
+              icon={<HandCoins size={24} />}
+              label="Helper Earnings"
+              value={points.helperEarnings}
+              accent="teal"
+            />
+          )}
 
           {/* Jobs Completed */}
           <StatCard 
@@ -280,12 +336,14 @@ export default function UserProfilePage() {
           />
 
           {/* Avg Points / Job */}
-          <StatCard 
-            icon={<Star size={24} />}
-            label="Avg / Job"
-            value={stats.averagePointsPerJob.toFixed(1)}
-            accent="sunny"
-          />
+          {showPoints && (
+            <StatCard 
+              icon={<Star size={24} />}
+              label="Avg / Job"
+              value={stats.averagePointsPerJob.toFixed(1)}
+              accent="sunny"
+            />
+          )}
 
           {/* Longest Streak */}
           <StatCard 
@@ -305,15 +363,15 @@ export default function UserProfilePage() {
             </div>
             {openJobs.length > 0 && (
               <Card accent="teal" className="p-3">
-                <JobRows jobs={openJobs} />
+                <JobRows jobs={openJobs} showPoints={showPoints} />
               </Card>
             )}
-            <BacklogSection backlog={backlog} />
+            <BacklogSection backlog={backlog} showPoints={showPoints} />
           </section>
         )}
 
         {/* Weekly Trend */}
-        {weekTrend !== 0 && (
+        {showPoints && weekTrend !== 0 && (
           <Card accent={weekTrend > 0 ? "teal" : "grape"} className="p-4 flex items-center justify-between">
             <div className="flex items-center gap-2">
               {weekTrend > 0 ? (
@@ -329,7 +387,7 @@ export default function UserProfilePage() {
         )}
 
         {/* 7-Day Activity Chart */}
-        {completions.length > 0 && (
+        {showPoints && completions.length > 0 && (
           <section className="space-y-4">
             <div className="flex items-center gap-2 mb-2">
               <BarChart3 size={20} className="text-sunny" />
@@ -358,7 +416,7 @@ export default function UserProfilePage() {
         )}
 
         {/* Category Breakdown */}
-        {categoryBreakdown.length > 0 && (
+        {showPoints && categoryBreakdown.length > 0 && (
           <section className="space-y-4">
             <div className="flex items-center gap-2 mb-2">
               <Star size={20} className="text-grape" />
@@ -386,7 +444,7 @@ export default function UserProfilePage() {
         )}
 
         {/* Points History Timeline */}
-        {completions.length > 0 && (
+        {showPoints && completions.length > 0 && (
           <section className="space-y-4">
             <div className="flex items-center gap-2 mb-2">
               <Clock size={20} className="text-teal" />
@@ -417,9 +475,11 @@ export default function UserProfilePage() {
                     </div>
 
                     {/* Points */}
-                    <Badge status="points">
-                      +{completion.points} pts
-                    </Badge>
+                    {shouldShowPointsBadge(completion.points) && (
+                      <Badge status="points">
+                        +{completion.points} pts
+                      </Badge>
+                    )}
                   </div>
                 ))}
 
@@ -434,7 +494,72 @@ export default function UserProfilePage() {
           </section>
         )}
 
-        {/* Badges/achievements Section */}
+        {/* Points Activity: the ledger behind the balance (P4b-ii) */}
+        {showPoints && points.ledger.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex items-center gap-2 mb-2">
+              <HandCoins size={20} className="text-grape" />
+              <h3 className="font-display text-xl font-bold text-ink">Points Activity</h3>
+            </div>
+
+            <Card accent="grape" className="p-6">
+              {points.forgivenTotal > 0 && (
+                <p className="mb-4 rounded-xl bg-grape/10 px-4 py-2 text-sm font-bold text-ink">
+                  {points.forgivenTotal} pts of debt forgiven
+                  {points.amnestyTotal > 0 && points.forgivenessTotal > 0
+                    ? ` (${points.amnestyTotal} amnesty, ${points.forgivenessTotal} forgiveness)`
+                    : ""}
+                  .
+                </p>
+              )}
+              <div className="space-y-3">
+                {points.ledger.map((row) => {
+                  const label = LEDGER_KIND_LABELS[row.kind as LedgerKind] ?? row.kind;
+                  const forgiven = isForgivenessKind(row.kind);
+                  return (
+                    <div key={row.id} className="flex items-center gap-3">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-bold text-ink">{label}</p>
+                          {forgiven && (
+                            <Badge status="info" className="text-[10px] px-2 py-0.5">
+                              Forgiven
+                            </Badge>
+                          )}
+                          {row.cycle > 0 && (
+                            <span className="text-xs text-ink/40">cycle {row.cycle}</span>
+                          )}
+                        </div>
+                        <p className="text-xs text-ink/50 truncate">
+                          {row.createdAt
+                            ? new Date(row.createdAt).toLocaleDateString("en-US", {
+                                month: "short",
+                                day: "numeric",
+                                year: "numeric",
+                              })
+                            : ""}
+                          {row.note ? ` · ${row.note}` : ""}
+                          {row.source === "auto_forgiveness" ? " · automatic" : ""}
+                        </p>
+                      </div>
+                      <span
+                        className={cn(
+                          "text-sm font-bold",
+                          row.points < 0 ? "text-coral" : "text-teal",
+                        )}
+                      >
+                        {formatSignedPoints(row.points)} pts
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          </section>
+        )}
+
+        {/* Badges/achievements Section (competitive, hidden with the leaderboard) */}
+        {showCompetitive && (
         <section className="space-y-4">
           <div className="flex items-center gap-2 mb-2">
             <Award size={20} className="text-bubblegum" />
@@ -467,6 +592,7 @@ export default function UserProfilePage() {
             </div>
           </Card>
         </section>
+        )}
       </main>
 
       {photoDraft !== null && (

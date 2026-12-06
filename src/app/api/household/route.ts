@@ -5,6 +5,7 @@ import { slugify } from "@/lib/slugify";
 import { error } from "@/lib/logger.server";
 import { createDevSession, setDevSessionCookie, verifyDevSession } from "@/lib/dev-auth";
 import { verifyAuth, extractUserId } from "@/lib/auth";
+import { ensureHouseholdPointsSettings } from "@/lib/points/settings";
 
 /**
  * GET /api/household?id=<id>
@@ -104,6 +105,8 @@ async function POST(request: NextRequest) {
     await rawDb.prepare(
       `INSERT INTO households (id, name, slug, week_start_day, teams_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, false, ?, ?)`
     ).run(householdId, body.name, slug, body.weekStartDay ?? 0, now, now);
+
+    await ensureHouseholdPointsSettings(rawDb, householdId);
 
     // Associate the current user with this household
     await rawDb

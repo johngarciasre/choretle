@@ -17,6 +17,7 @@ interface Profile {
 
 interface Leaderboard {
   household: { name: string };
+  enabled?: boolean;
   members: { user: { id: string; name: string; avatarUrl: string | null }; points: number; streakDays: number }[];
 }
 
@@ -200,7 +201,7 @@ export default function ProfilesPage() {
           </div>
         )}
 
-        {board && board.members.length > 0 ? (
+        {board && board.enabled !== false && board.members.length > 0 ? (
           <section className="mt-12" aria-label="Leaderboard">
             <h2 className="font-display text-xl font-bold text-ink">This week</h2>
             <ol className="mt-3 space-y-2">

@@ -4,6 +4,7 @@ import { getSupabaseMiddlewareClient } from "@/lib/supabase";
 import { setDevSessionCookie, verifyDevSession, DEV_COOKIE_NAME } from "@/lib/dev-auth";
 import { getDb } from "@/db";
 import { getMembership } from "@/lib/membership";
+import { ensureHouseholdPointsSettings } from "@/lib/points/settings";
 import { error } from "@/lib/logger.server";
 
 function hasSupabaseConfig(): boolean {
@@ -25,6 +26,7 @@ async function createHousehold(name: string): Promise<string> {
        values (?, ?, ?, 0, false, ?, ?)`,
     )
     .run(householdId, `${name || "My"}'s Household`, householdId, now, now);
+  await ensureHouseholdPointsSettings(db, householdId);
   return householdId;
 }
 

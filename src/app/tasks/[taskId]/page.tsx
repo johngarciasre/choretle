@@ -7,13 +7,14 @@ import { TagPill, Button } from "@/components/ui";
 import { ScheduleEditor } from "@/components/ScheduleEditor";
 import { X, Trash2, Edit } from "lucide-react";
 import { error } from "@/lib/logger";
+import { formatPoints, isNoPoints, shouldShowPointsBadge } from "@/lib/points/display";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
 interface Task {
   id: string;
   name: string;
   description: string;
-  points: number;
+  points: number | null;
   icon?: string;
   archtype?: string;
   isActive?: boolean;
@@ -47,7 +48,7 @@ interface Subtask {
 interface TaskFormData {
   name: string;
   description: string;
-  points: number;
+  points: number | null;
   verifyRequired: boolean;
   tagIds: string[];
   schedule: Schedule | null;
@@ -116,7 +117,7 @@ export default function TaskPage() {
   const [formData, setFormData] = useState<TaskFormData>({
     name: "",
     description: "",
-    points: 10,
+    points: null,
     verifyRequired: false,
     tagIds: [],
     schedule: null,
@@ -125,10 +126,17 @@ export default function TaskPage() {
   // New subtask form state
   const [newSubtaskName, setNewSubtaskName] = useState("");
   const [newSubtaskPoints, setNewSubtaskPoints] = useState(0);
+  const [showPoints, setShowPoints] = useState(true);
 
   useEffect(() => {
     if (!taskId) return;
     if (typeof window !== "undefined") document.title = "Choretle - Task Details";
+    fetch("/api/auth/me", { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((auth) => {
+        if (auth) setShowPoints(Boolean(auth.pointsEnabled));
+      })
+      .catch(() => {});
     Promise.all([fetchTask(taskId), fetchTags(), fetchSubtasks(taskId)]).then(([taskData, tagsData, subtasksData]) => {
       if (taskData) {
         setTask(taskData);
@@ -295,7 +303,11 @@ export default function TaskPage() {
           )}
 
           <div className="flex items-center gap-4">
-            <Badge status="points">{task.points} pts</Badge>
+            {showPoints && isNoPoints(task.points) ? (
+              <span className="text-sm text-ink/60">{formatPoints(task.points)}</span>
+            ) : showPoints && shouldShowPointsBadge(task.points) ? (
+              <Badge status="points">{formatPoints(task.points)}</Badge>
+            ) : null}
             {task.archtype && (
               <Badge status="neutral" className="text-xs px-2 py-0.5">{task.archtype}</Badge>
             )}
@@ -326,7 +338,7 @@ export default function TaskPage() {
                     <span className="w-2 h-2 rounded-full bg-grape flex-shrink-0" />
                     <div>
                       <span className="font-medium text-ink">{subtask.name}</span>
-                      {subtask.points > 0 && (
+                      {showPoints && subtask.points > 0 && (
                         <Badge status="points" className="ml-2 text-xs">{subtask.points} pts</Badge>
                       )}
                     </div>
@@ -422,10 +434,20 @@ export default function TaskPage() {
                   id="task-points"
                   type="number"
                   min={0}
-                  value={formData.points}
-                  onChange={(e) => setFormData(prev => ({ ...prev, points: parseInt(e.target.value) || 0 }))}
+                  value={formData.points ?? ""}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === "") {
+                      setFormData(prev => ({ ...prev, points: null }));
+                    } else {
+                      const value = Number(raw);
+                      if (Number.isFinite(value)) setFormData(prev => ({ ...prev, points: value }));
+                    }
+                  }}
+                  placeholder="No points"
                   className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none"
                 />
+                <p className="mt-1 text-sm text-ink/60">Leave blank for a task worth no points.</p>
               </div>
 
               <div>

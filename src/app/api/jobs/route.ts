@@ -2,9 +2,13 @@ import { withTenant } from "@/lib/with-tenant";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
-import { verifyAuth, canAuthor } from "@/lib/auth";
+import { verifyAuth, canAuthor, canApprove, isRestrictedSession } from "@/lib/auth";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
+import { advanceJobStatus } from "@/lib/jobAssignment";
+import { applyReview } from "@/lib/review";
+import { resolveJobPoints } from "@/lib/points/score";
+import { loadPricingContext, pricingFor, priceForUser } from "@/lib/points/pricing";
 
 /** A list is only usable when it belongs to the caller's household. */
 async function listBelongsToHousehold(rawDb: any, listId: string, householdId: string): Promise<boolean> {
@@ -96,22 +100,29 @@ async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Database not available" }, { status: 503 });
     }
 
+    // Authoring is leader-only, adult session only. Authorize before any write:
+    // creating a one-off also creates the household's hidden list.
+    if (!canAuthor(auth)) {
+      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+    }
+
+    // Either branch may name an assignee, and it must be one of ours. Validate
+    // before the one-off branch writes the hidden list.
+    if (body?.assignedTo) {
+      const member = await rawDb.prepare(
+        `SELECT user_id FROM memberships WHERE user_id = ? AND household_id = ?`
+      ).get(body.assignedTo, auth.householdId);
+      if (!member) {
+        return NextResponse.json({ error: "assignedTo must be a member of your household" }, { status: 400 });
+      }
+    }
+
     // No listId means a one-off chore, created directly instead of by a slate.
+    const forList = Boolean(body?.listId);
     let listId = body?.listId as string | undefined;
     if (!listId) {
-      if (!canAuthor(auth)) {
-        return NextResponse.json({ error: "Parent access required" }, { status: 403 });
-      }
       if (!String(body?.name || "").trim()) {
         return NextResponse.json({ error: "name is required" }, { status: 400 });
-      }
-      if (body?.assignedTo) {
-        const member = await rawDb.prepare(
-          `SELECT user_id FROM memberships WHERE user_id = ? AND household_id = ?`
-        ).get(body.assignedTo, auth.householdId);
-        if (!member) {
-          return NextResponse.json({ error: "assignedTo must be a member of your household" }, { status: 400 });
-        }
       }
       if (body?.dueDate && isNaN(new Date(body.dueDate).getTime())) {
         return NextResponse.json({ error: "Invalid due date" }, { status: 400 });
@@ -121,28 +132,64 @@ async function POST(request: NextRequest) {
       return NextResponse.json({ error: "List not found" }, { status: 404 });
     }
 
+    // Adding a chore to a generated list is authoring, exactly like creating a
+    // one-off; the check above already refused anyone who cannot author.
     // A job may point at a slate task, and that task must belong to this household.
-    if (body.slateTaskId && !await rawDb.prepare(
-      `SELECT st.id FROM slate_tasks st JOIN slates s ON s.id = st.slate_id WHERE st.id = ? AND s.household_id = ?`
-    ).get(body.slateTaskId, auth.householdId)) {
-      return NextResponse.json({ error: "slateTaskId must belong to your household" }, { status: 400 });
+    let slateTaskPoints: number | null = null;
+    if (body.slateTaskId) {
+      const slateTask = await rawDb.prepare(
+        `SELECT COALESCE(st.points_override, t.points, 0) AS points
+           FROM slate_tasks st
+           JOIN tasks t ON t.id = st.task_id
+           JOIN slates s ON s.id = st.slate_id
+          WHERE st.id = ? AND s.household_id = ?`
+      ).get(body.slateTaskId, auth.householdId) as any;
+      if (!slateTask) {
+        return NextResponse.json({ error: "slateTaskId must belong to your household" }, { status: 400 });
+      }
+      slateTaskPoints = Number(slateTask.points) || 0;
     }
 
     const now = new Date().toISOString();
     const jobId = `job-${crypto.randomUUID()}`;
-    const points = Number.isFinite(Number(body.points)) ? Math.trunc(Number(body.points)) : 0;
+    // A list job attached to a slate task takes that task's points; the client
+    // is never trusted with them. An ad-hoc job added to a leader's list, and a
+    // one-off even when linked to a slate task, keep the leader's explicit
+    // amount: §2.1 lets a one-off change that occurrence's base, and this path
+    // is canAuthor-gated.
+    const slateTaskId = body.slateTaskId || null;
+    const assignedTo = body.assignedTo || null;
+    const pointsBase = forList && slateTaskId
+      ? slateTaskPoints ?? 0
+      : Number.isFinite(Number(body.points)) ? Math.trunc(Number(body.points)) : 0;
+
+    // The manual path snapshots its pricing like generation does. A pool job has
+    // no assignee, so no adjustment or boost can apply to it.
+    const pricing = await loadPricingContext(
+      rawDb,
+      auth.householdId,
+      slateTaskId ? [slateTaskId] : [],
+    );
+    const price = pricingFor(pricing)(slateTaskId ?? "", assignedTo);
+    const points = resolveJobPoints(pointsBase, price.adjustment, price.boostPct);
 
     await rawDb.prepare(
-      `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, description, points, status, due_date, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`
+      `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, assigned_by, name, description,
+                         points, points_base, points_adjustment, points_bonus_pct,
+                         status, due_date, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`
     ).run(
       jobId,
       listId,
-      body.slateTaskId || null,
-      body.assignedTo || null,
+      slateTaskId,
+      assignedTo,
+      auth.userId,
       body.name || "",
       body.description || null,
       points,
+      pointsBase,
+      price.adjustment,
+      price.boostPct,
       body.dueDate ? new Date(body.dueDate).toISOString() : null,
       now,
       now,
@@ -174,14 +221,81 @@ async function PUT(request: NextRequest) {
     }
 
     const job = await rawDb.prepare(
-      `SELECT j.* FROM jobs j JOIN lists l ON j.list_id = l.id WHERE j.id = ? AND l.household_id = ?`
+      `SELECT j.*, l.household_id FROM jobs j JOIN lists l ON j.list_id = l.id WHERE j.id = ? AND l.household_id = ?`
     ).get(body.id, auth.householdId) as any;
     if (!job) return NextResponse.json({ error: "Job not found" }, { status: 404 });
+
+    // Writes stay personal: a restricted session may not move another member's
+    // chore through the legacy collection route either.
+    if (isRestrictedSession(auth) && job.assigned_to && job.assigned_to !== auth.userId) {
+      return NextResponse.json({ error: "Job not found" }, { status: 404 });
+    }
 
     if (!canTransition(job.status, body.status)) {
       return NextResponse.json(
         { error: `Invalid status change from "${job.status}" to "${body.status}"` },
         { status: 400 },
+      );
+    }
+
+    const now = new Date().toISOString();
+
+    // F1: a pool job never reaches `under_review` or `done` unowned. This route
+    // has no assignee field, so a leader must use the picker (409); a restricted
+    // session taking the work is claimed to themselves, re-priced, and then the
+    // submission proceeds. A restricted `done` falls through to `completeJob`,
+    // which owns the same claim. An already-assigned job keeps the old rules.
+    if (!job.assigned_to && (body.status === "under_review" || body.status === "done")) {
+      if (body.status === "under_review") {
+        if (canAuthor(auth)) {
+          return NextResponse.json(
+            { error: "Choose an assignee before submitting or completing this pool chore." },
+            { status: 409 },
+          );
+        }
+        const price = await priceForUser(rawDb, auth.householdId, job, auth.userId);
+        const claimed = await rawDb.prepare(
+          `UPDATE jobs
+              SET assigned_to = ?, assigned_by = ?,
+                  points_adjustment = ?, points_bonus_pct = ?,
+                  points = ?, updated_at = ?
+            WHERE id = ? AND assigned_to IS NULL AND status = ?`,
+        ).run(
+          auth.userId,
+          auth.userId,
+          price.adjustment,
+          price.boostPct,
+          price.points,
+          now,
+          body.id,
+          job.status,
+        );
+        if (claimed.changes === 0) {
+          return NextResponse.json(
+            { error: "This chore changed while you were editing; refresh and try again." },
+            { status: 409 },
+          );
+        }
+        job.assigned_to = auth.userId;
+        job.assigned_by = auth.userId;
+        job.points_adjustment = price.adjustment;
+        job.points_bonus_pct = price.boostPct;
+        job.points = price.points;
+      } else if (canAuthor(auth)) {
+        return NextResponse.json(
+          { error: "Choose an assignee before submitting or completing this pool chore." },
+          { status: 409 },
+        );
+      }
+    }
+
+    // Chores that need verification can only be closed by a parent, exactly as
+    // `PUT /api/jobs/[jobId]` enforces. Without this the legacy collection route
+    // was the one way a restricted session could bypass the approval gate.
+    if (body.status === "done" && job.verify_required && !canApprove(auth)) {
+      return NextResponse.json(
+        { error: "This chore needs a parent to approve it before it can be marked done." },
+        { status: 403 },
       );
     }
 
@@ -196,8 +310,67 @@ async function PUT(request: NextRequest) {
       return NextResponse.json(completed.job);
     }
 
-    await rawDb.prepare(`UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?`)
-      .run(body.status, new Date().toISOString(), body.id);
+    // Send Back is a decision, not a bare status change: resolve the pending
+    // completion proposal through the one writer, exactly as the job route
+    // does. A bare write would leave a stale pending row, and the next
+    // resubmission's `ON CONFLICT DO NOTHING` would keep paying the old asker.
+    if (job.status === "under_review" && body.status === "doing") {
+      const pending = (await rawDb
+        .prepare(
+          `SELECT id, requested_by FROM reviews WHERE job_id = ? AND kind = 'completion' AND status = 'pending'`,
+        )
+        .get(body.id)) as any;
+      if (pending) {
+        const decision = await applyReview(pending.id, "rejected", {
+          actorId: auth.userId,
+          source: auth.userId === pending.requested_by ? "requester" : "leader",
+          reason: "sent back",
+        });
+        if (decision.applied) {
+          const refreshed = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(body.id) as any;
+          return NextResponse.json(refreshed);
+        }
+        // Raced: somebody decided the row first. Fall through to the guarded
+        // advance, which answers 409 against the now-changed job.
+      }
+    }
+
+    // Re-assert the status read above: a job that completed or was retired in
+    // between must not be moved back open by a stale request.
+    const advanced = await advanceJobStatus(rawDb, body.id, job.status, body.status, now);
+    if (!advanced) {
+      return NextResponse.json(
+        { error: "This chore changed while you were editing; refresh and try again." },
+        { status: 409 },
+      );
+    }
+
+    // The legacy collection route must leave the same audit trail as the job
+    // route: the submitter of an `under_review` job is read back from here when
+    // a legacy submission has no completion review.
+    if (body.status !== job.status) {
+      await rawDb.prepare(
+        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(
+        `jh-${crypto.randomUUID()}`,
+        body.id,
+        `status_${job.status}_to_${body.status}`,
+        `Status changed from ${job.status} to ${body.status}`,
+        auth.userId,
+        now,
+      );
+    }
+
+    // A submission is reviewable through this route too: without the queue row,
+    // the auto-claim above would leave the work with no reviewer to approve.
+    // `ON CONFLICT DO NOTHING` mirrors the job route's resubmission guard.
+    if (body.status === "under_review") {
+      await rawDb.prepare(
+        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, status, created_at, updated_at)
+         VALUES (?, ?, ?, 'completion', ?, 'pending', ?, ?)
+         ON CONFLICT DO NOTHING`,
+      ).run(`rev-${crypto.randomUUID()}`, job.household_id, body.id, auth.userId, now, now);
+    }
 
     const updated = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(body.id) as any;
     return NextResponse.json(updated);

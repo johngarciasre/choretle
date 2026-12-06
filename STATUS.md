@@ -2,27 +2,28 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
-**As of 2 Dec 2026 (UTC):** ownership, takeovers and the review queue **P0–P5 are complete and
-reviewed; the plan is complete and merged to `main`** (`b76c75e`). `main` now includes the baseline
-commits that fixed its red suite and anchored the week fixtures; `production` is untouched. P5
-ships the queue: a flat camelCase contract gated to adult approvers, kind tabs and all five status
-filters, a reject note in history, requester Withdraw on the job page, completion decisions through
-`PUT /api/reviews`, and completion rates leader-only in both the API and the reports page. P4 ships
-expiry-before-retirement and the retirement freeze; P3 ships owner release. One user-facing seam is
-recorded, not built: no UI calls `POST /api/jobs/[jobId]/takeover`, so a person still cannot ask to
-take a chore from a screen (the plan's §10 listed no ask button).
+**As of 5 Dec 2026 (UTC):** the points economy **P0–P5 is complete and reviewed on
+`feat/points-economy`** (head `f77a68f`), **not merged**; `production` is untouched. It ships the
+ledger as the source of truth (`points_total` is a cache rebuilt from it), optional points with
+per-user adjustments and per-member boost, completion/loss/verification fees, loss and
+un-completion penalties, negative balances with amnesty/forgiveness, un-completion cycles,
+household settings including the destructive points-off reset, the UI, and transaction links. The
+ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
+context, not this branch's change set.
 
-Both projects are archived. The completed design/handoff documents are under
-`docs/agents/archive/` (with the plan files at `/home/fezzik/.opencode/plan/archive/`); nothing
-there is live guidance. The live documents are:
+The points-economy plan is at `/home/fezzik/.opencode/plan/points-economy-plan.md`; it is **not yet
+archived**. The earlier completed design/handoff documents are under `docs/agents/archive/` (with
+their plan files at `/home/fezzik/.opencode/plan/archive/`); nothing there is live guidance. The
+live documents are:
 
 - What is unverified or deferred: `docs/agents/gaps.md`.
 - What to do next: `docs/agents/next.md`.
 
 ## Test suite
 
-**602 tests across 48 files on `main`.** Green in the pinned `America/Los_Angeles` and in
-`Asia/Tokyo`. `npm run build` clean apart from three known Turbopack warnings (see gaps).
+**905 tests across 74 files on `feat/points-economy`.** Green in the pinned
+`America/Los_Angeles` and in `Asia/Tokyo`. `npm run build` clean apart from three known Turbopack
+warnings (see gaps).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
 rotation, scoring, transitions, streaks, the day boundary, backlog split).
@@ -44,8 +45,27 @@ Triggers: `src/instrumentation.ts` (startup + every 15 minutes, behind `SCHEDULE
 `POST /api/internal/tick` (shared secret), `POST /api/schedules/tick` ("Generate now", leader), and
 any slate/rotation edit (reconcile).
 
+## Points economy, in one screen
+
+| Piece | Where | What it does |
+|---|---|---|
+| Ledger + award helper | `src/lib/points/award.ts` → `awardPoints()` | The only ledger writer; inserts the row and updates `points_total` in one transaction (caller or its own) |
+| Scoring | `src/lib/points/score.ts` | `resolveJobPoints` (base + adjustment + boost), assignment/verification fees, loss and un-completion penalties |
+| Settings | `src/lib/points/settings.ts` | Stored switches/rates + the effective read that folds `leaderboard_enabled` off while points are off; `ensureHouseholdPointsSettings` |
+| Completion | `src/lib/jobCompletion.ts` → `completeJob()` | The single "done" writer; pays work + the completion assignment fee through the helper (verification fees stay review-only) |
+| Loss | `src/lib/jobLoss.ts` → `resolveLostJob()` | The single loss writer; loss assignment fee and penalty per reason |
+| Review | `src/lib/review.ts` → `applyReview()` | Decides a completion; the verification fee is paid only through `PUT /api/reviews` (`viaReviewEndpoint`) |
+| Un-completion | `src/lib/jobUncompletion.ts` → `uncompleteJob()` | `done` → `doing` in the next cycle, reversals, optional penalties, MRU update |
+| Amnesty / forgiveness | `src/lib/points/forgiveness.ts`, `src/lib/points/coverage.ts` | `forgivePoints()`; coverage allocates against debits oldest first, never mints, can never refund twice |
+| Settings / points-off | `src/app/api/household/[householdId]/points-settings/route.ts` | Leader-only; points-off needs an explicit confirmation and deletes the household ledger, links and totals in one transaction |
+| Transaction links | `db/migrations/008_points_ledger_links.sql` | `previous_transaction_id` for a single backref; `points_ledger_links` for amnesty/forgiveness covering several debits |
+
 ## Recent history worth keeping
 
+- **Points economy P0–P5** is complete and reviewed on `feat/points-economy` at `f77a68f`, **not
+  merged**: P0 safety, P1 schema/scoring/settings/ledger, P2 completion/loss/fees/penalties/
+  negative/amnesty/forgiveness, P3 un-completion cycles, P4 UI/settings/points-off, P5
+  links/docs/seed. The plan is `/home/fezzik/.opencode/plan/points-economy-plan.md` (not archived).
 - **Ownership/reviews P0–P5** are complete and merged to `main` at `b76c75e` (P0 schema + single
   writer, P1 completions, P2 takeovers, P3 owner release, P4 expiry + retirement freeze, P5
   queue/docs/seed); `production` untouched. The remaining seams are in `docs/agents/next.md` §4.
@@ -58,6 +78,6 @@ any slate/rotation edit (reconcile).
 
 ## `production`
 
-Local and `origin/production` are both at `de86dba`, far behind `main` (it predates all of the
-chore-generation work). It is a read-only mirror: **never write to it**, local or remote. Promotion is
-a human action on GitHub.
+Local and `origin/production` are both at `de86dba`, far behind `main` and
+`feat/points-economy` (it predates all of the chore-generation and points work). It is a read-only
+mirror: **never write to it**, local or remote. Promotion is a human action on GitHub.

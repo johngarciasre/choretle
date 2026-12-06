@@ -127,6 +127,12 @@ async function DELETE(request: NextRequest, { params }: { params: Promise<{ slat
     }
 
     // Delete associated entries first (no FK cascades in the SQLite schema)
+    // Adjustments have no FK at all, so their rows are removed while the
+    // slate-task ids still exist.
+    await rawDb.prepare(
+      `DELETE FROM slate_task_user_adjustments
+        WHERE slate_task_id IN (SELECT id FROM slate_tasks WHERE slate_id = ?)`,
+    ).run(slateId);
     await rawDb.prepare(`DELETE FROM slate_tasks WHERE slate_id = ?`).run(slateId);
     await rawDb.prepare(`DELETE FROM slate_tags WHERE slate_id = ?`).run(slateId);
     await rawDb.prepare(`DELETE FROM rotations WHERE slate_id = ?`).run(slateId);

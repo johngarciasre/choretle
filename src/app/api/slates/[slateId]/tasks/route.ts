@@ -48,7 +48,33 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
     }
 
     const body = await request.json();
-    const { explicitTaskIds, autoIncludeTagIds } = body as { explicitTaskIds?: string[]; autoIncludeTagIds?: string[] };
+    const { explicitTaskIds, autoIncludeTagIds, pointsOverrides } = body as {
+      explicitTaskIds?: string[];
+      autoIncludeTagIds?: string[];
+      pointsOverrides?: Record<string, number | null>;
+    };
+
+    // A per-task override is optional. `null` inherits the task points and `0`
+    // is an explicit zero, so presence is what decides whether to write it.
+    if (pointsOverrides !== undefined) {
+      if (pointsOverrides === null || typeof pointsOverrides !== "object" || Array.isArray(pointsOverrides)) {
+        return NextResponse.json({ error: "pointsOverrides must be an object" }, { status: 400 });
+      }
+      for (const [taskId, value] of Object.entries(pointsOverrides)) {
+        if (!(explicitTaskIds || []).includes(taskId)) {
+          return NextResponse.json(
+            { error: "pointsOverrides keys must be explicit task ids" },
+            { status: 400 },
+          );
+        }
+        if (value !== null && !(typeof value === "number" && Number.isFinite(value))) {
+          return NextResponse.json(
+            { error: "pointsOverrides values must be null or finite numbers" },
+            { status: 400 },
+          );
+        }
+      }
+    }
 
     // Every referenced task/tag must belong to the same household.
     for (const taskId of explicitTaskIds || []) {
@@ -76,6 +102,9 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
       const existingByTask = new Set(existing.map((row: any) => row.task_id));
 
       const deleteStmt = await rawDb.prepare(`DELETE FROM slate_tasks WHERE slate_id = ? AND task_id = ?`);
+      const deleteAdjustmentsStmt = await rawDb.prepare(
+        `DELETE FROM slate_task_user_adjustments WHERE slate_task_id = ?`,
+      );
       const insertStmt = await rawDb.prepare(
         `INSERT INTO slate_tasks (id, slate_id, task_id, points_override, "order") VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (slate_id, task_id) DO NOTHING`,
@@ -83,19 +112,39 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
       const orderStmt = await rawDb.prepare(
         `UPDATE slate_tasks SET "order" = ? WHERE slate_id = ? AND task_id = ?`,
       );
+      const overrideStmt = await rawDb.prepare(
+        `UPDATE slate_tasks SET points_override = ? WHERE slate_id = ? AND task_id = ?`,
+      );
+      const overridePresent = (taskId: string): boolean =>
+        pointsOverrides !== undefined &&
+        pointsOverrides !== null &&
+        Object.prototype.hasOwnProperty.call(pointsOverrides, taskId);
+      const overrideValue = (taskId: string): number | null => {
+        const value = pointsOverrides![taskId];
+        return value === null ? null : Math.trunc(value);
+      };
 
       for (const row of existing) {
-        if (!desiredSet.has(row.task_id)) await deleteStmt.run(slateId, row.task_id);
+        if (!desiredSet.has(row.task_id)) {
+          // The adjustment table has no FK: delete its rows while the slate-task
+          // id is still known, or they leak forever.
+          await deleteAdjustmentsStmt.run(row.id);
+          await deleteStmt.run(slateId, row.task_id);
+        }
       }
 
       let order = 0;
       for (const taskId of desired) {
         if (existingByTask.has(taskId)) {
-          // Existing row: only its position moves, so `points_override` and the
-          // jobs that reference the id survive.
+          // Existing row: its position moves, and its override only changes when
+          // the request named it — a reorder must not clear it.
           await orderStmt.run(order, slateId, taskId);
+          if (overridePresent(taskId)) {
+            await overrideStmt.run(overrideValue(taskId), slateId, taskId);
+          }
         } else {
-          await insertStmt.run(`stask-${slateId}-${taskId}`, slateId, taskId, null, order);
+          const initialOverride = overridePresent(taskId) ? overrideValue(taskId) : null;
+          await insertStmt.run(`stask-${slateId}-${taskId}`, slateId, taskId, initialOverride, order);
         }
         order += 1;
       }
@@ -149,7 +198,8 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ slateId
 
     // Get explicit tasks for this slate using raw SQL
     const slateTasks = await rawDb.prepare(`
-      SELECT st.id as slate_task_id, st.task_id, t.id as task_id, t.name, t.description, t.points
+      SELECT st.id as slate_task_id, st.task_id, st.points_override, t.id as task_id,
+             t.name, t.description, t.points as task_points
       FROM slate_tasks st
       LEFT JOIN tasks t ON st.task_id = t.id
       WHERE st.slate_id = ?
@@ -167,9 +217,15 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ slateId
     return NextResponse.json({
       tasks: slateTasks.map((st: any) => ({
         id: st.task_id,
+        // The adjustments table keys on the slate-task row, so the editor needs
+        // it alongside the task id.
+        slateTaskId: st.slate_task_id,
         name: st.name,
         description: st.description,
-        points: st.points || 0,
+        // Resolved for display, raw for the editor: a `null` override inherits,
+        // a `0` override is an explicit zero.
+        points: st.points_override ?? st.task_points ?? 0,
+        pointsOverride: st.points_override ?? null,
         tagIds: [],
       })),
       explicitTaskIds,

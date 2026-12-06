@@ -91,6 +91,13 @@ async function historyFor(jobId: string): Promise<any[]> {
     .all(jobId)) as any[];
 }
 
+async function pointsOf(userId: string): Promise<number> {
+  const row = (await getDb()!
+    .prepare(`SELECT points_total FROM memberships WHERE user_id = ?`)
+    .get(userId)) as any;
+  return row?.points_total ?? 0;
+}
+
 // ─── The five behaviours of §8 ──────────────────────────────────────
 
 describe("reconcile on slate edit (§8)", () => {
@@ -185,6 +192,11 @@ describe("reconcile on slate edit (§8)", () => {
     await saveTasks(harness, slateId, taskIds);
 
     const trash = (await todayJobs(slateId)).find((job) => job.name === "Trash");
+    // Give it an owner with a nonzero balance, so a reset-to-zero is caught too.
+    const assignee = await addHouseholdMember(householdId, "child", "Owner");
+    await getDb()!.prepare(`UPDATE jobs SET assigned_to = ? WHERE id = ?`).run(assignee, trash.id);
+    await getDb()!.prepare(`UPDATE memberships SET points_total = 11 WHERE user_id = ?`).run(assignee);
+    expect(await pointsOf(assignee)).toBe(11);
     const started = await harness.invokeHandler(
       "/api/jobs/[jobId]",
       "PUT",
@@ -203,6 +215,14 @@ describe("reconcile on slate edit (§8)", () => {
       action: "lost",
       details: REMOVED_FROM_SLATE,
     });
+    // `removed_from_slate` is administrative: no penalty, no fee, no movement.
+    // 11 is seeded so a reset-to-zero would fail this assertion.
+    expect(await pointsOf(assignee)).toBe(11);
+
+    // A later edit that changes the task's points must not re-price lost work.
+    await getDb()!.prepare(`UPDATE tasks SET points = 99`).run();
+    await saveTasks(harness, slateId, [taskIds[1]]);
+    expect((await jobRow(trash.id)).points).toBe(trash.points);
   });
 
   it("never touches a done job, even when its task leaves the slate", async () => {
@@ -232,10 +252,16 @@ describe("reconcile on slate edit (§8)", () => {
 
     const row = await jobRow(trash.id);
     expect(row.status).toBe("done");
+    const originalPoints = row.points;
     const points = (await getDb()!
       .prepare(`SELECT points_total FROM memberships WHERE user_id = ? AND household_id = ?`)
       .get(userId, householdId)) as any;
     expect(points.points_total).toBe(2);
+
+    // A later edit that changes task points must not re-price done work.
+    await getDb()!.prepare(`UPDATE tasks SET points = 99`).run();
+    await saveTasks(harness, slateId, [taskIds[1]]);
+    expect((await jobRow(trash.id)).points).toBe(originalPoints);
   });
 
   it("is idempotent: a second reconcile adds, updates and removes nothing", async () => {
@@ -803,5 +829,90 @@ describe("reconcile: takeover decisions and UNTOUCHED (§9)", () => {
       lost: 0,
     });
     expect(await jobRow(job.id)).toBeUndefined();
+  });
+});
+
+describe("pricing snapshots on reconcile", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("re-prices an untouched todo row when adjustment or boost changes", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Dishes"] });
+    await getDb()!.prepare(`UPDATE tasks SET points = 10 WHERE id = ?`).run(taskIds[0]);
+    await saveTasks(harness, slateId, taskIds);
+    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: alice });
+
+    const st = (await getDb()!
+      .prepare(`SELECT id FROM slate_tasks WHERE slate_id = ? AND task_id = ?`)
+      .get(slateId, taskIds[0])) as any;
+    let job = (await todayJobs(slateId))[0];
+    expect(job).toMatchObject({ points_base: 10, points_adjustment: 0, points_bonus_pct: 0, points: 10 });
+
+    await getDb()!
+      .prepare(`INSERT INTO slate_task_user_adjustments (slate_task_id, user_id, adjustment) VALUES (?, ?, 5)`)
+      .run(st.id, alice);
+    await getDb()!
+      .prepare(`UPDATE memberships SET points_bonus_pct = 20 WHERE user_id = ? AND household_id = ?`)
+      .run(alice, householdId);
+
+    const priced = await saveTasks(harness, slateId, taskIds);
+    expect(priced.reconcile).toEqual({ added: 0, updated: 1, removed: 0, lost: 0 });
+    job = await jobRow(job.id);
+    expect(job).toMatchObject({
+      points_base: 10,
+      points_adjustment: 5,
+      points_bonus_pct: 20,
+      points: 18,
+    });
+
+    // Boost off re-prices to the boosted-disabled amount, keeping the adjustment.
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET boost_enabled = false WHERE household_id = ?`)
+      .run(householdId);
+    await saveTasks(harness, slateId, taskIds);
+    job = await jobRow(job.id);
+    expect(job).toMatchObject({ points_adjustment: 5, points_bonus_pct: 0, points: 15 });
+
+    // Clearing the adjustment returns to the base.
+    await getDb()!
+      .prepare(`UPDATE slate_task_user_adjustments SET adjustment = 0 WHERE slate_task_id = ? AND user_id = ?`)
+      .run(st.id, alice);
+    await saveTasks(harness, slateId, taskIds);
+    job = await jobRow(job.id);
+    expect(job).toMatchObject({ points_adjustment: 0, points: 10 });
+  });
+
+  it("does not re-price a doing, done or lost row", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId: alice } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Dishes"] });
+    await getDb()!.prepare(`UPDATE tasks SET points = 10 WHERE id = ?`).run(taskIds[0]);
+    await saveTasks(harness, slateId, taskIds);
+    await harness.invokeHandler("/api/rotations", "POST", { slateId, userId: alice });
+
+    const st = (await getDb()!
+      .prepare(`SELECT id FROM slate_tasks WHERE slate_id = ? AND task_id = ?`)
+      .get(slateId, taskIds[0])) as any;
+    const jobId = (await todayJobs(slateId))[0].id;
+
+    for (const status of ["doing", "done", "lost"]) {
+      await getDb()!.prepare(`UPDATE jobs SET status = ? WHERE id = ?`).run(status, jobId);
+      await getDb()!
+        .prepare(`UPDATE slate_task_user_adjustments SET adjustment = 9 WHERE slate_task_id = ? AND user_id = ?`)
+        .run(st.id, alice);
+      await saveTasks(harness, slateId, taskIds);
+
+      expect(await jobRow(jobId)).toMatchObject({
+        status,
+        points_base: 10,
+        points_adjustment: 0,
+        points: 10,
+      });
+    }
   });
 });
