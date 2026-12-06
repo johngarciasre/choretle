@@ -9,14 +9,19 @@
  * a day at the slate's `created_at`, and a literal week goes red once real time
  * moves past it.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { TestHarness } from "./integration/harness";
 import { resetDb, getDb } from "@/db";
-import { signInAndGetHousehold, clearGeneratedLists } from "./integration/fixtures";
+import {
+  signInAndGetHousehold,
+  clearGeneratedLists,
+  addHouseholdMember,
+} from "./integration/fixtures";
 import { generateForSlateDay } from "@/lib/slateAutoGen";
 import { markLostJobs, retireJob } from "@/lib/retirement";
 import { applyReview } from "@/lib/review";
-import { addDaysToLocalDate, calendarDateOf, todayIn } from "@/lib/schedule";
+import { runHouseholdDay } from "@/lib/tick";
+import { addDaysToLocalDate, calendarDateOf, startOfLocalDay, todayIn } from "@/lib/schedule";
 
 /** The fixture household is America/New_York; anchor on its next Tuesday. */
 function nextTuesday(): string {
@@ -661,5 +666,148 @@ describe("lost awareness on the existing surfaces", () => {
     expect(rangeStat.completionRate).toBe(100);
 
     expect((await jobRow(dayOne.created[0].id)).status).toBe("lost");
+  });
+});
+
+describe("retirement publishes the auto-approval notification (P1)", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  /** Noon of `localDate` in the fixture household's zone, far from a boundary. */
+  function noonOn(localDate: string, timezone = "America/New_York"): Date {
+    return new Date(startOfLocalDay(localDate, timezone).getTime() + 12 * 60 * 60 * 1000);
+  }
+
+  async function notificationsFor(householdId: string): Promise<any[]> {
+    return (await getDb()
+      .prepare(`SELECT * FROM notifications WHERE household_id = ? ORDER BY created_at`)
+      .all(householdId)) as any[];
+  }
+
+  async function eventsFor(householdId: string): Promise<any[]> {
+    return (await getDb()
+      .prepare(`SELECT * FROM notification_events WHERE household_id = ? ORDER BY created_at`)
+      .all(householdId)) as any[];
+  }
+
+  function payloadOf(event: any): Record<string, unknown> {
+    return typeof event.payload === "string" ? JSON.parse(event.payload) : event.payload;
+  }
+
+  /** Generate TUE, submit its only job for review, then generate WED (supersedes it). */
+  async function submittedJobSupersededByWED(harness: TestHarness, points = 5) {
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Wash car"], points);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    const jobId = dayOne.created[0].id;
+    for (const status of ["doing", "under_review"]) {
+      const moved = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status }, { jobId });
+      expect(moved.status).toBe(200);
+    }
+
+    await generateForSlateDay(slateId, householdId, WED);
+    return { householdId, userId, jobId };
+  }
+
+  it("publishes exactly one unread notification for the worker and none for anyone else", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    // A second member makes "none for anyone else" an assertion, not an assumption.
+    const otherId = await addHouseholdMember(householdId, "child", "Other");
+    const { slateId } = await slateWith(harness, {}, ["Wash car"], 5);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    const jobId = dayOne.created[0].id;
+    for (const status of ["doing", "under_review"]) {
+      const moved = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status }, { jobId });
+      expect(moved.status).toBe(200);
+    }
+    await generateForSlateDay(slateId, householdId, WED);
+
+    expect(await markLostJobs(householdId, WED)).toEqual({ lost: 0, autoApproved: 1 });
+
+    const rows = await notificationsFor(householdId);
+    expect(rows).toHaveLength(1);
+    const note = rows[0];
+    expect(note.recipient_user_id).toBe(userId);
+    expect(note.household_id).toBe(householdId);
+    expect(note.read_at).toBeNull();
+    expect(rows.some((row) => row.recipient_user_id === otherId)).toBe(false);
+
+    const events = await eventsFor(householdId);
+    expect(events).toHaveLength(1);
+    expect(events[0].type).toBe("job_auto_approved");
+    const payload = payloadOf(events[0]);
+    expect(payload.jobId).toBe(jobId);
+    expect(payload.reason).toBe("superseded");
+  });
+
+  it("does not duplicate the notification when the tick re-runs the same day", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId, jobId } = await submittedJobSupersededByWED(harness);
+
+    const first = await runHouseholdDay(householdId, WED, noonOn(WED));
+    expect(first.jobsAutoDone).toBe(1);
+    const second = await runHouseholdDay(householdId, WED, noonOn(WED));
+    expect(second.jobsAutoDone).toBe(0);
+
+    const rows = await notificationsFor(householdId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].recipient_user_id).toBe(userId);
+
+    const events = await eventsFor(householdId);
+    expect(events).toHaveLength(1);
+    expect(payloadOf(events[0]).jobId).toBe(jobId);
+  });
+
+  it("publishes nothing when the completion is not the first one (firstCompletion: false)", async () => {
+    const harness = new TestHarness();
+    const { householdId, userId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, {}, ["Wash car"], 5);
+    await addCast(harness, slateId, [userId]);
+
+    const dayOne = await generateForSlateDay(slateId, householdId, TUE);
+    const jobId = dayOne.created[0].id;
+    for (const status of ["doing", "under_review"]) {
+      const moved = await harness.invokeHandler("/api/jobs/[jobId]", "PUT", { status }, { jobId });
+      expect(moved.status).toBe(200);
+    }
+    // Already completed once: `completeJob` reports firstCompletion: false even
+    // though the row is still `under_review` and the transition succeeds.
+    await getDb()
+      .prepare(`UPDATE jobs SET completed_at = ? WHERE id = ?`)
+      .run(new Date().toISOString(), jobId);
+    await generateForSlateDay(slateId, householdId, WED);
+
+    expect((await markLostJobs(householdId, WED)).autoApproved).toBe(0);
+    expect(await notificationsFor(householdId)).toHaveLength(0);
+    expect(await eventsFor(householdId)).toHaveLength(0);
+  });
+
+  it("still completes and commits when the notification write fails (N4)", async () => {
+    const harness = new TestHarness();
+    const { householdId, jobId } = await submittedJobSupersededByWED(harness);
+
+    // Fail only the publisher's event insert; every other statement (retirement,
+    // completion, points, history) runs normally. The publisher catches the
+    // throw and returns an error, so `markLostJobs` must resolve as usual.
+    const db = getDb();
+    const original = db.prepare.bind(db);
+    const spy = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+      if (sql.includes("INSERT INTO notification_events")) throw new Error("notify down");
+      return original(sql);
+    }) as any);
+
+    try {
+      expect(await markLostJobs(householdId, WED)).toEqual({ lost: 0, autoApproved: 1 });
+      expect((await jobRow(jobId)).status).toBe("done");
+      expect(await notificationsFor(householdId)).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
