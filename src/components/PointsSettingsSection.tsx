@@ -28,8 +28,8 @@ interface Props {
 }
 
 type BooleanKey = {
-  [K in keyof HouseholdPointsSettings]: HouseholdPointsSettings[K] extends boolean ? K : never;
-}[keyof HouseholdPointsSettings];
+  [K in keyof PointsSettingsDraft]: PointsSettingsDraft[K] extends boolean ? K : never;
+}[keyof PointsSettingsDraft];
 
 const SWITCHES: BooleanKey[] = [
   "pointsEnabled",
