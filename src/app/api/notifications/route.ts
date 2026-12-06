@@ -21,6 +21,8 @@ import { isNotificationType } from "@/lib/notifications/registry";
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+/** Most ids a single mark-read POST may name; each one is a bind parameter. */
+const MAX_MARK_READ_IDS = 500;
 
 const FALLBACK: RenderedNotification = {
   title: "Notification",
@@ -165,6 +167,19 @@ async function POST(request: NextRequest) {
       return noCache(
         NextResponse.json(
           { error: "Provide markAllRead: true or a non-empty array of ids" },
+          { status: 400 },
+        ),
+      );
+    }
+
+    // A cap, because every id becomes a bind parameter in one `IN (...)`. The
+    // inbox page marks a page at a time, so a real caller is far below this;
+    // an oversized body is a bug or an abuse, and `markAllRead` is the honest
+    // way to clear everything.
+    if (!markAllRead && ids && ids.length > MAX_MARK_READ_IDS) {
+      return noCache(
+        NextResponse.json(
+          { error: `At most ${MAX_MARK_READ_IDS} ids per request; use markAllRead for everything` },
           { status: 400 },
         ),
       );

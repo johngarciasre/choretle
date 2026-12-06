@@ -361,4 +361,20 @@ describe("notifications inbox API", () => {
     });
     expect(badIds.status).toBe(400);
   });
+
+  it("refuses an oversized ids array instead of building an unbounded IN (...)", async () => {
+    const alice = await identity("too-many-ids@notifications.test");
+
+    // Each id becomes a bind parameter in one statement; the cap keeps a single
+    // request from turning into an arbitrarily wide query.
+    const oversized = Array.from({ length: 501 }, (_, i) => `nope-${i}`);
+    const res = await alice.harness.invokeHandler("/api/notifications", "POST", { ids: oversized });
+    expect(res.status).toBe(400);
+
+    // The limit itself still works.
+    const atLimit = await alice.harness.invokeHandler("/api/notifications", "POST", {
+      ids: oversized.slice(0, 500),
+    });
+    expect(atLimit.status).toBe(200);
+  });
 });
