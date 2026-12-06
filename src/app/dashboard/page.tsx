@@ -12,6 +12,8 @@ import {
 import { error } from "@/lib/logger";
 import { STATUS_STYLES } from "@/lib/statusColor";
 import { BacklogSection, type BacklogBlockShape } from "@/components/BacklogSection";
+import { pointsVisibility, type PointsVisibility } from "@/lib/points/visibility";
+import { shouldShowPointsBadge } from "@/lib/points/display";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -297,7 +299,7 @@ function GenerateNow() {
   );
 }
 
-function ParentDashboard({ data, canAuthor }: { data: ParentData; canAuthor: boolean }) {
+function ParentDashboard({ data, canAuthor, showPoints }: { data: ParentData; canAuthor: boolean; showPoints: boolean }) {
   return (
     <div className="space-y-8">
       {/* Stats Row */}
@@ -329,7 +331,7 @@ function ParentDashboard({ data, canAuthor }: { data: ParentData; canAuthor: boo
       )}
 
       {/* §10: the leader dashboard is a backlog surface too. */}
-      <BacklogSection backlog={data.backlog} />
+      <BacklogSection backlog={data.backlog} showPoints={showPoints} />
 
       {/* Active Lists */}
       <section>
@@ -411,12 +413,14 @@ function ParentDashboard({ data, canAuthor }: { data: ParentData; canAuthor: boo
 
 // ─── Kid View ───────────────────────────────────────────────────────────
 
-function KidDashboard({ data }: { data: KidData }) {
+function KidDashboard({ data, showPoints }: { data: KidData; showPoints: boolean }) {
   return (
     <div className="space-y-8">
       {/* Stats Row */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <StatCard icon={<Star size={20} />} label="Total Points" value={data.stats?.points_total ?? 0} accent="grape" />
+        {showPoints && (
+          <StatCard icon={<Star size={20} />} label="Total Points" value={data.stats?.points_total ?? 0} accent="grape" />
+        )}
         <StatCard icon={<Flame size={20} />} label="Day Streak" value={data.streakCount} accent="coral" />
         <StatCard icon={<CheckCircle2 size={20} />} label="Done (7d)" value={data.stats?.weekly_done ?? 0} accent="teal" />
         <StatCard
@@ -462,9 +466,11 @@ function KidDashboard({ data }: { data: KidData }) {
                         <span className="text-xs text-ink/40 mt-1 block">From: {job.slate_name}</span>
                       )}
                     </div>
-                    <Badge status="points" className="shrink-0">
-                      <Star size={10} fill="currentColor" /> {job.points}
-                    </Badge>
+                    {showPoints && shouldShowPointsBadge(job.points) && (
+                      <Badge status="points" className="shrink-0">
+                        <Star size={10} fill="currentColor" /> {job.points}
+                      </Badge>
+                    )}
                   </div>
 
                   {/* Status buttons */}
@@ -488,7 +494,7 @@ function KidDashboard({ data }: { data: KidData }) {
       </section>
 
       {/* Older open work: collapsed, colour counts only, expandable. */}
-      <BacklogSection backlog={data.backlog} />
+      <BacklogSection backlog={data.backlog} showPoints={showPoints} />
 
       {/* Verification Queue */}
       {data.pendingVerification.length > 0 && (
@@ -508,7 +514,9 @@ function KidDashboard({ data }: { data: KidData }) {
                   {item.verification_requested === 1 && (
                     <Badge status="warning" className="text-xs px-2 py-0.5">Awaiting parent</Badge>
                   )}
-                  <Badge status="points"><Star size={10} fill="currentColor" /> {item.points}</Badge>
+                  {showPoints && shouldShowPointsBadge(item.points) && (
+                    <Badge status="points"><Star size={10} fill="currentColor" /> {item.points}</Badge>
+                  )}
                 </div>
               </div>
             ))}
@@ -528,10 +536,12 @@ function KidDashboard({ data }: { data: KidData }) {
               <Card key={i} accent="grape" className="p-4 text-center">
                 <Star size={16} className="text-sunny mx-auto mb-2" />
                 <p className="font-bold text-ink text-sm">{win.name}</p>
-                <div className="flex items-center justify-center gap-1 mt-1">
-                  <Star size={10} fill="currentColor" className="text-grape" />
-                  <span className="text-xs text-grape font-bold">{win.points} pts</span>
-                </div>
+                {showPoints && shouldShowPointsBadge(win.points) && (
+                  <div className="flex items-center justify-center gap-1 mt-1">
+                    <Star size={10} fill="currentColor" className="text-grape" />
+                    <span className="text-xs text-grape font-bold">{win.points} pts</span>
+                  </div>
+                )}
                 <span className="text-xs text-ink/40 block mt-1">{formatRelative(win.date)}</span>
               </Card>
             ))}
@@ -573,7 +583,14 @@ async function checkAuthInternal() {
     if (res.ok) {
       const data = await res.json();
       // Authority comes from the server's predicate, never from a role literal.
-      return { ...data.user, canAuthor: Boolean(data.canAuthor) };
+      return {
+        ...data.user,
+        canAuthor: Boolean(data.canAuthor),
+        visibility: pointsVisibility({
+          pointsEnabled: Boolean(data.pointsEnabled),
+          leaderboardEnabled: Boolean(data.leaderboardEnabled),
+        }),
+      };
     } else {
       window.location.href = "/";
       return null;
@@ -586,7 +603,14 @@ async function checkAuthInternal() {
 }
 
 export default function DashboardPage() {
-  const [user, setUser] = useState<{ id: string; email: string; role: string; name: string; canAuthor?: boolean } | null>(null);
+  const [user, setUser] = useState<{
+    id: string;
+    email: string;
+    role: string;
+    name: string;
+    canAuthor?: boolean;
+    visibility?: PointsVisibility;
+  } | null>(null);
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -614,6 +638,7 @@ export default function DashboardPage() {
   if (!user) return null;
 
   const role = user.role || "child";
+  const showPoints = user.visibility?.showPoints ?? true;
 
   return (
     <PageShell>
@@ -634,9 +659,9 @@ export default function DashboardPage() {
         {/* The server decides which payload a session may have (D13, D26); the page
             renders what it was sent rather than re-deriving authority from a role. */}
         {data?.kid ? (
-          <KidDashboard data={data.kid} />
+          <KidDashboard data={data.kid} showPoints={showPoints} />
         ) : data?.parent ? (
-          <ParentDashboard data={data.parent} canAuthor={Boolean(user.canAuthor)} />
+          <ParentDashboard data={data.parent} canAuthor={Boolean(user.canAuthor)} showPoints={showPoints} />
         ) : (
           <EmptyState
             icon={<User size={32} className="text-ink/30" />}

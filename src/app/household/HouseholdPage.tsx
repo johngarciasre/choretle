@@ -74,6 +74,7 @@ export default function HouseholdPage() {
 
   // Member management state
   const [deletingMemberId, setDeletingMemberId] = useState<string | null>(null);
+  const [showPoints, setShowPoints] = useState(true);
 
   // Name editing state
   const [editingName, setEditingName] = useState(false);
@@ -89,6 +90,7 @@ export default function HouseholdPage() {
           setHouseholdId(data.householdId);
           setViewingHousehold(data.householdId);
           setCanAuthor(Boolean(data.canAuthor));
+          setShowPoints(Boolean(data.pointsEnabled));
           return;
         }
       }
@@ -887,12 +889,14 @@ export default function HouseholdPage() {
                         </span>
                       )}
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-ink/60">Total Points:</span>
-                      <Badge status="points">
-                        {user.pointsTotal.toLocaleString()} pts
-                      </Badge>
-                    </div>
+                    {showPoints && (
+                      <div className="flex justify-between">
+                        <span className="text-ink/60">Total Points:</span>
+                        <Badge status="points">
+                          {user.pointsTotal.toLocaleString()} pts
+                        </Badge>
+                      </div>
+                    )}
                     {viewingHousehold && canAuthor && (
                       <MemberBoostInput
                         userId={user.id}

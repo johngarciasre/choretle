@@ -126,10 +126,17 @@ export default function TaskPage() {
   // New subtask form state
   const [newSubtaskName, setNewSubtaskName] = useState("");
   const [newSubtaskPoints, setNewSubtaskPoints] = useState(0);
+  const [showPoints, setShowPoints] = useState(true);
 
   useEffect(() => {
     if (!taskId) return;
     if (typeof window !== "undefined") document.title = "Choretle - Task Details";
+    fetch("/api/auth/me", { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((auth) => {
+        if (auth) setShowPoints(Boolean(auth.pointsEnabled));
+      })
+      .catch(() => {});
     Promise.all([fetchTask(taskId), fetchTags(), fetchSubtasks(taskId)]).then(([taskData, tagsData, subtasksData]) => {
       if (taskData) {
         setTask(taskData);
@@ -296,9 +303,9 @@ export default function TaskPage() {
           )}
 
           <div className="flex items-center gap-4">
-            {isNoPoints(task.points) ? (
+            {showPoints && isNoPoints(task.points) ? (
               <span className="text-sm text-ink/60">{formatPoints(task.points)}</span>
-            ) : shouldShowPointsBadge(task.points) ? (
+            ) : showPoints && shouldShowPointsBadge(task.points) ? (
               <Badge status="points">{formatPoints(task.points)}</Badge>
             ) : null}
             {task.archtype && (
@@ -331,7 +338,7 @@ export default function TaskPage() {
                     <span className="w-2 h-2 rounded-full bg-grape flex-shrink-0" />
                     <div>
                       <span className="font-medium text-ink">{subtask.name}</span>
-                      {subtask.points > 0 && (
+                      {showPoints && subtask.points > 0 && (
                         <Badge status="points" className="ml-2 text-xs">{subtask.points} pts</Badge>
                       )}
                     </div>

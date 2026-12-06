@@ -257,7 +257,12 @@ export function PointsSettingsSection({ householdId, canAuthor }: Props) {
 
         {settings.pointsEnabled === false && (
           <p className="rounded-xl border-2 border-sunny bg-sunny/15 px-3 py-2 text-sm text-ink/80">
-            {COPY.pointsOffHint}
+            {COPY.pointsOffNote}
+          </p>
+        )}
+        {settings.pointsEnabled && settings.leaderboardEnabled === false && (
+          <p className="rounded-xl border-2 border-grape/30 bg-grape/10 px-3 py-2 text-sm text-ink/80">
+            {COPY.leaderboardOffNote}
           </p>
         )}
 

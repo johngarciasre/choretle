@@ -14,6 +14,7 @@ import {
   formatBreakdown,
   formatSignedPoints,
   LEDGER_KIND_LABELS,
+  shouldShowPointsBadge,
   type LedgerKind,
 } from "@/lib/points/display";
 
@@ -85,6 +86,7 @@ let cachedSession: {
   canApprove: boolean;
   canAuthor: boolean;
   lastWaiveUncompletionPenalty: boolean;
+  showPoints: boolean;
 } | null = null;
 
 async function getSession(): Promise<{
@@ -93,6 +95,7 @@ async function getSession(): Promise<{
   canApprove: boolean;
   canAuthor: boolean;
   lastWaiveUncompletionPenalty: boolean;
+  showPoints: boolean;
 }> {
   if (cachedSession) return cachedSession;
   const authRes = await fetch("/api/auth/me", { credentials: "include" });
@@ -109,6 +112,8 @@ async function getSession(): Promise<{
     canAuthor: Boolean(authData.canAuthor),
     // MRU of the Waive penalty box (points-economy plan §2.5).
     lastWaiveUncompletionPenalty: Boolean(authData.lastWaiveUncompletionPenalty),
+    // Points-off dark mode (P4b-iii).
+    showPoints: Boolean(authData.pointsEnabled),
   };
   return cachedSession;
 }
@@ -154,6 +159,7 @@ export default function JobPage() {
   const [canApprove, setCanApprove] = useState(false);
   const [canAuthor, setCanAuthor] = useState(false);
   const [lastWaiveUncompletionPenalty, setLastWaiveUncompletionPenalty] = useState(false);
+  const [showPoints, setShowPoints] = useState(true);
   const [userId, setUserId] = useState("");
   const [loading, setLoading] = useState(true);
   const [commentText, setCommentText] = useState("");
@@ -176,6 +182,7 @@ export default function JobPage() {
       setCanApprove(s.canApprove);
       setCanAuthor(s.canAuthor);
       setLastWaiveUncompletionPenalty(s.lastWaiveUncompletionPenalty);
+      setShowPoints(s.showPoints);
       setUserId(s.userId);
     }).catch(() => {});
     Promise.all([fetchJob(), fetchPhotos("job", jobId)]).then(([jobData, photoData]) => {
@@ -441,25 +448,29 @@ export default function JobPage() {
           <p className="text-ink/60">{job.description}</p>
           
           <div className="flex flex-wrap items-center gap-4">
-            <Badge status="points">{job.points} pts</Badge>
+            {showPoints && shouldShowPointsBadge(job.points) && (
+              <Badge status="points">{job.points} pts</Badge>
+            )}
             {job.verifyRequired && (
               <Badge status={job.reviewedAt ? "success" : "warning"}>
                 {job.reviewedAt ? "Reviewed" : "Requires Review"}
               </Badge>
             )}
           </div>
-          <p className="text-sm text-ink/60 font-medium">
-            {formatBreakdown({
-              base: job.pointsBase ?? 0,
-              adjustment: job.pointsAdjustment ?? 0,
-              bonusPct: job.pointsBonusPct ?? 0,
-              points: job.points,
-            })}
-          </p>
+          {showPoints && (
+            <p className="text-sm text-ink/60 font-medium">
+              {formatBreakdown({
+                base: job.pointsBase ?? 0,
+                adjustment: job.pointsAdjustment ?? 0,
+                bonusPct: job.pointsBonusPct ?? 0,
+                points: job.points,
+              })}
+            </p>
+          )}
 
           {/* The ledger is the fee/penalty breakdown for a job that has paid or
               been charged. A todo/doing job with no rows shows only the price. */}
-          {ledger.length > 0 && (
+          {showPoints && ledger.length > 0 && (
             <div className="space-y-1.5 rounded-xl bg-cream/70 p-3">
               <h3 className="text-xs font-bold uppercase tracking-wide text-ink/50">Points activity</h3>
               <ul className="space-y-1">

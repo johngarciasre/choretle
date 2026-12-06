@@ -7,6 +7,8 @@ import { BacklogSection, type BacklogBlockShape } from "@/components/BacklogSect
 import { Flame, Star, Trophy, CheckCircle2, Medal, Hand, PartyPopper } from "lucide-react";
 import { MEDAL_DEFINITIONS } from "@/types/scoring";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
+import { pointsVisibility, type PointsVisibility } from "@/lib/points/visibility";
+import { shouldShowPointsBadge } from "@/lib/points/display";
 
 interface KanbanJob {
   id: string;
@@ -64,6 +66,11 @@ export default function MyJobsPage() {
   const authChecked = useAuthRedirect();
   const [data, setData] = useState<KanbanData | null>(null);
   const [medals, setMedals] = useState<EarnedMedal[] | null>(null);
+  const [visibility, setVisibility] = useState<PointsVisibility>({
+    showPoints: true,
+    showLeaderboard: true,
+    showCompetitive: true,
+  });
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -78,6 +85,12 @@ export default function MyJobsPage() {
       const authData = await authRes.json();
       const householdId = authData.householdId;
       if (!householdId) throw new Error("No household ID");
+      setVisibility(
+        pointsVisibility({
+          pointsEnabled: Boolean(authData.pointsEnabled),
+          leaderboardEnabled: Boolean(authData.leaderboardEnabled),
+        }),
+      );
 
       const res = await fetch(`/api/jobs/kanban?householdId=${householdId}`, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to fetch kanban");
@@ -136,6 +149,7 @@ export default function MyJobsPage() {
   const doingCount = data.jobs.filter((j) => j.status === "doing").length;
   const backlogOpen = (data.backlog?.counts.todo ?? 0) + (data.backlog?.counts.doing ?? 0);
   const available = data.available ?? [];
+  const { showPoints, showCompetitive } = visibility;
   // D10: a non-leader gets no completion rate — only the 100% state is worth
   // saying out loud, and it is said as a celebration rather than a number.
   // `under_review` counts as handed in; a backlogged chore counts as not done.
@@ -173,13 +187,15 @@ export default function MyJobsPage() {
 
             {/* Quick stats */}
             <div className="flex gap-4 shrink-0">
-              <div className="text-center">
-                <div className="flex items-center gap-1 justify-center">
-                  <Star size={16} fill="currentColor" />
-                  <span className="font-bold text-xl">{data.stats.points_total}</span>
+              {showPoints && (
+                <div className="text-center">
+                  <div className="flex items-center gap-1 justify-center">
+                    <Star size={16} fill="currentColor" />
+                    <span className="font-bold text-xl">{data.stats.points_total}</span>
+                  </div>
+                  <span className="text-xs text-white/70">Total Points</span>
                 </div>
-                <span className="text-xs text-white/70">Total Points</span>
-              </div>
+              )}
               <div className="text-center">
                 <div className="flex items-center gap-1 justify-center">
                   <CheckCircle2 size={16} />
@@ -215,9 +231,13 @@ export default function MyJobsPage() {
                     )}
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <Badge status="points">
-                      <Star size={10} fill="currentColor" /> {job.points} pts
-                    </Badge>
+                    {showPoints && shouldShowPointsBadge(job.points) ? (
+                      <Badge status="points">
+                        <Star size={10} fill="currentColor" /> {job.points} pts
+                      </Badge>
+                    ) : (
+                      <span />
+                    )}
                     <Button variant="success" size="sm" onClick={() => handleGrab(job.id)}>
                       Grab It
                     </Button>
@@ -239,11 +259,11 @@ export default function MyJobsPage() {
             )}
           </h2>
 
-          <KanbanBoard jobs={data.jobs} onStatusChange={handleStatusChange} />
+          <KanbanBoard jobs={data.jobs} onStatusChange={handleStatusChange} showPoints={showPoints} />
         </section>
 
         {/* Older open work: collapsed, colour counts only, expandable. */}
-        <BacklogSection backlog={data.backlog} />
+        <BacklogSection backlog={data.backlog} showPoints={showPoints} />
 
         {/* Recent Awards */}
         {data.recentCompletions.length > 0 && (
@@ -263,16 +283,19 @@ export default function MyJobsPage() {
                     <p className="font-bold text-ink text-sm truncate">{win.name}</p>
                     <span className="text-xs text-ink/40">{formatRelative(win.completedAt)}</span>
                   </div>
-                  <Badge status="points" className="shrink-0 text-xs px-2 py-0.5">
-                    +{win.points} pts
-                  </Badge>
+                  {showPoints && shouldShowPointsBadge(win.points) && (
+                    <Badge status="points" className="shrink-0 text-xs px-2 py-0.5">
+                      +{win.points} pts
+                    </Badge>
+                  )}
                 </Card>
               ))}
             </div>
           </section>
         )}
 
-        {/* Badge Achievements */}
+        {/* Badge Achievements (competitive, hidden with the leaderboard) */}
+        {showCompetitive && (
         <section className="space-y-4">
           <h2 className="font-display text-xl font-bold text-ink mb-2 flex items-center gap-2">
             <Flame size={18} className="text-coral" />
@@ -300,8 +323,10 @@ export default function MyJobsPage() {
             ))}
           </div>
         </section>
+        )}
 
-        {/* Medal Achievements */}
+        {/* Medal Achievements (competitive, hidden with the leaderboard) */}
+        {showCompetitive && (
         <section className="space-y-4">
           <h2 className="font-display text-xl font-bold text-ink mb-2 flex items-center gap-2">
             <Medal size={18} className="text-grape" />
@@ -352,6 +377,7 @@ export default function MyJobsPage() {
             })}
           </div>
         </section>
+        )}
 
         {/* Stats summary */}
         {(doingCount > 0 || completedCount > 0) && (

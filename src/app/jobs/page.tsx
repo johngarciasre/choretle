@@ -4,6 +4,8 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { PageShell, Loading } from "@/components/ui";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
+import { pointsVisibility, type PointsVisibility } from "@/lib/points/visibility";
+import { shouldShowPointsBadge } from "@/lib/points/display";
 import { Star, CheckCircle2, Clock3, ArrowRight, Trophy, Flame, Sparkles } from "lucide-react";
 
 interface UpcomingJob {
@@ -27,6 +29,7 @@ interface KanbanData {
   recentCompletions: Completion[];
   stats: { points_total: number; weekly_done: number };
   streakDays: number;
+  visibility: PointsVisibility;
 }
 
 function formatRelativeTime(dateStr: string): string {
@@ -84,6 +87,10 @@ async function fetchKanban(): Promise<KanbanData> {
       weekly_done: data.stats?.weekly_done || 0,
     },
     streakDays,
+    visibility: pointsVisibility({
+      pointsEnabled: Boolean(authData.pointsEnabled),
+      leaderboardEnabled: Boolean(authData.leaderboardEnabled),
+    }),
   };
 }
 
@@ -104,7 +111,8 @@ export default function JobsPage() {
   if (loading) return <PageShell><Loading label="Loading your chores..." /></PageShell>;
   if (!data) return <PageShell><Loading label="Something went wrong" /></PageShell>;
 
-  const { upcoming, recentCompletions, stats, streakDays } = data;
+  const { upcoming, recentCompletions, stats, streakDays, visibility } = data;
+  const { showPoints } = visibility;
   const affirmation = getAffirmation(recentCompletions, stats.weekly_done, streakDays);
 
   return (
@@ -121,7 +129,9 @@ export default function JobsPage() {
               </div>
               <p className="text-lg font-medium text-white/90">{affirmation}</p>
               <div className="flex items-center gap-6 text-sm font-bold">
-                <span className="flex items-center gap-1"><Trophy size={16} /> {stats.points_total.toLocaleString()} pts</span>
+                {showPoints && (
+                  <span className="flex items-center gap-1"><Trophy size={16} /> {stats.points_total.toLocaleString()} pts</span>
+                )}
                 <span className="flex items-center gap-1"><Flame size={16} /> {streakDays} day streak</span>
               </div>
               <Link
@@ -160,10 +170,12 @@ export default function JobsPage() {
                       <p className="text-xs text-ink/50">{formatRelativeTime(completion.completedAt)}</p>
                     </div>
                   </div>
-                  <span className="flex items-center gap-1 rounded-lg bg-sunny/20 px-3 py-1 text-sm font-bold text-sunny">
-                    <Star size={14} fill="currentColor" />
-                    {completion.points} pts
-                  </span>
+                  {showPoints && shouldShowPointsBadge(completion.points) && (
+                    <span className="flex items-center gap-1 rounded-lg bg-sunny/20 px-3 py-1 text-sm font-bold text-sunny">
+                      <Star size={14} fill="currentColor" />
+                      {completion.points} pts
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
@@ -208,10 +220,12 @@ export default function JobsPage() {
                       )}
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-1 rounded-lg bg-sunny/20 px-3 py-1.5 text-sm font-bold text-sunny">
-                        <Star size={14} fill="currentColor" />
-                        {job.points} pts
-                      </span>
+                      {showPoints && shouldShowPointsBadge(job.points) && (
+                        <span className="flex items-center gap-1 rounded-lg bg-sunny/20 px-3 py-1.5 text-sm font-bold text-sunny">
+                          <Star size={14} fill="currentColor" />
+                          {job.points} pts
+                        </span>
+                      )}
                       {job.dueDate && (
                         <span className="text-xs text-ink/50">
                           {new Date(job.dueDate).toLocaleDateString("en-US", {

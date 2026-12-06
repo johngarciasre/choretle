@@ -7,7 +7,7 @@ import { TagPill, Button } from "@/components/ui";
 import { ScheduleEditor } from "@/components/ScheduleEditor";
 import { Trash2, Plus, X, AlertTriangle, ListChecks } from "lucide-react";
 import { error } from "@/lib/logger";
-import { formatPoints } from "@/lib/points/display";
+import { formatPoints, isNoPoints, shouldShowPointsBadge } from "@/lib/points/display";
 import { ASSIGNMENT_MODES, normaliseAssignmentMode, type AssignmentMode } from "@/lib/slateMode";
 import type { SlateTaskConflict } from "@/lib/slateConflicts";
 import type { ReconcileSummary } from "@/lib/reconcile";
@@ -58,6 +58,28 @@ interface Slate {
   taskCount?: number;
 }
 
+/** P4b-i rule: null = "No points", 0 = hidden, positive = badge. */
+function TaskPoints({
+  points,
+  showPoints,
+  className,
+}: {
+  points: number | null;
+  showPoints: boolean;
+  className?: string;
+}) {
+  if (!showPoints) return null;
+  if (isNoPoints(points)) {
+    return <span className={`text-xs text-ink/60 ${className ?? ""}`}>{formatPoints(points)}</span>;
+  }
+  if (!shouldShowPointsBadge(points)) return null;
+  return (
+    <Badge status="points" className={className}>
+      {formatPoints(points)}
+    </Badge>
+  );
+}
+
 async function getHouseholdId(): Promise<string> {
   const res = await fetch("/api/auth/me", { credentials: "include" });
   if (!res.ok) throw new Error("Not authenticated");
@@ -102,6 +124,7 @@ export default function SlatesPage() {
 
   const [buildingSlateId, setBuildingSlateId] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showPoints, setShowPoints] = useState(true);
 
   const [buildingSlateExplicitTaskIds, setBuildingSlateExplicitTaskIds] = useState<string[]>([]);
   const [buildingSlateAutoIncludeTagIds, setBuildingSlateAutoIncludeTagIds] = useState<string[]>([]);
@@ -129,6 +152,12 @@ export default function SlatesPage() {
     if (dataLoadedRef.current) return;
     dataLoadedRef.current = true;
     if (typeof window !== "undefined") document.title = "Choretle - Slates";
+    fetch("/api/auth/me", { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((auth) => {
+        if (auth) setShowPoints(Boolean(auth.pointsEnabled));
+      })
+      .catch(() => {});
     Promise.all([fetchSlates(), fetchTasks(), fetchTags()]).then(([slates, tasks, tags]) => {
       if (!slates || !tasks || !tags) {
         setNotAuthenticated(true);
@@ -353,6 +382,7 @@ export default function SlatesPage() {
           slateTaskInfo={buildingSlateTaskInfo}
           adjustments={buildingSlateAdjustments}
           adjustmentCast={buildingSlateCast}
+          showPoints={showPoints}
           onChangePointsOverride={(taskId, value) => {
             setBuildingSlateOverrides((prev) => ({ ...prev, [taskId]: value }));
             setDirtyOverrideTaskIds((prev) => (prev.includes(taskId) ? prev : [...prev, taskId]));
@@ -595,6 +625,7 @@ function SlateBuilderPage({
   slateTaskInfo,
   adjustments,
   adjustmentCast,
+  showPoints,
   conflicts,
   conflictsCheckedOn,
   reconcile,
@@ -614,6 +645,7 @@ function SlateBuilderPage({
   slateTaskInfo: Record<string, SlateTaskInfo>;
   adjustments: Record<string, number | null>;
   adjustmentCast: CastMember[];
+  showPoints: boolean;
   conflicts: SlateTaskConflict[];
   conflictsCheckedOn: string | null;
   reconcileFailed: boolean;
@@ -806,7 +838,7 @@ function SlateBuilderPage({
                     {task.description && (
                       <p className="text-xs text-ink/60 mt-1 truncate max-w-xs">{task.description}</p>
                     )}
-                    <Badge status="points" className="mt-1">{formatPoints(task.points)}</Badge>
+                    <TaskPoints points={task.points} showPoints={showPoints} className="mt-1" />
                   </div>
                   <span className="text-grape text-2xl leading-none">+</span>
                 </button>
@@ -838,12 +870,14 @@ function SlateBuilderPage({
                       {task.description && (
                         <p className="text-xs text-ink/60 mt-1 truncate max-w-xs">{task.description}</p>
                       )}
-                      <div className="mt-1 flex items-center gap-2">
-                        <Badge status="points">{formatPoints(resolved)}</Badge>
-                        <span className="text-xs text-ink/60">
-                          {override === null ? "inherits task points" : "override"}
-                        </span>
-                      </div>
+                      {showPoints && (
+                        <div className="mt-1 flex items-center gap-2">
+                          <TaskPoints points={resolved} showPoints={showPoints} />
+                          <span className="text-xs text-ink/60">
+                            {override === null ? "inherits task points" : "override"}
+                          </span>
+                        </div>
+                      )}
                     </div>
                     <Button variant="ghost" onClick={() => onToggleTask(task.id)}>
                       Remove
@@ -982,7 +1016,7 @@ function SlateBuilderPage({
                   <div key={task.id} className="flex items-center justify-between p-3 bg-white rounded-xl">
                     <div>
                       <h3 className="font-display text-lg font-bold text-ink">{task.name}</h3>
-                      <Badge status="points" className="mt-1">{formatPoints(task.points)}</Badge>
+                      <TaskPoints points={task.points} showPoints={showPoints} className="mt-1" />
                       {isExplicit && (
                         <Badge status="info" className="ml-2 text-xs">explicit</Badge>
                       )}
