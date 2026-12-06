@@ -33,6 +33,28 @@ Open when the human merge happens; none blocks the merge. The reasons are in `ga
 - **The UI has no render test.** The bell and `/notifications` page are JSX-reviewed only, same as
   the points UI (see `gaps.md`).
 
+### Carried out of the merge review (6 Dec 2026)
+
+Found reviewing `feat/notifications` before the merge to `main`. None blocked it; the first is the
+one most likely to bite a user.
+
+- **The bell hides itself for up to 60s on a transient fetch error** (`NotificationsBell`). A blip
+  makes the whole bell vanish rather than showing a stale count or a quiet retry. Worth a retry and
+  a "couldn't load" affordance instead of disappearing.
+- **`/notifications` never marks an item read on click** — only the bell does. This is what the plan
+  specified, but the two surfaces behave differently and it reads as a bug.
+- **`notifications/inbox.ts` and `relativeTime.ts` have no direct tests.** The route is covered
+  end-to-end; these two modules are not.
+- **The page/JSX side still has no render test** (see above). The `under_review` button logic was
+  extracted to `completionReviewActions()` in `src/lib/reviewCopy.ts` so it *is* testable, and the job
+  page's load states live in `src/lib/jobLoadState.ts` for the same reason — but the React wiring
+  between those and the DOM is review-by-reading. A component-test harness is the real fix and has
+  not been built.
+- **`git log` note:** the four demo-session commits were rebased after their first review, so the
+  earlier `.reviews/` report for `feat/notifications` describes a superseded version of the
+  review-button fix (it recommended Send Back; §6 makes Withdraw correct). Read the code, not that
+  report.
+
 ## 2. `memberships.role` → leader/helper authority sweep (D26)
 
 The vocabulary still says `parent` / `child` in places where it means something else. Every module
