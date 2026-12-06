@@ -65,7 +65,7 @@ export async function createHousehold(data: any) {
   const now = nowISO();
   const id = `household-${crypto.randomUUID()}`;
   await rawDb.prepare(
-    `INSERT INTO households (id, name, slug, logo_url, timezone, week_start_day, theme, teams_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, 'America/New_York', 0, 'coral', false, ?, ?)`
+    `INSERT INTO households (id, name, slug, logo_url, timezone, week_start_day, theme, teams_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, 'America/Los_Angeles', 0, 'coral', false, ?, ?)`
   ).run(id, data.name, data.slug, null, now, now);
   await ensureHouseholdPointsSettings(rawDb, id);
   const res = await rawDb.prepare(`SELECT * FROM households WHERE id = ?`).get(id) as any;

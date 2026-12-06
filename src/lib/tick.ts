@@ -34,6 +34,7 @@ import { getListBySlateAndDate, getHouseholdTimezone, getSlatesByHousehold } fro
 import { addDaysToLocalDate, getEffectiveDays, startOfLocalDay, todayIn } from "./schedule";
 import { getFrequencyDays, shouldGenerateList } from "./points";
 import { publishNotification } from "@/lib/notifications/notify";
+import { ensureSeasonRoll } from "@/lib/awards/close";
 import { error as logError } from "./logger.server";
 
 // ─── Constants ──────────────────────────────────────────────────────
@@ -149,6 +150,20 @@ export async function runHouseholdDay(
   // whole day — and in particular must never stop retirement, because that is
   // what auto-approves submitted work (D11) and retires the stale pile.
   //
+  // 0. Roll the season boundary before generation. A failed close must not cost
+  //    the household its day: the open period is still there, so the next tick
+  //    retries it. Deliberately not pushed onto `failures` (plan §4) — a
+  //    half-written close is impossible because closeSeason is one transaction.
+  try {
+    const tz = await getHouseholdTimezone(householdId);
+    await ensureSeasonRoll(householdId, tz, localDate);
+  } catch (err) {
+    logError(
+      { err: messageOf(err), householdId, localDate },
+      "[tick] season roll failed",
+    );
+  }
+
   // 1. Today's lists and jobs for every slate that is due (§5 converge). This
   //    refuses a future day (D8), which is why catch-up only ever looks back.
   try {
