@@ -3,20 +3,21 @@
 Planning notes. `STATUS.md` says where things stand; this file says what to do next and where the
 seams already are.
 
-## 1. Auto-approval digest (smallest real feature)
+## 1. Auto-approval digest — absorbed by the notifications plan
 
-Work that is submitted (`under_review`) and not reviewed auto-completes at the next interval (D11).
-The **mechanism already exists** — this is delivery, not plumbing:
+**This section is no longer standalone work.** The notifications plan
+(`/home/fezzik/.opencode/plan/notifications-plan.md`) owns it as **P3**, and answers the channel
+question: the **in-app inbox** now, external delivery later (P4, its own design pass). The audience
+resolves to **leaders** for now.
+
+The delivery mechanism it rides on:
 
 - `markLostJobs()` in `src/lib/retirement.ts` auto-approves through `completeJob()` and writes a
   `job_history` row with `action = 'auto_approved'` and a reason that names the cause.
 - `run_units` / `scheduler_runs` already carry `jobs_auto_done` per household per day, so the count
   exists without querying.
-- Open questions (the plan's §15): every leader or the whole household? Are helpers included? Which
-  channel (the notification session owns this)?
-
-**Suggested first step:** a read-only endpoint (`GET /api/reports?type=auto_approved&since=`), which
-is useful with no delivery channel at all and makes the digest testable.
+- The bus is P0's `src/lib/notifications/notify.ts` → `publishNotification()`; the digest is one
+  publish call at tick end, deduped per local date.
 
 ## 2. `memberships.role` → leader/helper authority sweep (D26)
 
@@ -75,5 +76,9 @@ P5 leaves these open; the reasons are in `gaps.md`:
 
 ## Out of scope for this codebase, deliberately
 
-Notifications and delivery channels, teams, swap meet integration, slate deletion/archival, foreign
-keys. They each need their own design pass; do not fold them into a planning session for the above.
+Teams, swap meet integration, slate deletion/archival, foreign keys. They each need their own design
+pass; do not fold them into a planning session for the above.
+
+Notifications are **not** in this list any more: the notifications plan owns the in-app inbox
+(P0–P3) and defers external channels to its own P4 design pass. Do not start P4 from a planning
+session for anything above.

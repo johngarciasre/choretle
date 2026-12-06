@@ -11,6 +11,14 @@ household settings including the destructive points-off reset, the UI, and trans
 ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
 context, not this change set.
 
+**Notifications (in progress):** the plan is `/home/fezzik/.opencode/plan/notifications-plan.md`.
+It supersedes `next.md` §1's channel question: the channel is the **in-app inbox** (P0–P3), with
+external delivery deferred to its own design pass (P4). Work happens on `feat/notifications`; phase
+branches merge back into it, and **the human merges the feature branch to `main`**. P0 (schema
+`009_notifications.sql` + the `src/lib/notifications/` bus, `publishNotification()`) is complete and
+reviewed on the feature branch; P1 (auto-approval producer), P2 (inbox API + bell), P3 (digest) are
+pending. Nothing here is merged to `main` yet.
+
 The points-economy plan is at `/home/fezzik/.opencode/plan/points-economy-plan.md`; it is **not yet
 archived**. The earlier completed design/handoff documents are under `docs/agents/archive/` (with
 their plan files at `/home/fezzik/.opencode/plan/archive/`); nothing there is live guidance. The
