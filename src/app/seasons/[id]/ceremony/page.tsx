@@ -199,6 +199,14 @@ export default function CeremonyPage() {
                 <p className="mt-2 truncate font-bold text-ink">{row.name}</p>
                 <p className="font-display text-xl font-bold text-grape">{row.netPoints}</p>
                 <Badge status={rank === 1 ? "points" : "neutral"}>{style.label}</Badge>
+                <Link
+                  href={`/seasons/${data.season.id}/certificate/${row.userId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 text-xs font-bold text-grape hover:underline"
+                >
+                  Certificate
+                </Link>
               </div>
             );
           })}
@@ -248,6 +256,14 @@ export default function CeremonyPage() {
                   <p className="w-14 shrink-0 text-right font-display text-lg font-bold text-grape">
                     {row.netPoints}
                   </p>
+                  <Link
+                    href={`/seasons/${data.season.id}/certificate/${row.userId}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 text-xs font-bold text-grape hover:underline"
+                  >
+                    Certificate
+                  </Link>
                 </li>
               ))}
             </ul>
