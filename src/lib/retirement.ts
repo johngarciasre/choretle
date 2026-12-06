@@ -29,6 +29,7 @@ import { withTx } from "@/db";
 import { addDaysToLocalDate, localDateOf, startOfLocalDay } from "@/lib/schedule";
 import { completeJob } from "@/lib/jobCompletion";
 import { resolveLostJob, type LossReason } from "@/lib/jobLoss";
+import { publishNotification } from "@/lib/notifications/notify";
 
 /** Why a job was retired. Recorded verbatim in `job_history.details`. */
 export type RetirementReason = "superseded" | "slate_inactive" | "stale";
@@ -220,7 +221,26 @@ export async function markLostJobs(
       auto: true,
       reason: AUTO_APPROVAL_DETAILS[job.reason],
     });
-    if (result.firstCompletion) autoApproved += 1;
+    if (result.firstCompletion) {
+      autoApproved += 1;
+      // P1: tell the worker their submitted chore was auto-approved. This runs
+      // after the business transaction above has committed (N4); `result.job` is
+      // the full row, so no extra query is needed. The publisher never throws.
+      if (result.job?.assigned_to) {
+        await publishNotification({
+          householdId,
+          type: "job_auto_approved",
+          payload: {
+            jobId: job.id,
+            jobName: result.job.name,
+            points: result.pointsAwarded,
+            reason: job.reason,
+          },
+          audience: { kind: "user", userId: result.job.assigned_to },
+          dedupeKey: `auto_approved:${job.id}`,
+        });
+      }
+    }
   }
 
   return { lost, autoApproved };
