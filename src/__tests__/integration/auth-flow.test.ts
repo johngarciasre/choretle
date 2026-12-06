@@ -85,6 +85,25 @@ describe("Auth Flow Integration", () => {
     expect(protectedRes.body.authenticated).toBe(false);
   });
 
+  it("POST /api/auth/signout actually tells the browser to drop dev-session", async () => {
+    // Regression: the route appended the clear with `headers.append` while the
+    // PIN cookies were cleared through `response.cookies.set`; the two paths
+    // collided and the `dev-session` clear was dropped, so a dev session could
+    // never end. `signOut()` clears the jar itself, which hid this — so assert
+    // the response header the browser actually acts on.
+    const harness = new TestHarness();
+    await resetDb();
+    await harness.signIn("admin@choretle.dev");
+
+    const res = await harness.invokeHandler("/api/auth/signout", "POST");
+
+    expect(res.status).toBe(200);
+    const setCookie = res.headers["set-cookie"] ?? "";
+    expect(setCookie).toMatch(/dev-session=;/);
+    // A clearing cookie, not a re-issue: no signature survives.
+    expect(setCookie).toMatch(/dev-session=;[^,]{0,60}Max-Age=0/i);
+  });
+
   it("each new account gets its own household instead of joining the first one", async () => {
     const harness = new TestHarness();
 

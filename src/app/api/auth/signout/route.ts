@@ -37,7 +37,10 @@ async function POST(request: NextRequest) {
     const sessionAuth = await verifyAuth(request);
     if (sessionAuth?.sessionId) await revokeSession(sessionAuth.sessionId);
 
-    // ─── Dev Mode: Clear dev session cookie & set signout flag ────────────────
+    // ─── Dev Mode: clear the dev session cookie ───────────────────────────────
+    // The old `dev-signout=true` flag is deliberately gone, not lost in the
+    // rewrite: nothing ever read it. NavBar sets its own same-named cookie on
+    // the signin page purely to drop its cached user.
     if (process.env.AUTH_MODE === "dev") {
       const response = NextResponse.json(
         {
@@ -47,11 +50,12 @@ async function POST(request: NextRequest) {
         { status: 200 }
       );
 
-      // Use raw Set-Cookie headers to reliably clear dev session and set signout flag
-      // response.cookies.delete() doesn't work in Node runtime API routes -> middleware
-      response.headers.append("Set-Cookie", `${DEV_COOKIE_NAME}=; path=/; secure=false; httpOnly=true`);
-      response.headers.append("Set-Cookie", "dev-signout=true; path=/; secure=false; httpOnly=true");
-      response.headers.append("Set-Cookie", "choretle_mode=; path=/; secure=false; httpOnly=true");
+      // Clear the dev session through `response.cookies`, the same path the
+      // signin route and the PIN cookies use. Mixing `headers.append` with
+      // `response.cookies.set` used to drop this header, so the browser kept
+      // `dev-session` and the app never logged the user out.
+      response.cookies.set(DEV_COOKIE_NAME, "", { ...cookieOptions(0), httpOnly: true });
+      response.cookies.set("choretle_mode", "", { ...cookieOptions(0), httpOnly: true });
       return clearSessionCookies(response);
     }
 

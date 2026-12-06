@@ -204,7 +204,19 @@ export class TestHarness {
 
     const responseHeaders: Record<string, string> = {};
     for (const [key, value] of response.headers) {
+      // `for...of` folds repeated headers; leave Set-Cookie for `getSetCookie`
+      // below, or a route that sends several cookies (signout sends five)
+      // silently reports only one.
+      if (key.toLowerCase() === "set-cookie") continue;
       responseHeaders[key.toLowerCase()] = value;
+    }
+    // `getSetCookie()` keeps every cookie as its own line. Joined with ", "
+    // so existing `toContain("dev-session=")` assertions still read naturally.
+    const setCookies = typeof response.headers.getSetCookie === "function"
+      ? response.headers.getSetCookie()
+      : [];
+    if (setCookies.length > 0) {
+      responseHeaders["set-cookie"] = setCookies.join(", ");
     }
 
     let responseBody: any;
