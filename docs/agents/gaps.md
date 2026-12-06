@@ -18,6 +18,10 @@ is either unproven, or a decision someone made and wrote down.
   un-completed seeded job reverses nothing; those writes are on the same untested branch.
 - **The points UI is JSX-reviewed only.** The suite has no React environment; components, dark-mode
   behaviour, leaderboard hiding and dialog flows were checked by reading JSX, not by rendering.
+- **The seasons pages and ceremony animation are JSX-reviewed only.** `/seasons` and
+  `/seasons/[id]/ceremony` (podium heights, replay, canvas-confetti, mobile layout) were checked by
+  reading JSX and by `next build`, not by rendering; the plan says so. Their data paths are covered
+  by `standings.test.ts` and the `TestHarness` route tests, which is where a regression would show.
 - **Migrations 006/007/008 are re-runnable, but every runner skips an already-recorded version.**
   An existing database upgraded across the deploy window needs a manual re-exec (safe) or a parity
   check, so completions made by the old code get their work rows, the non-scoped index and the
@@ -130,3 +134,7 @@ is either unproven, or a decision someone made and wrote down.
   points back on restores the leader's setting; the folded value is never persisted.
 - **Destructive points-off deletes the household's ledger, links and totals and keeps config.**
   Re-enabling starts every member at 0; jobs, snapshots and history outside the ledger remain.
+- **Points-off keeps `assignment_events`, so pending leader-appreciation credit survives the reset.**
+  Coupons count assignment actions, not fee ledger rows (P1 ruling: record at assignment time), so
+  the old "points-off wipes pending coupon credit" behaviour is deliberately gone. Already-issued
+  coupons and closed-season `award_results` were never touched by points-off.
