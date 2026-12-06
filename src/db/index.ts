@@ -411,6 +411,7 @@ const RESET_TABLES = [
   "household_links",
   "points_ledger_links",
   "points_ledger",
+  "assignment_events",
   "coupons",
   "award_results",
   "award_periods",
