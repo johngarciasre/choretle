@@ -12,6 +12,7 @@ const NAV_LINKS: { href: string; label: string; parentOnly?: boolean; kidOnly?: 
   { href: "/jobs", label: "My Chores" },
   { href: "/my-jobs", label: "Board" },
   { href: "/dashboard", label: "Dashboard" },
+  { href: "/seasons", label: "Seasons" },
   { href: "/tasks", label: "Tasks", parentOnly: true },
   { href: "/slates", label: "Slates", parentOnly: true },
   { href: "/rotations", label: "Rotations", parentOnly: true },
