@@ -19,8 +19,8 @@ the feature branch to `main`**. P0 (schema `009_notifications.sql` + the `src/li
 bus, `publishNotification()`), P1 (the `job_auto_approved` producer in `markLostJobs()`), P2
 (`GET`/`POST /api/notifications`, the `NotificationsBell` in `NavBar`, and the `/notifications`
 page), and P3 (the tick-end `auto_approval_digest`) are complete and reviewed on
-`feat/notifications`; the retention deferral is recorded in `gaps.md`. The branch adds 51 tests (956
-across 79 files, green in `America/Los_Angeles` and `Asia/Tokyo`; build clean apart from the three
+`feat/notifications`; the retention deferral is recorded in `gaps.md`. The branch adds 69 tests (974
+across 80 files, green in `America/Los_Angeles` and `Asia/Tokyo`; build clean apart from the three
 known warnings). **The feature branch is ready for the human to merge to `main`; nothing here is
 merged yet.**
 
@@ -86,6 +86,12 @@ any slate/rotation edit (reconcile).
 - **Generation P0–P8** merged to `main` (P0–P5 at `8c62cde`, P6–P8 after it). Its phase branches
   have been deleted; the per-phase map is archived at
   `docs/agents/archive/generation/history.md`.
+- **Demo-session fixes on `feat/notifications`** (unmerged): signout now actually clears `dev-session`
+  (the old `headers.append` clear was dropped when mixed with `response.cookies.set`); the job page
+  can no longer sit on a spinner (15s timeout + `jobLoadState.ts` states); and an approver who did
+  the work gets **Withdraw**, not Send Back — §6 refuses *every* decision from the assignee, so a
+  Send Back button there would render and 403. The suite is capped at 4 workers
+  (`vitest.config.ts`).
 - Three review passes over P3–P7 found bugs that had already passed their own green suites —
   most had a regression test added. That is why every phase gets reviewed before the next starts.
 
