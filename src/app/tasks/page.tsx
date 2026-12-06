@@ -5,12 +5,13 @@ import Link from "next/link";
 import { PageShell, PageHeader, EmptyState, PageLoader, Card, Badge } from "@/components/ui";
 import { TagPill } from "@/components/ui";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
+import { formatPoints, isNoPoints, shouldShowPointsBadge } from "@/lib/points/display";
 
 interface Task {
   id: string;
   name: string;
   description: string;
-  points: number;
+  points: number | null;
   tagIds?: string[];
 }
 
@@ -137,7 +138,11 @@ export default function TasksPage() {
                     )}
 
                     <div className="mt-2 flex items-center gap-2">
-                      <Badge status="points">{task.points} pts</Badge>
+                      {isNoPoints(task.points) ? (
+                        <span className="text-sm text-ink/60">{formatPoints(task.points)}</span>
+                      ) : shouldShowPointsBadge(task.points) ? (
+                        <Badge status="points">{formatPoints(task.points)}</Badge>
+                      ) : null}
                       {task.tagIds && task.tagIds.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
                           {task.tagIds.map(tagId => {
