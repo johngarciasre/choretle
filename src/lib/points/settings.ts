@@ -49,7 +49,15 @@ export const DEFAULT_POINTS_SETTINGS: HouseholdPointsSettings = {
   selfAssignLossExtraPoints: 1,
 };
 
-export async function getHouseholdPointsSettings(
+/**
+ * The row exactly as stored, with no derived switches.
+ *
+ * A writer must merge against this, not the effective view: turning points off
+ * hides the leaderboard without changing the leader's stored choice, so reading
+ * the effective value here would persist `leaderboard_enabled = false` and erase
+ * it on the next save.
+ */
+export async function getStoredHouseholdPointsSettings(
   householdId: string,
   db?: any,
 ): Promise<HouseholdPointsSettings> {
@@ -78,6 +86,22 @@ export async function getHouseholdPointsSettings(
     uncompletionWorkerPenaltyPct: row.uncompletion_worker_penalty_pct,
     falseVerificationPenaltyPct: row.false_verification_penalty_pct,
     selfAssignLossExtraPoints: row.self_assign_loss_extra_points,
+  };
+}
+
+/**
+ * The effective settings every reader gets (plan §3): `leaderboard_enabled`
+ * **requires points**. The stored column is deliberately not rewritten — turning
+ * points back on restores the leader's choice — so only this read folds it.
+ */
+export async function getHouseholdPointsSettings(
+  householdId: string,
+  db?: any,
+): Promise<HouseholdPointsSettings> {
+  const stored = await getStoredHouseholdPointsSettings(householdId, db);
+  return {
+    ...stored,
+    leaderboardEnabled: stored.leaderboardEnabled && stored.pointsEnabled,
   };
 }
 

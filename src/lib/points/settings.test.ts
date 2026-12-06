@@ -79,6 +79,57 @@ describe("household points settings", () => {
     expect(await settingsRow(householdId)).toMatchObject({ household_id: householdId });
   });
 
+  it("reports the leaderboard effective while points are off and restores it when points return", async () => {
+    await seedHousehold();
+    await ensureHouseholdPointsSettings(getDb(), "hh-settings");
+
+    await getDb()!
+      .prepare(
+        `UPDATE household_points_settings
+            SET points_enabled = false, leaderboard_enabled = true
+          WHERE household_id = ?`,
+      )
+      .run("hh-settings");
+
+    // Points off hides the competitive surface without rewriting the choice.
+    expect(await getHouseholdPointsSettings("hh-settings")).toMatchObject({
+      pointsEnabled: false,
+      leaderboardEnabled: false,
+    });
+    expect(await settingsRow("hh-settings")).toMatchObject({
+      points_enabled: false,
+      leaderboard_enabled: true,
+    });
+
+    // Turning points back on restores the stored choice, still without a rewrite.
+    await getDb()!
+      .prepare(`UPDATE household_points_settings SET points_enabled = true WHERE household_id = ?`)
+      .run("hh-settings");
+    expect(await getHouseholdPointsSettings("hh-settings")).toMatchObject({
+      pointsEnabled: true,
+      leaderboardEnabled: true,
+    });
+    expect(await settingsRow("hh-settings")).toMatchObject({ leaderboard_enabled: true });
+  });
+
+  it("stays off when points are on but the leaderboard is stored off", async () => {
+    await seedHousehold();
+    await ensureHouseholdPointsSettings(getDb(), "hh-settings");
+
+    await getDb()!
+      .prepare(
+        `UPDATE household_points_settings
+            SET points_enabled = true, leaderboard_enabled = false
+          WHERE household_id = ?`,
+      )
+      .run("hh-settings");
+
+    expect(await getHouseholdPointsSettings("hh-settings")).toMatchObject({
+      pointsEnabled: true,
+      leaderboardEnabled: false,
+    });
+  });
+
   it("persists values and a second ensure is a no-op", async () => {
     await seedHousehold();
     await ensureHouseholdPointsSettings(getDb(), "hh-settings");
