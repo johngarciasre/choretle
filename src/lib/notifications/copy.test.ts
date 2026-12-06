@@ -75,3 +75,72 @@ describe("renderNotification auto_approval_digest", () => {
     );
   });
 });
+
+describe("renderNotification season_closed", () => {
+  it("names the season, its date range, the champion and the ceremony link", () => {
+    const rendered = renderNotification("season_closed", {
+      periodId: "ap-season-3",
+      seasonNumber: 3,
+      startsOn: "2026-03-02",
+      endsOn: "2026-03-15",
+      championName: "Ann",
+    });
+
+    expect(rendered.title).toBe("Season 3 has ended");
+    expect(rendered.body).toBe(
+      "The season ran from Mar 2 to Mar 15. Ann took first place.",
+    );
+    expect(rendered.href).toBe("/seasons/ap-season-3/ceremony");
+  });
+
+  it("says there was no champion when the household had no members", () => {
+    const rendered = renderNotification("season_closed", {
+      periodId: "ap-empty",
+      seasonNumber: 1,
+      startsOn: "2026-01-05",
+      endsOn: "2026-01-18",
+      championName: null,
+    });
+
+    expect(rendered.body).toBe(
+      "The season ran from Jan 5 to Jan 18. No champion this season.",
+    );
+    expect(rendered.href).toBe("/seasons/ap-empty/ceremony");
+  });
+
+  it("falls back to a dateless sentence for malformed day keys", () => {
+    const rendered = renderNotification("season_closed", {
+      periodId: "ap-bad",
+      seasonNumber: 2,
+      startsOn: "not-a-day",
+      endsOn: "2026-13-40",
+      championName: null,
+    });
+
+    expect(rendered.body).toBe("The season has ended. No champion this season.");
+  });
+});
+
+describe("renderNotification coupon_awarded", () => {
+  it("names the coupon and links the profile", () => {
+    const rendered = renderNotification("coupon_awarded", {
+      couponId: "cp-1",
+      kind: "unicorn_time",
+      label: "30-minute Unicorn Time",
+    });
+
+    expect(rendered.title).toBe("You earned a coupon");
+    expect(rendered.body).toBe("You received 30-minute Unicorn Time.");
+    expect(rendered.href).toBe("/profile");
+  });
+
+  it("uses the coupon label for leader appreciation too", () => {
+    const rendered = renderNotification("coupon_awarded", {
+      couponId: "cp-2",
+      kind: "leader_appreciation",
+      label: "30-minute Leader Appreciation",
+    });
+
+    expect(rendered.body).toBe("You received 30-minute Leader Appreciation.");
+  });
+});
