@@ -10,6 +10,7 @@ import {
   DEFAULT_POINTS_SETTINGS,
   ensureHouseholdPointsSettings,
   getHouseholdPointsSettings,
+  getStoredHouseholdPointsSettings,
 } from "./settings";
 
 async function seedHousehold(id = "hh-settings"): Promise<void> {
@@ -51,6 +52,39 @@ describe("household points settings", () => {
       uncompletionWorkerPenaltyPct: 25,
       falseVerificationPenaltyPct: 100,
       selfAssignLossExtraPoints: 1,
+      awardsEnabled: true,
+      unicornEnabled: true,
+      couponsEnabled: true,
+      seasonLengthWeeks: 2,
+    });
+  });
+
+  it("maps the stored season and award columns to camelCase", async () => {
+    await seedHousehold();
+    await ensureHouseholdPointsSettings(getDb(), "hh-settings");
+    await getDb()!
+      .prepare(
+        `UPDATE household_points_settings
+            SET awards_enabled = false,
+                unicorn_enabled = false,
+                coupons_enabled = false,
+                season_length_weeks = 3
+          WHERE household_id = ?`,
+      )
+      .run("hh-settings");
+
+    expect(await getStoredHouseholdPointsSettings("hh-settings")).toMatchObject({
+      awardsEnabled: false,
+      unicornEnabled: false,
+      couponsEnabled: false,
+      seasonLengthWeeks: 3,
+    });
+    // The effective read does not fold any of the new keys.
+    expect(await getHouseholdPointsSettings("hh-settings")).toMatchObject({
+      awardsEnabled: false,
+      unicornEnabled: false,
+      couponsEnabled: false,
+      seasonLengthWeeks: 3,
     });
   });
 

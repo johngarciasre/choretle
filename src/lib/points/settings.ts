@@ -27,6 +27,10 @@ export interface HouseholdPointsSettings {
   uncompletionWorkerPenaltyPct: number;
   falseVerificationPenaltyPct: number;
   selfAssignLossExtraPoints: number;
+  awardsEnabled: boolean;
+  unicornEnabled: boolean;
+  couponsEnabled: boolean;
+  seasonLengthWeeks: number;
 }
 
 /** The plan's launch settings: everything on except full forgiveness. */
@@ -47,6 +51,10 @@ export const DEFAULT_POINTS_SETTINGS: HouseholdPointsSettings = {
   uncompletionWorkerPenaltyPct: 25,
   falseVerificationPenaltyPct: 100,
   selfAssignLossExtraPoints: 1,
+  awardsEnabled: true,
+  unicornEnabled: true,
+  couponsEnabled: true,
+  seasonLengthWeeks: 2,
 };
 
 /**
@@ -86,6 +94,10 @@ export async function getStoredHouseholdPointsSettings(
     uncompletionWorkerPenaltyPct: row.uncompletion_worker_penalty_pct,
     falseVerificationPenaltyPct: row.false_verification_penalty_pct,
     selfAssignLossExtraPoints: row.self_assign_loss_extra_points,
+    awardsEnabled: !!row.awards_enabled,
+    unicornEnabled: !!row.unicorn_enabled,
+    couponsEnabled: !!row.coupons_enabled,
+    seasonLengthWeeks: row.season_length_weeks ?? DEFAULT_POINTS_SETTINGS.seasonLengthWeeks,
   };
 }
 

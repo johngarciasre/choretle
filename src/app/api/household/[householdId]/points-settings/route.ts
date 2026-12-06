@@ -37,6 +37,9 @@ const BOOLEAN_KEYS = [
   "negativeFromLost",
   "uncompletionPenaltyEnabled",
   "fullForgivenessEnabled",
+  "awardsEnabled",
+  "unicornEnabled",
+  "couponsEnabled",
 ] as const;
 
 const RATE_KEYS = [
@@ -47,7 +50,7 @@ const RATE_KEYS = [
   "falseVerificationPenaltyPct",
 ] as const;
 
-const EXTRA_KEYS = ["selfAssignLossExtraPoints"] as const;
+const EXTRA_KEYS = ["selfAssignLossExtraPoints", "seasonLengthWeeks"] as const;
 
 const SETTING_KEYS = new Set<string>([
   ...BOOLEAN_KEYS,
@@ -79,6 +82,10 @@ const COLUMN: Record<SettingsKey, string> = {
   uncompletionWorkerPenaltyPct: "uncompletion_worker_penalty_pct",
   falseVerificationPenaltyPct: "false_verification_penalty_pct",
   selfAssignLossExtraPoints: "self_assign_loss_extra_points",
+  awardsEnabled: "awards_enabled",
+  unicornEnabled: "unicorn_enabled",
+  couponsEnabled: "coupons_enabled",
+  seasonLengthWeeks: "season_length_weeks",
 };
 
 const SETTING_ORDER = Object.keys(COLUMN) as SettingsKey[];
@@ -123,6 +130,13 @@ function resolveSettings(
       return { error: "selfAssignLossExtraPoints must be a non-negative integer" };
     }
     next.selfAssignLossExtraPoints = body.selfAssignLossExtraPoints as number;
+  }
+
+  if ("seasonLengthWeeks" in body) {
+    if (!isIntegerInRange(body.seasonLengthWeeks, 1, Number.MAX_SAFE_INTEGER)) {
+      return { error: "seasonLengthWeeks must be an integer of at least 1" };
+    }
+    next.seasonLengthWeeks = body.seasonLengthWeeks as number;
   }
 
   // The two rules depend on what the request asked for, not just on the merged
