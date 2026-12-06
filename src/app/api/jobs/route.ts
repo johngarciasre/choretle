@@ -2,7 +2,7 @@ import { withTenant } from "@/lib/with-tenant";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
-import { verifyAuth, canAuthor, isRestrictedSession } from "@/lib/auth";
+import { verifyAuth, canAuthor, canApprove, isRestrictedSession } from "@/lib/auth";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
 import { advanceJobStatus } from "@/lib/jobAssignment";
@@ -287,6 +287,16 @@ async function PUT(request: NextRequest) {
           { status: 409 },
         );
       }
+    }
+
+    // Chores that need verification can only be closed by a parent, exactly as
+    // `PUT /api/jobs/[jobId]` enforces. Without this the legacy collection route
+    // was the one way a restricted session could bypass the approval gate.
+    if (body.status === "done" && job.verify_required && !canApprove(auth)) {
+      return NextResponse.json(
+        { error: "This chore needs a parent to approve it before it can be marked done." },
+        { status: 403 },
+      );
     }
 
     // `done` goes through the one payout path, or a chore could be finished

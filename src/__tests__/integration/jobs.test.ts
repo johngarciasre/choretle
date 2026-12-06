@@ -551,6 +551,30 @@ describe("Jobs API Integration", () => {
     expect(await pointsOf(childId)).toBe(6); // 5 work + 1 self-assignment fee
   });
 
+  it("collection PUT done refuses a verify_required job to a non-approver", async () => {
+    const parent = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(parent);
+    const { harness: child, childId } = await signInAsChild(householdId);
+    const created = await parent.invokeHandler("/api/jobs", "POST", {
+      name: "Needs a check",
+      points: 5,
+      assignedTo: childId,
+    });
+    const jobId = created.body.id;
+    await getDb()!.prepare(`UPDATE jobs SET verify_required = 1 WHERE id = ?`).run(jobId);
+
+    // The old collection route was the one `done` path with no approval gate.
+    const denied = await child.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "done" });
+    expect(denied.status).toBe(403);
+    expect((await jobRow(jobId)).status).toBe("todo");
+    expect(await pointsOf(childId)).toBe(0);
+
+    // A parent (approver) may still close it directly, as on the job route.
+    const allowed = await parent.invokeHandler("/api/jobs", "PUT", { id: jobId, status: "done" });
+    expect(allowed.status).toBe(200);
+    expect((await jobRow(jobId)).status).toBe("done");
+  });
+
   it("reassigning a doing job moves owner and assigner but keeps its price", async () => {
     const parent = new TestHarness();
     const { householdId, userId: parentId } = await signInAndGetHousehold(parent);
