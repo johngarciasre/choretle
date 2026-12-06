@@ -94,6 +94,16 @@ export function formatFee(kind: LedgerKind, points: number | null | undefined): 
   return `${LEDGER_KIND_LABELS[kind]}: ${formatPoints(points)}`;
 }
 
+/**
+ * A ledger row's signed amount, e.g. `"+2"` / `"-3"`. Zero stays `"0"` rather
+ * than `"+0"`, so a rounded-to-zero row is not mistaken for a gain.
+ */
+export function formatSignedPoints(points: number | null | undefined): string {
+  const value = typeof points === "number" && Number.isFinite(points) ? points : 0;
+  if (value > 0) return `+${value}`;
+  return String(value);
+}
+
 /** One label plus one help line per switch and rate (plan §3). */
 export interface CopyEntry {
   label: string;

@@ -10,6 +10,12 @@ import { error } from "@/lib/logger";
 import { statusStyle } from "@/lib/statusColor";
 import { OWNER_RELEASE_LABEL, isRequester, takeoverRequestPrompt } from "@/lib/reviewCopy";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
+import {
+  formatBreakdown,
+  formatSignedPoints,
+  LEDGER_KIND_LABELS,
+  type LedgerKind,
+} from "@/lib/points/display";
 
 interface PendingReview {
   id: string;
@@ -20,6 +26,18 @@ interface PendingReview {
   toAssignee: string | null;
   expiresAt: string | null;
   status: string;
+}
+
+interface LedgerEntry {
+  id: string;
+  kind: LedgerKind | string;
+  points: number;
+  cycle: number;
+  userId: string | null;
+  reviewId: string | null;
+  source: string | null;
+  note: string | null;
+  createdAt: string | null;
 }
 
 interface Job {
@@ -34,6 +52,12 @@ interface Job {
   dueDate?: string;
   completedAt?: string;
   pendingReviews?: PendingReview[];
+  pointsBase: number;
+  pointsAdjustment: number;
+  pointsBonusPct: number;
+  completionCycle: number;
+  assignedBy: string | null;
+  ledger: LedgerEntry[];
 }
 
 interface Comment {
@@ -55,12 +79,20 @@ interface HistoryEntry {
 
 const jobId = typeof window !== "undefined" ? new URL(window.location.href).pathname.split("/")[2] : "";
 
-let cachedSession: { householdId: string; userId: string; canApprove: boolean } | null = null;
+let cachedSession: {
+  householdId: string;
+  userId: string;
+  canApprove: boolean;
+  canAuthor: boolean;
+  lastWaiveUncompletionPenalty: boolean;
+} | null = null;
 
 async function getSession(): Promise<{
   householdId: string;
   userId: string;
   canApprove: boolean;
+  canAuthor: boolean;
+  lastWaiveUncompletionPenalty: boolean;
 }> {
   if (cachedSession) return cachedSession;
   const authRes = await fetch("/api/auth/me", { credentials: "include" });
@@ -74,6 +106,9 @@ async function getSession(): Promise<{
     // Authority, resolved by the routes' own predicate (D26). The page must not
     // re-derive "may I decide this?" from the role string.
     canApprove: Boolean(authData.canApprove),
+    canAuthor: Boolean(authData.canAuthor),
+    // MRU of the Waive penalty box (points-economy plan §2.5).
+    lastWaiveUncompletionPenalty: Boolean(authData.lastWaiveUncompletionPenalty),
   };
   return cachedSession;
 }
@@ -117,6 +152,8 @@ export default function JobPage() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [photos, setPhotos] = useState<JobPhoto[]>([]);
   const [canApprove, setCanApprove] = useState(false);
+  const [canAuthor, setCanAuthor] = useState(false);
+  const [lastWaiveUncompletionPenalty, setLastWaiveUncompletionPenalty] = useState(false);
   const [userId, setUserId] = useState("");
   const [loading, setLoading] = useState(true);
   const [commentText, setCommentText] = useState("");
@@ -125,11 +162,22 @@ export default function JobPage() {
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  // Un-complete dialog (leader-only, done jobs).
+  const [showUncomplete, setShowUncomplete] = useState(false);
+  const [uncompleteReason, setUncompleteReason] = useState("");
+  const [waivePenalty, setWaivePenalty] = useState(false);
+  const [uncompleteError, setUncompleteError] = useState<string | null>(null);
+  const [submittingUncomplete, setSubmittingUncomplete] = useState(false);
 
   useEffect(() => {
     if (!jobId) return;
     if (typeof window !== "undefined") document.title = "Choretle - Job Details";
-    getSession().then((s) => { setCanApprove(s.canApprove); setUserId(s.userId); }).catch(() => {});
+    getSession().then((s) => {
+      setCanApprove(s.canApprove);
+      setCanAuthor(s.canAuthor);
+      setLastWaiveUncompletionPenalty(s.lastWaiveUncompletionPenalty);
+      setUserId(s.userId);
+    }).catch(() => {});
     Promise.all([fetchJob(), fetchPhotos("job", jobId)]).then(([jobData, photoData]) => {
       if (jobData) {
         setJob(jobData);
@@ -285,6 +333,64 @@ export default function JobPage() {
     }
   };
 
+  // Leader-only un-completion (plan §2.5). The dialog's Waive box starts from
+  // this leader's last choice; the POST is the single writer, and a 409 means
+  // somebody else changed the job first, so refetch rather than guess.
+  const handleUncomplete = async () => {
+    if (!job) return;
+    const reason = uncompleteReason.trim();
+    if (!reason) {
+      setUncompleteError("A reason is required.");
+      return;
+    }
+    setSubmittingUncomplete(true);
+    setUncompleteError(null);
+
+    try {
+      const res = await fetch(`/api/jobs/${job.id}/uncomplete`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason, waivePenalty }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      // 400: the reason is the only input the client can fix here.
+      if (res.status === 400) {
+        setUncompleteError(data.error || "A reason is required.");
+        return;
+      }
+
+      // Success or 409: the server has news, so show its current state.
+      const fresh = await fetchJob();
+      if (fresh) {
+        setJob(fresh);
+        setComments(fresh.comments || []);
+        setHistory(fresh.jobHistory || []);
+      }
+
+      if (res.status === 409) {
+        setUncompleteError(
+          data.error || "This chore changed while you were editing; refresh and try again.",
+        );
+        setShowUncomplete(false);
+        return;
+      }
+      if (!res.ok) {
+        setUncompleteError(data.error || "Failed to un-complete this chore.");
+        return;
+      }
+
+      setShowUncomplete(false);
+      setUncompleteReason("");
+    } catch (err) {
+      error({ err }, "Failed to un-complete job");
+      setUncompleteError("Failed to un-complete this chore.");
+    } finally {
+      setSubmittingUncomplete(false);
+    }
+  };
+
   const handleAddComment = async () => {
     if (!jobId || !commentText.trim()) return;
 
@@ -313,6 +419,13 @@ export default function JobPage() {
   const pendingTakeover = (job.pendingReviews || []).find((r) => r.kind === "takeover");
   const pendingCompletion = (job.pendingReviews || []).find((r) => r.kind === "completion");
 
+  // PUT answers with the same snapshot but not the ledger; treat it as empty
+  // until the next GET rather than letting a status click blank the page.
+  const ledger = job.ledger ?? [];
+  const autoForgiven = ledger.some(
+    (row) => row.kind === "forgiveness" && row.source === "auto_forgiveness",
+  );
+
   return (
     <PageShell>
       <Card accent="coral" className="space-y-6">
@@ -327,7 +440,7 @@ export default function JobPage() {
           
           <p className="text-ink/60">{job.description}</p>
           
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
             <Badge status="points">{job.points} pts</Badge>
             {job.verifyRequired && (
               <Badge status={job.reviewedAt ? "success" : "warning"}>
@@ -335,6 +448,51 @@ export default function JobPage() {
               </Badge>
             )}
           </div>
+          <p className="text-sm text-ink/60 font-medium">
+            {formatBreakdown({
+              base: job.pointsBase ?? 0,
+              adjustment: job.pointsAdjustment ?? 0,
+              bonusPct: job.pointsBonusPct ?? 0,
+              points: job.points,
+            })}
+          </p>
+
+          {/* The ledger is the fee/penalty breakdown for a job that has paid or
+              been charged. A todo/doing job with no rows shows only the price. */}
+          {ledger.length > 0 && (
+            <div className="space-y-1.5 rounded-xl bg-cream/70 p-3">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-ink/50">Points activity</h3>
+              <ul className="space-y-1">
+                {ledger.map((row) => (
+                  <li
+                    key={row.id}
+                    className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm"
+                  >
+                    <span className="font-bold text-ink">
+                      {LEDGER_KIND_LABELS[row.kind as LedgerKind] ?? row.kind}
+                    </span>
+                    <span
+                      className={row.points < 0 ? "font-bold text-coral" : "font-bold text-teal"}
+                    >
+                      {formatSignedPoints(row.points)}
+                    </span>
+                    {row.cycle > 0 && (
+                      <span className="text-xs text-ink/40">cycle {row.cycle}</span>
+                    )}
+                    {(row.note || row.source) && (
+                      <span className="text-xs text-ink/40">{row.note || row.source}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {autoForgiven && (
+                <p className="text-xs text-ink/50">
+                  The un-completion debit was offset automatically because allowing a negative
+                  balance is off for this household.
+                </p>
+              )}
+            </div>
+          )}
         </section>
 
         {/* Photo Carousel */}
@@ -411,6 +569,19 @@ export default function JobPage() {
             {job.status === "done" && (
               <>
                 <Button variant="success" disabled>Completed</Button>
+                {canAuthor && (
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setUncompleteReason("");
+                      setUncompleteError(null);
+                      setWaivePenalty(lastWaiveUncompletionPenalty);
+                      setShowUncomplete(true);
+                    }}
+                  >
+                    Un-complete
+                  </Button>
+                )}
                 {job.verifyRequired && job.reviewedAt && (
                   <span className="text-sm text-success font-medium flex items-center">
                     ✓ Reviewed on {new Date(job.reviewedAt!).toLocaleDateString()}
@@ -457,6 +628,9 @@ export default function JobPage() {
           )}
           {reviewError && (
             <p className="text-sm text-coral font-medium">{reviewError}</p>
+          )}
+          {uncompleteError && !showUncomplete && (
+            <p className="text-sm text-coral font-medium">{uncompleteError}</p>
           )}
         </Card>
 
@@ -517,6 +691,67 @@ export default function JobPage() {
           </Link>
         </section>
       </Card>
+
+      {showUncomplete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Un-complete this chore"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-cream p-6 space-y-4">
+            <h3 className="font-display text-xl font-bold text-ink">Un-complete this chore?</h3>
+            <p className="text-sm text-ink/60">
+              This moves the chore back to Doing in its next cycle and reverses the points it
+              paid. Reversals still happen: the Waive penalty box only skips the extra
+              un-completion penalties.
+            </p>
+            <label className="block space-y-1">
+              <span className="text-sm font-bold text-ink">Reason (required)</span>
+              <textarea
+                value={uncompleteReason}
+                onChange={(e) => setUncompleteReason(e.target.value)}
+                placeholder="Why is this being un-completed?"
+                className="w-full px-4 py-2 rounded-xl border-2 border-ink/15 bg-white focus:border-grape focus:outline-none text-sm text-ink"
+                rows={3}
+                required
+              />
+            </label>
+            <label className="flex items-start gap-3 rounded-xl bg-white p-3">
+              <input
+                type="checkbox"
+                checked={waivePenalty}
+                onChange={(e) => setWaivePenalty(e.target.checked)}
+                className="mt-1"
+              />
+              <span>
+                <span className="block text-sm font-bold text-ink">Waive penalty</span>
+                <span className="block text-xs text-ink/50">
+                  Only the extra un-completion penalties are waived. The points this chore
+                  paid are still reversed.
+                </span>
+              </span>
+            </label>
+            {uncompleteError && <p className="text-sm text-coral font-medium">{uncompleteError}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button
+                variant="ghost"
+                onClick={() => setShowUncomplete(false)}
+                disabled={submittingUncomplete}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                onClick={handleUncomplete}
+                disabled={submittingUncomplete}
+              >
+                {submittingUncomplete ? "Un-completing..." : "Un-complete"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showUpload && (
         <PhotoUploadModal

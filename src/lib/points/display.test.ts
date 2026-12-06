@@ -9,6 +9,7 @@ import {
   formatBreakdown,
   formatFee,
   formatPoints,
+  formatSignedPoints,
   isNoPoints,
   LEDGER_KIND_LABELS,
   POINTS_SETTINGS_COPY,
@@ -121,6 +122,14 @@ describe("POINTS_SETTINGS_COPY", () => {
     expect(POINTS_SETTINGS_COPY.negativeBalanceEnabled.label).toBe("Allow negative balances");
     const serialised = JSON.stringify(POINTS_SETTINGS_COPY);
     expect(serialised).not.toMatch(/master/i);
+  });
+
+  it("formats a ledger amount as a signed string", () => {
+    expect(formatSignedPoints(2)).toBe("+2");
+    expect(formatSignedPoints(-3)).toBe("-3");
+    expect(formatSignedPoints(0)).toBe("0");
+    expect(formatSignedPoints(null)).toBe("0");
+    expect(formatSignedPoints(Number.NaN)).toBe("0");
   });
 
   it("names the loss of history in the points-off confirmation", () => {
