@@ -124,9 +124,10 @@ on conflict do nothing;
 
 -- ─── Row-level security ─────────────────────────────────────────────────────
 --
--- Links carry no household_id. Isolation follows `from_id` into
--- `points_ledger`, exactly like `slate_task_user_adjustments` follows
--- `slate_tasks`.
+-- Links carry no household_id. Isolation follows both ends into
+-- `points_ledger`: a link is visible/insertable only when the row it comes from
+-- and the row it points at are in the tenant. Checking one end alone would let
+-- a tenant read or write a link that touches another household's ledger.
 grant select, insert, update, delete on points_ledger_links to choretle_app;
 
 alter table points_ledger_links enable row level security;
@@ -136,7 +137,13 @@ create policy points_ledger_links_tenant on points_ledger_links
   for all
   using (exists (select 1 from points_ledger pl
                   where pl.id = points_ledger_links.from_id
-                    and pl.household_id = current_setting('app.household_id', true)))
+                    and pl.household_id = current_setting('app.household_id', true))
+         and exists (select 1 from points_ledger pl2
+                      where pl2.id = points_ledger_links.to_id
+                        and pl2.household_id = current_setting('app.household_id', true)))
   with check (exists (select 1 from points_ledger pl
                        where pl.id = points_ledger_links.from_id
-                         and pl.household_id = current_setting('app.household_id', true)));
+                         and pl.household_id = current_setting('app.household_id', true))
+              and exists (select 1 from points_ledger pl2
+                           where pl2.id = points_ledger_links.to_id
+                             and pl2.household_id = current_setting('app.household_id', true)));

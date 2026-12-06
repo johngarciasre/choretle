@@ -407,8 +407,12 @@ async function deleteHouseholdData(householdId) {
     `delete from comments where job_id in (${jobScope})`,
     `delete from job_subtasks where job_id in (${jobScope})`,
     `delete from reviews where household_id = $1`,
-    // Links before the ledger they point at; both are history, not tenancy.
-    `delete from points_ledger_links where from_id in (select id from points_ledger where household_id = $1)`,
+    // Links before the ledger they point at. Delete both directions: a link's
+    // `from_id` is the coverer, but `to_id` is a covered debit, and either end
+    // may be the row this household is about to remove.
+    `delete from points_ledger_links
+       where from_id in (select id from points_ledger where household_id = $1)
+          or to_id in (select id from points_ledger where household_id = $1)`,
     `delete from points_ledger where household_id = $1`,
     `delete from household_points_settings where household_id = $1`,
     `delete from photos where household_id = $1`,

@@ -114,7 +114,11 @@ describe("points ledger links (migration 008)", () => {
       )
       .get()) as any;
     expect(policy.qual).toContain("points_ledger");
+    expect(policy.qual).toContain("from_id");
+    expect(policy.qual).toContain("to_id");
     expect(policy.with_check).toContain("points_ledger");
+    expect(policy.with_check).toContain("from_id");
+    expect(policy.with_check).toContain("to_id");
 
     // A duplicate (from, to, relation) is rejected by the primary key.
     await linkRow({ id: "pl-c" });

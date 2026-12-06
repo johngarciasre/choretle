@@ -12,9 +12,10 @@ is either unproven, or a decision someone made and wrote down.
   or a test asserting the emitted SQL contains the locking clause.
 - **The seed script's `pg` branch was never executed** — only its PGlite path
   (`PGLITE_PATH=... node scripts/seed.mjs`). No Postgres server was available when it was written.
-  It now seeds a matching ledger (work/loss/forgiveness rows), `household_points_settings`, job
-  pricing snapshots and review `decision_source`/`decision_role` provenance, so those writes are on
-  the same untested branch.
+  It now writes an opening `adjustment` ledger row per member so the ledger sum matches
+  `points_total`, plus `household_points_settings`, job pricing snapshots and review
+  `decision_source`/`decision_role` provenance. It writes **no** per-job `work` rows, so an
+  un-completed seeded job reverses nothing; those writes are on the same untested branch.
 - **The points UI is JSX-reviewed only.** The suite has no React environment; components, dark-mode
   behaviour, leaderboard hiding and dialog flows were checked by reading JSX, not by rendering.
 - **Migrations 006/007/008 are re-runnable, but every runner skips an already-recorded version.**

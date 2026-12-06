@@ -198,6 +198,19 @@ describe("Row-level security", () => {
       .prepare(`select to_id from points_ledger_links order by to_id`)
       .all()) as { to_id: string }[];
     expect(allLinks.map((row) => row.to_id)).toEqual(["pl-hh-a", "pl-hh-b"]);
+
+    // Both ends must be in the tenant: a link from my coverer to another
+    // household's debit is rejected by the with-check clause.
+    await expect(
+      runWithTenant("hh-a", () =>
+        getDb()
+          .prepare(
+            `insert into points_ledger_links (from_id, to_id, relation)
+             values ('pl-hh-a', 'pl-hh-b', 'amnesty')`,
+          )
+          .run(),
+      ),
+    ).rejects.toThrow(/row-level security/);
   });
 
   it("sees nothing when the scope names a household with no data", async () => {
