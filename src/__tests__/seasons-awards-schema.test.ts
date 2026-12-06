@@ -11,10 +11,24 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { getDb, resetDb } from "@/db";
 import { addDaysToLocalDate, todayIn } from "@/lib/schedule";
 
-const MIGRATION = path.join(process.cwd(), "db", "migrations", "010_seasons_awards.sql");
+const MIGRATION_010 = path.join(process.cwd(), "db", "migrations", "010_seasons_awards.sql");
+const MIGRATION_011 = path.join(process.cwd(), "db", "migrations", "011_seasons_awards_p1.sql");
 
-function migrationSql(): string {
-  return fs.readFileSync(MIGRATION, "utf8");
+function readMigration(file: string): string {
+  return fs.readFileSync(file, "utf8");
+}
+
+/**
+ * Re-apply the seasons & awards migrations in order.
+ *
+ * 010 originally added the `(period_id, user_id)` unique key; 011 replaces it
+ * with `(period_id, user_id, award)`. Executing 010 alone after 011 would put
+ * the old key back, so every re-run here — and a fresh application — goes
+ * through both files.
+ */
+async function execSeasonsAwards(): Promise<void> {
+  await getDb()!.exec(readMigration(MIGRATION_010));
+  await getDb()!.exec(readMigration(MIGRATION_011));
 }
 
 async function columns(table: string): Promise<string[]> {
@@ -165,15 +179,20 @@ describe("seasons & awards schema (migration 010)", () => {
     expect(weeks.column_default).toBe("2");
   });
 
-  it("keeps a positive season length check and the two unique keys", async () => {
+  it("keeps a positive season length check and the new three-column unique key", async () => {
     expect(await checkClause("household_points_settings_season_length_weeks_check")).toContain(
       "season_length_weeks >= 1",
     );
     expect(
       await constraintType("award_periods", "award_periods_household_id_season_index_key"),
     ).toBe("UNIQUE");
+    expect(
+      await constraintType("award_results", "award_results_period_id_user_id_award_key"),
+    ).toBe("UNIQUE");
+    // The old two-column key must be gone; it is what forbade a champion from
+    // also holding the Unicorn award.
     expect(await constraintType("award_results", "award_results_period_id_user_id_key")).toBe(
-      "UNIQUE",
+      undefined,
     );
   });
 
@@ -202,16 +221,29 @@ describe("seasons & awards schema (migration 010)", () => {
     }
   });
 
-  it("execs twice without error and keeps the same schema", async () => {
-    await getDb()!.exec(migrationSql());
-    await getDb()!.exec(migrationSql());
+  it("execs twice without error and keeps the new schema", async () => {
+    await execSeasonsAwards();
+    await execSeasonsAwards();
     expect(await columns("award_periods")).toContain("season_index");
     expect(
       await constraintType("award_periods", "award_periods_household_id_season_index_key"),
     ).toBe("UNIQUE");
+    expect(
+      await constraintType("award_results", "award_results_period_id_user_id_award_key"),
+    ).toBe("UNIQUE");
+    expect(await constraintType("award_results", "award_results_period_id_user_id_key")).toBe(
+      undefined,
+    );
     expect(await checkClause("household_points_settings_season_length_weeks_check")).toContain(
       "season_length_weeks >= 1",
     );
+
+    // 011 itself must be re-runnable in isolation: dropping both keys before
+    // adding the new one is what makes a double exec harmless.
+    await getDb()!.exec(readMigration(MIGRATION_011));
+    expect(
+      await constraintType("award_results", "award_results_period_id_user_id_award_key"),
+    ).toBe("UNIQUE");
   });
 
   it("backfills one open season for an enabled household, household-local and inclusive", async () => {
@@ -219,7 +251,7 @@ describe("seasons & awards schema (migration 010)", () => {
     await seedHousehold("hh-awards-on", tz);
     await seedSettings("hh-awards-on", true, 2);
 
-    await getDb()!.exec(migrationSql());
+    await execSeasonsAwards();
 
     const rows = (await getDb()
       .prepare(`SELECT * FROM award_periods WHERE household_id = ?`)
@@ -249,7 +281,7 @@ describe("seasons & awards schema (migration 010)", () => {
       )
       .run();
 
-    await getDb()!.exec(migrationSql());
+    await execSeasonsAwards();
 
     expect(await count("award_periods", "WHERE household_id = 'hh-awards-off'")).toBe(0);
     const open = (await getDb()
@@ -262,8 +294,8 @@ describe("seasons & awards schema (migration 010)", () => {
     await seedHousehold("hh-awards-repeat", "UTC");
     await seedSettings("hh-awards-repeat", true);
 
-    await getDb()!.exec(migrationSql());
-    await getDb()!.exec(migrationSql());
+    await execSeasonsAwards();
+    await execSeasonsAwards();
 
     expect(await count("award_periods", "WHERE household_id = 'hh-awards-repeat'")).toBe(1);
   });
