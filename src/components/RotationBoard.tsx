@@ -481,6 +481,13 @@ export default function RotationBoard({ users, slates, onSave, onSlatesChange }:
         </div>
       </div>
 
+      {/* Points adjustments live in the slate editor, keyed by task and person,
+          so a cast change here neither hides nor deletes them. */}
+      <p className="text-xs text-ink/60">
+        Points adjustments are set per task and person in the slate editor. Changing who is in the
+        cast does not delete them.
+      </p>
+
       {/* Save Button */}
       <div className="flex justify-end pt-4">
         <button
