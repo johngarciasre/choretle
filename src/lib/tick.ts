@@ -33,6 +33,7 @@ import { expireTakeovers } from "./review";
 import { getListBySlateAndDate, getHouseholdTimezone, getSlatesByHousehold } from "./db/service";
 import { addDaysToLocalDate, getEffectiveDays, startOfLocalDay, todayIn } from "./schedule";
 import { getFrequencyDays, shouldGenerateList } from "./points";
+import { publishNotification } from "@/lib/notifications/notify";
 import { error as logError } from "./logger.server";
 
 // ─── Constants ──────────────────────────────────────────────────────
@@ -646,6 +647,11 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
         error: message,
       });
     }
+
+    // P3: one auto-approval digest per household-day whose units auto-approved
+    // work. Counts come off `UnitResult`; the publisher never throws, so this
+    // cannot fail the tick. Dedupe makes a re-run for the same day a no-op.
+    await publishAutoApprovalDigests(units);
   } catch (err) {
     await recordRun(runId, counts, messageOf(err));
     throw err;
@@ -654,6 +660,40 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
   await recordRun(runId, counts, null);
 
   return { runId, ...counts, units };
+}
+
+/**
+ * P3: publish at most one digest per household-day. A day can be split across
+ * retried units, so counts are summed by `(householdId, localDate)` before
+ * publishing. Units that auto-approved nothing are skipped; the dedupe key is
+ * the day, so a second run for the same day cannot double-notify.
+ */
+async function publishAutoApprovalDigests(units: UnitResult[]): Promise<void> {
+  const byHouseholdDay = new Map<
+    string,
+    { householdId: string; localDate: string; count: number }
+  >();
+  for (const unit of units) {
+    if (unit.jobsAutoDone <= 0) continue;
+    const key = `${unit.householdId}\u0000${unit.localDate}`;
+    const entry =
+      byHouseholdDay.get(key) ?? {
+        householdId: unit.householdId,
+        localDate: unit.localDate,
+        count: 0,
+      };
+    entry.count += unit.jobsAutoDone;
+    byHouseholdDay.set(key, entry);
+  }
+  for (const entry of byHouseholdDay.values()) {
+    await publishNotification({
+      householdId: entry.householdId,
+      type: "auto_approval_digest",
+      payload: { count: entry.count, localDate: entry.localDate },
+      audience: { kind: "role", role: "parent" },
+      dedupeKey: `digest:${entry.localDate}`,
+    });
+  }
 }
 
 /** The most recent finished run, for a status surface. Null when none exists. */

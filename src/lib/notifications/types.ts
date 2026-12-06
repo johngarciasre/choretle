@@ -8,7 +8,7 @@
 
 /** Every notification type the bus knows. P0 has exactly one; P3 adds
  *  `auto_approval_digest`. Extend this union and `registry.ts` together. */
-export type NotificationType = "job_auto_approved";
+export type NotificationType = "job_auto_approved" | "auto_approval_digest";
 
 /** Who receives an event. Resolved against current memberships when published. */
 export type Audience =
@@ -43,4 +43,11 @@ export interface JobAutoApprovedPayload {
   jobName: string;
   points: number;
   reason: "superseded" | "slate_inactive" | "stale";
+}
+
+/** Payload for `auto_approval_digest` (P3 producer: the tick). */
+export interface AutoApprovalDigestPayload {
+  count: number;
+  /** Household-local day key, `YYYY-MM-DD`. */
+  localDate: string;
 }

@@ -38,3 +38,26 @@ describe("renderNotification job_auto_approved", () => {
     expect(rendered.href).toBe("/jobs/job-42");
   });
 });
+
+describe("renderNotification auto_approval_digest", () => {
+  it("renders a singular digest for one chore", () => {
+    const rendered = renderNotification("auto_approval_digest", {
+      count: 1,
+      localDate: "2026-12-06",
+    });
+    expect(rendered.title).toBe("Chores auto-approved");
+    expect(rendered.body).toContain("1 submitted chore was auto-approved");
+    expect(rendered.body).toContain("nobody reviewed it in time");
+    expect(rendered.href).toBe("/dashboard");
+  });
+
+  it("renders a plural digest with the count and the cause", () => {
+    const rendered = renderNotification("auto_approval_digest", {
+      count: 3,
+      localDate: "2026-12-06",
+    });
+    expect(rendered.body).toContain("3 submitted chores were auto-approved");
+    expect(rendered.body).toContain("nobody reviewed them in time");
+    expect(rendered.href).toBe("/dashboard");
+  });
+});
