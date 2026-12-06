@@ -18,10 +18,13 @@ is either unproven, or a decision someone made and wrote down.
   un-completed seeded job reverses nothing; those writes are on the same untested branch.
 - **The points UI is JSX-reviewed only.** The suite has no React environment; components, dark-mode
   behaviour, leaderboard hiding and dialog flows were checked by reading JSX, not by rendering.
-- **The seasons pages and ceremony animation are JSX-reviewed only.** `/seasons` and
-  `/seasons/[id]/ceremony` (podium heights, replay, canvas-confetti, mobile layout) were checked by
-  reading JSX and by `next build`, not by rendering; the plan says so. Their data paths are covered
-  by `standings.test.ts` and the `TestHarness` route tests, which is where a regression would show.
+- **The seasons pages, profile wallet and ceremony animation are JSX-reviewed only.** `/seasons`,
+  `/seasons/[id]/ceremony` (podium heights, replay, canvas-confetti, mobile layout), the certificate
+  links, the `/profile` redirect and the coupon wallet buttons were checked by reading JSX and by
+  `next build`, not by rendering; the plan says so. Their data paths are covered by
+  `standings.test.ts`, `certificate.test.ts`, `coupons.test.ts` and the `TestHarness` route tests,
+  which is where a regression would show. The certificate itself is server-rendered HTML and *is*
+  asserted end-to-end.
 - **Migrations 006/007/008 are re-runnable, but every runner skips an already-recorded version.**
   An existing database upgraded across the deploy window needs a manual re-exec (safe) or a parity
   check, so completions made by the old code get their work rows, the non-scoped index and the

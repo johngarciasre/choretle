@@ -110,6 +110,28 @@ P5 leaves these open; the reasons are in `gaps.md`:
   `/home/fezzik/.opencode/plan/points-awards-notifications-stub.md` owns period net vs running
   balance, coupon eligibility, certificate format, ties and notification channel.
 
+## 6. Seasons & awards follow-ups (P0–P4 shipped on `feat/seasons-awards`)
+
+P5 (seed + docs + archive) is the only phase left in `/home/fezzik/.opencode/plan/seasons-awards-plan.md`.
+Open items found while building P0–P4:
+
+- **The household settings UI for the four new fields is missing.** Plan §5 bullet 5 asks for season
+  length and the awards/unicorn/coupons toggles in the points settings section. P0 shipped the API
+  (`src/app/api/household/[householdId]/points-settings/route.ts:40-89` accepts
+  `awardsEnabled`, `unicornEnabled`, `couponsEnabled`, `seasonLengthWeeks`), but
+  `src/components/PointsSettingsSection.tsx` (`:33-53`) and `src/lib/points/settingsForm.ts`
+  (`:12-48,86-127`) omit all four, and `src/lib/points/display.ts:113-193` has no copy. No phase owns
+  this: P4's line is certificates + wallet + redemption. Decide whether it folds into P5 or a
+  follow-up UI session.
+- **The certificate gate is the ceremony gate** (`showCompetitive` + `awardsEnabled`). The plan's S8
+  names standings, the ceremony and the podium, not the certificate; gating it with them is the
+  narrow reading used here. Revisit only if a member should see their own certificate while
+  competitive surfaces are off.
+- **No demo season rows in the seed.** `/seasons` and the ceremony are empty on a seeded demo
+  household until P5 adds a finished season per household (plan §7 P5).
+- **The UI has no render test** (see `gaps.md`); the wallet, redirect and certificate links are
+  JSX-reviewed, while the certificate HTML is asserted by the route test.
+
 ## Out of scope for this codebase, deliberately
 
 Teams, swap meet integration, slate deletion/archival, foreign keys. They each need their own design
