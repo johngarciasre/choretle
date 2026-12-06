@@ -20,8 +20,8 @@
  */
 import { getDb } from "@/db";
 import { awardPoints } from "@/lib/points/award";
-import { assignmentFee, resolveJobPoints } from "@/lib/points/score";
-import { loadPricingContext, pricingFor } from "@/lib/points/pricing";
+import { assignmentFee } from "@/lib/points/score";
+import { priceForUser } from "@/lib/points/pricing";
 import { getHouseholdPointsSettings } from "@/lib/points/settings";
 import { resolvePendingReviewsForCompletedJob } from "@/lib/review";
 import { error as logError } from "@/lib/logger.server";
@@ -145,23 +145,13 @@ export async function completeJob(
   // A first assignment is re-priced for the person who now owns the work, in
   // the same guarded UPDATE that claims it. Without this, a pool job completed
   // by someone with a boost or adjustment paid the un-boosted pool snapshot.
-  let claimPrice: { adjustment: number; boostPct: number; points: number } | null = null;
+  let claimPrice: Awaited<ReturnType<typeof priceForUser>> | null = null;
   if (!before.assigned_to && claimTarget) {
     const list = (await db
       .prepare(`SELECT household_id FROM lists WHERE id = ?`)
       .get(before.list_id)) as any;
     if (list?.household_id) {
-      const context = await loadPricingContext(
-        db,
-        list.household_id,
-        before.slate_task_id ? [before.slate_task_id] : [],
-      );
-      const price = pricingFor(context)(before.slate_task_id ?? "", claimTarget);
-      claimPrice = {
-        adjustment: price.adjustment,
-        boostPct: price.boostPct,
-        points: resolveJobPoints(before.points_base ?? 0, price.adjustment, price.boostPct),
-      };
+      claimPrice = await priceForUser(db, list.household_id, before, claimTarget);
     }
   }
 

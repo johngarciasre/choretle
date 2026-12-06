@@ -16,7 +16,11 @@ const OPEN_STATUSES = new Set(["todo", "doing", "under_review"]);
 export interface ReassignUpdate {
   /** The human who made the assignment; NULL is reserved for system paths. */
   assignedBy: string;
-  /** Present only when a `todo` job is being re-priced. */
+  /**
+   * Present when the job is re-priced for its new owner: a `todo` job, or a
+   * first assignment (an unassigned `doing`/`under_review` job). Once a job is
+   * assigned, `doing`/`under_review` keep their locked price.
+   */
   pointsBase?: number;
   pointsAdjustment?: number;
   pointsBonusPct?: number;
