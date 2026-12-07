@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { verifyAuth } from "@/lib/auth";
@@ -171,5 +172,5 @@ function _rankLevel(rank: number): string {
   return "none";
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/medals", withTenant(GET));
 export { GET_impl as GET };

@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseMiddlewareClient } from "@/lib/supabase";
 import { verifyDevSession, DEV_COOKIE_NAME } from "@/lib/dev-auth";
@@ -166,7 +167,7 @@ async function GET(request: NextRequest) {
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/auth/signout", withTenant(GET));
 export { GET_impl as GET };
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/auth/signout", withTenant(POST));
 export { POST_impl as POST };

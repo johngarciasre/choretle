@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { canAuthor, verifyAuth } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
@@ -24,5 +25,5 @@ async function DELETE(
   }
 }
 
-const DELETE_impl = withTenant(DELETE);
+const DELETE_impl = withRoute("DELETE /api/household/devices/[deviceId]", withTenant(DELETE));
 export { DELETE_impl as DELETE };

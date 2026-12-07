@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb, withTx } from "@/db";
 import { error } from "@/lib/logger.server";
@@ -253,7 +254,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ househo
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/household/[householdId]/points-settings", withTenant(GET));
 export { GET_impl as GET };
-const PUT_impl = withTenant(PUT);
+const PUT_impl = withRoute("PUT /api/household/[householdId]/points-settings", withTenant(PUT));
 export { PUT_impl as PUT };

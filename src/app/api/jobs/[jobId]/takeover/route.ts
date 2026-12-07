@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { currentRequestId } from "@/db/tenant";
@@ -117,5 +118,5 @@ async function POST(request: NextRequest, { params }: { params: Promise<{ jobId:
   }
 }
 
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/jobs/[jobId]/takeover", withTenant(POST));
 export { POST_impl as POST };

@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { autoGenerateJobs } from "@/lib/slateAutoGen";
 import { getHouseholdTimezone } from "@/lib/db/service";
@@ -46,5 +47,5 @@ async function POST(request: NextRequest) {
   }
 }
 
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/schedules/generate", withTenant(POST));
 export { POST_impl as POST };
