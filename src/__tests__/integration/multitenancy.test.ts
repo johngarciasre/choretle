@@ -224,3 +224,51 @@ describe("Identity headers", () => {
     expect(overrides).toContain("x-user-id");
   });
 });
+
+describe("Request id", () => {
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  it("mints and forwards x-request-id on a public path", async () => {
+    const request = new NextRequest("http://localhost/api/auth/signout", { method: "POST" });
+    const response = await middleware(request);
+
+    const echoed = response.headers.get("x-request-id");
+    const forwarded = response.headers.get("x-middleware-request-x-request-id");
+
+    expect(echoed).toMatch(UUID);
+    expect(forwarded).toBe(echoed);
+  });
+
+  it("mints and forwards x-request-id on a protected path", async () => {
+    const cookie = await signDevSession(createDevSession());
+    const request = new NextRequest("http://localhost/api/tasks", {
+      headers: { cookie: `dev-session=${cookie}` },
+    });
+    const response = await middleware(request);
+
+    const echoed = response.headers.get("x-request-id");
+    const forwarded = response.headers.get("x-middleware-request-x-request-id");
+
+    expect(echoed).toMatch(UUID);
+    expect(forwarded).toBe(echoed);
+  });
+
+  it("replaces a client-supplied x-request-id instead of honouring it", async () => {
+    const request = new NextRequest("http://localhost/api/auth/signout", {
+      method: "POST",
+      headers: { "x-request-id": "client-forged-id" },
+    });
+    const response = await middleware(request);
+
+    expect(response.headers.get("x-request-id")).not.toBe("client-forged-id");
+    expect(response.headers.get("x-request-id")).toMatch(UUID);
+    expect(response.headers.get("x-middleware-request-x-request-id")).not.toBe("client-forged-id");
+  });
+
+  it("gives two calls different ids", async () => {
+    const first = await middleware(new NextRequest("http://localhost/api/auth/signout", { method: "POST" }));
+    const second = await middleware(new NextRequest("http://localhost/api/auth/signout", { method: "POST" }));
+
+    expect(first.headers.get("x-request-id")).not.toBe(second.headers.get("x-request-id"));
+  });
+});

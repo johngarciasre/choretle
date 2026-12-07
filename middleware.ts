@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseMiddlewareClient } from "@/lib/supabase";
 import { getDevUserFromRequest, createDevSession, setDevSessionCookie } from "@/lib/dev-auth";
+import { withRequestId } from "@/lib/requestId";
 
 const PUBLIC_ROUTES = [
   "/_next/static",
@@ -56,11 +57,12 @@ const WEBSUDO_COOKIE = "webserversudo-session";
 
 /** Public route without trusting any client-supplied identity headers. */
 function passthroughWithoutAuthHeaders(request: NextRequest): NextResponse {
-  const requestHeaders = new Headers(request.headers);
-  for (const header of AUTH_HEADERS) requestHeaders.delete(header);
-  const response = NextResponse.next({ request: { headers: requestHeaders } });
-  response.headers.set("x-middleware-test", "running");
-  return response;
+  return withRequestId(request, (requestHeaders) => {
+    for (const header of AUTH_HEADERS) requestHeaders.delete(header);
+    const response = NextResponse.next({ request: { headers: requestHeaders } });
+    response.headers.set("x-middleware-test", "running");
+    return response;
+  });
 }
 
 interface AuthHeaders {
@@ -146,16 +148,17 @@ function setNoCacheHeaders(response: NextResponse): void {
  * request passed to NextResponse.next({ request }), not on the response.
  */
 function nextWithAuth(request: NextRequest, auth: AuthHeaders): NextResponse {
-  const requestHeaders = new Headers(request.headers);
-  requestHeaders.set("x-user-id", auth.userId);
-  requestHeaders.set("x-email", auth.email);
-  requestHeaders.set("x-role", auth.role);
-  requestHeaders.set("x-household-id", auth.householdId || request.cookies.get("ch-household")?.value || "");
+  return withRequestId(request, (requestHeaders) => {
+    requestHeaders.set("x-user-id", auth.userId);
+    requestHeaders.set("x-email", auth.email);
+    requestHeaders.set("x-role", auth.role);
+    requestHeaders.set("x-household-id", auth.householdId || request.cookies.get("ch-household")?.value || "");
 
-  const response = NextResponse.next({ request: { headers: requestHeaders } });
-  response.headers.set("x-middleware-test", "running");
-  setNoCacheHeaders(response);
-  return response;
+    const response = NextResponse.next({ request: { headers: requestHeaders } });
+    response.headers.set("x-middleware-test", "running");
+    setNoCacheHeaders(response);
+    return response;
+  });
 }
 
 export async function middleware(request: NextRequest) {
@@ -188,9 +191,11 @@ export async function middleware(request: NextRequest) {
       const user = result.data.session.user;
 
       if (pathname === "/") {
-        const redirect = NextResponse.redirect(new URL("/household", request.url));
-        setNoCacheHeaders(redirect);
-        return redirect;
+        return withRequestId(request, () => {
+          const redirect = NextResponse.redirect(new URL("/household", request.url));
+          setNoCacheHeaders(redirect);
+          return redirect;
+        });
       }
 
       // householdId and the authoritative role are resolved from the database by
@@ -210,9 +215,11 @@ export async function middleware(request: NextRequest) {
     }
 
     // No valid session — redirect to signin
-    const redirect = NextResponse.redirect(new URL("/auth/signin", request.url));
-    setNoCacheHeaders(redirect);
-    return redirect;
+    return withRequestId(request, () => {
+      const redirect = NextResponse.redirect(new URL("/auth/signin", request.url));
+      setNoCacheHeaders(redirect);
+      return redirect;
+    });
   }
 
   // ─── Dev Mode: Check or auto-create dev session cookie ──────────────
@@ -237,7 +244,7 @@ export async function middleware(request: NextRequest) {
     const redirect = NextResponse.redirect(new URL(redirectUrl, request.url));
     setNoCacheHeaders(redirect);
     if (newSession) await setDevSessionCookie(redirect.headers, newSession);
-    return redirect;
+    return withRequestId(request, () => redirect);
   }
 
   // Set user headers for protected routes (also auth pages, so they can render)
