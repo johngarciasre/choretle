@@ -3,12 +3,13 @@
 Planning notes. `STATUS.md` says where things stand; this file says what to do next and where the
 seams already are.
 
-## 1. Auto-approval digest — absorbed by the notifications plan
+## 1. Notifications — shipped; the follow-ups below
 
-**This section is no longer standalone work.** The notifications plan
-(`/home/fezzik/.opencode/plan/notifications-plan.md`) owns it as **P3**, and answers the channel
-question: the **in-app inbox** now, external delivery later (P4, its own design pass). The audience
-resolves to **leaders** for now.
+**P0–P3 shipped on `feat/notifications`, merged to `main` at `5035c0f`.** The plan is archived at
+`/home/fezzik/.opencode/plan/archive/notifications-plan.md`; the session handoff is
+`docs/agents/archive/notifications/handoff.md`. It answered the channel question: the **in-app
+inbox** now. **P4 (external delivery) was closed out unbuilt** on 6 Dec 2026 and remains its own
+design pass; its sketch is archived-plan §6. The digest audience resolves to **leaders**.
 
 The delivery mechanism it rides on:
 
@@ -19,12 +20,14 @@ The delivery mechanism it rides on:
 - The bus is P0's `src/lib/notifications/notify.ts` → `publishNotification()`; the digest is one
   publish call at tick end, deduped per local date.
 
-### Notifications follow-ups (P0–P3 shipped on `feat/notifications`)
+### Notifications follow-ups (P0–P3 merged at `5035c0f`)
 
-Open when the human merge happens; none blocks the merge. The reasons are in `gaps.md`.
+Open after the merge; none blocks anything. The reasons are in `gaps.md`.
 
-- **P4 is a separate design pass, not started.** `notification_deliveries` outbox, webpush/chat
-  adapters, and per-user channel preferences. The event/inbox split exists to make that additive.
+- **P4 is a separate design pass, not started, and was closed out with the plan** (6 Dec 2026).
+  `notification_deliveries` outbox, webpush/chat adapters, and per-user channel preferences are
+  sketched in the archived plan §6; none of it is approved work yet. The event/inbox split exists
+  to make it additive.
 - **Later producers are one call each, none promised:** review decided, chore assigned, chore lost,
   takeover requested, un-completion, points forgiveness. Each needs a publish call + a test; the bus
   does not change.
@@ -35,8 +38,8 @@ Open when the human merge happens; none blocks the merge. The reasons are in `ga
 
 ### Carried out of the merge review (6 Dec 2026)
 
-Found reviewing `feat/notifications` before the merge to `main`. None blocked it; the first is the
-one most likely to bite a user.
+Found reviewing `feat/notifications` before it merged to `main` (now `5035c0f`). None blocked it;
+the first is the one most likely to bite a user.
 
 - **The bell hides itself for up to 60s on a transient fetch error** (`NotificationsBell`). A blip
   makes the whole bell vanish rather than showing a stale count or a quiet retry. Worth a retry and
@@ -136,6 +139,6 @@ the handoff is `docs/agents/archive/seasons-awards/handoff.md`. Nothing below bl
 Teams, swap meet integration, slate deletion/archival, foreign keys. They each need their own design
 pass; do not fold them into a planning session for the above.
 
-Notifications are **not** in this list any more: the notifications plan owns the in-app inbox
-(P0–P3) and defers external channels to its own P4 design pass. Do not start P4 from a planning
-session for anything above.
+External notification channels are **not** in this list: the in-app inbox shipped (notifications
+P0–P3) and P4 external channels was closed out unbuilt. It needs its own design pass; do not fold
+it into a planning session for the above.

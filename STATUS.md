@@ -12,9 +12,11 @@ ownership/reviews work in the history below is merged to `main` (`b76c75e`) and 
 context, not this change set.
 
 **Notifications (P0–P3) merged to `main`** at `5035c0f` (fast-forward from `feat/notifications`).
-The plan is `/home/fezzik/.opencode/plan/notifications-plan.md`. It supersedes `next.md` §1's channel
-question: the channel is the **in-app inbox** (P0–P3), with external delivery deferred to its own
-design pass (P4). P0 (schema `009_notifications.sql` + the `src/lib/notifications/` bus,
+The plan is archived at `/home/fezzik/.opencode/plan/archive/notifications-plan.md`; the session
+handoff is `docs/agents/archive/notifications/handoff.md`. It closed `next.md` §1's channel
+question: the channel is the **in-app inbox** (P0–P3). **P4 (external delivery) was closed out
+unbuilt** on 6 Dec 2026 — it remains a separate design pass, sketched in the archived plan §6 and
+recorded in `next.md` §1. P0 (schema `009_notifications.sql` + the `src/lib/notifications/` bus,
 `publishNotification()`), P1 (the `job_auto_approved` producer in `markLostJobs()`), P2
 (`GET`/`POST /api/notifications`, the `NotificationsBell` in `NavBar`, and the `/notifications`
 page), and P3 (the tick-end `auto_approval_digest`) all ship. The branch adds 70 tests (975
