@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { canAuthor, verifyAuth } from "@/lib/auth";
 import { getMembershipFor } from "@/lib/membership";
@@ -87,5 +88,5 @@ async function POST(
   }
 }
 
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/members/[userId]/points/forgiveness", withTenant(POST));
 export { POST_impl as POST };

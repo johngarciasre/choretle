@@ -6,13 +6,13 @@ do not let a route sweep invent a second naming scheme.
 
 ## Route label table (`withRoute` labels)
 
-Every request-path handler under `src/app/**/route.ts` — 72 files
-(71 API + 1 certificate) — and every exported method. The
+Every request-path handler under `src/app/**/route.ts` — 73 files
+(72 API + 1 certificate) — and every exported method. The
 label is exactly `METHOD /path/[segment]`. This is the same string Next emits as
 `next.route`, so P3's route labels and P4's traces share one vocabulary.
 
-Derived mechanically from the files and their exports; **124 entries**
-(123 under `/api`, 1 certificate). The derivation:
+Derived mechanically from the files and their exports; **125 entries**
+(124 under `/api`, 1 certificate). The derivation:
 
 - path = the file's directory relative to `src/app`, with `route` stripped;
 - route groups `(group)` removed (none exist today);
@@ -21,7 +21,9 @@ Derived mechanically from the files and their exports; **124 entries**
 - no catch-all segments exist.
 
 **P2/A3 addition:** `GET /api/admin/requests` is the one entry added after the
-P0 freeze (amendment A3); every other row is unchanged.
+P0 freeze (amendment A3). **P3 addition:** `GET /api/metrics` joins it (O6, and
+the P3a amendment A5 correction leaves tick metrics inside `runTick`). Every
+other row is unchanged.
 
 Cross-checked against `src/__tests__/api-inventory.ts` (`routeTable()`), which
 walks the same files and parses the same export aliases.
@@ -111,6 +113,7 @@ Next's behaviour, cited:
 | `GET /api/kiosk/wallboard` |
 | `GET /api/medals` |
 | `POST /api/members/[userId]/points/forgiveness` |
+| `GET /api/metrics` |
 | `GET /api/notifications` |
 | `POST /api/notifications` |
 | `GET /api/photos` |

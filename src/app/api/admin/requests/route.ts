@@ -17,6 +17,7 @@ import {
 } from "@/lib/superadmin";
 import { lookupByRequestId, lookupByUser } from "@/lib/requestForensics";
 import { logRequestError } from "@/lib/logRequestError";
+import { withRoute } from "@/lib/metrics";
 
 const ROUTE = "GET /api/admin/requests";
 
@@ -35,7 +36,7 @@ function signedCookieValue(request: NextRequest): string | null {
   return `${encodeURIComponent(decoded.slice(0, dot))}.${decoded.slice(dot + 1)}`;
 }
 
-export async function GET(request: NextRequest) {
+async function GET_impl(request: NextRequest) {
   const raw = signedCookieValue(request);
   if (!raw) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
@@ -67,3 +68,5 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Lookup failed" }, { status: 500 });
   }
 }
+
+export const GET = withRoute("GET /api/admin/requests", GET_impl);

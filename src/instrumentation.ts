@@ -77,6 +77,17 @@ export async function register(): Promise<void> {
   // warns about node built-ins in `@/db` at build time), but this returns before
   // it is ever evaluated, which is all the runtime needs.
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
+
+  // Process metrics are independent of the scheduler: a deployment with
+  // SCHEDULER_ENABLED off still exposes them. Dynamic for the same edge-graph
+  // reason as every other server-only import here; never let it break startup.
+  try {
+    const { collectProcessMetrics } = await import("./lib/metrics");
+    collectProcessMetrics();
+  } catch {
+    // Observability must not fail startup.
+  }
+
   if (!enabled()) return;
 
   const scope = globalThis as SchedulerGlobal;

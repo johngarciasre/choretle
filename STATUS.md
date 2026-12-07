@@ -11,7 +11,7 @@ household settings including the destructive points-off reset, the UI, and trans
 ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
 context, not this change set.
 
-**Observability (in progress on `feat/observability`; P0–P2 cleared 7 Dec 2026):** P0 audited every
+**Observability (in progress on `feat/observability`; P0–P3 cleared 7 Dec 2026):** P0 audited every
 server log site against the O3 privacy policy and fixed the violations — no user/household/resource
 ids in log payloads, raw pg errors replaced by the safe `{ err: String(err), stack }` shape (never
 `detail`/`hint`/`where`), the id dropped from the `GenerationError` text, and the client sign-in
@@ -26,10 +26,17 @@ every insert stamps `currentRequestId()`, with tick work stamping `tick:<runId>`
 cookie is now HMAC-signed (`SUPERADMIN_SECRET`, falling back to `SUPERADMIN_PASSWORD`), the auth
 route is reachable in production, and `GET /api/admin/requests` + `/admin/requests` resolve a
 request id (or a member) to rows and names on the owner connection, gated by that signed cookie.
-The route-label table is 124 labels (the P2 admin route is the A3 addition); the T2 span policy and
-tool pins are in `docs/agents/observability-vocabulary.md`. Reviewers' gates: P0 1124/94,
-P1 1139/98, P2 1181/104, all green in `America/Los_Angeles` and `Asia/Tokyo`; build clean apart from
-the three known Turbopack warnings. P3–P6 are not started; `production` is untouched.
+P3 adds Prometheus metrics on a dedicated `prom-client` registry: `withRoute` wraps all 125 route
+exports with the frozen labels (no pathnames), the pg/PGlite drivers time every query as
+`tenant|owner|tx`, the pg pool exposes scrape-time gauges, the tick records duration/outcome/
+in-flight series, `GET /api/metrics` is public on an exact middleware path, and `choretle_process_*`
+defaults are collected behind the nodejs guard. The route-label table is 125 labels (the P2 admin
+route and P3 metrics route are the post-P0 additions); the T2 span policy and tool pins are in
+`docs/agents/observability-vocabulary.md`. Reviewers' gates: P0 1124/94, P1 1139/98, P2 1181/104,
+P3 1198/108 plus two review-fix cases targeted (the review caught a type-only build break that the
+suite cannot see; the final build is green), all green in `America/Los_Angeles` and `Asia/Tokyo`;
+build clean apart from the three known Turbopack warnings. P4–P6 are not started; `production` is
+untouched.
 
 **Notifications (P0–P3) merged to `main`** at `5035c0f` (fast-forward from `feat/notifications`).
 The plan is archived at `/home/fezzik/.opencode/plan/archive/notifications-plan.md`; the session

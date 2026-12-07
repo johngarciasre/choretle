@@ -13,6 +13,7 @@
  * existing season from a missing one. Off or not found is the same tiny 404.
  */
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { suspendTenant } from "@/db/tenant";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
@@ -119,5 +120,5 @@ async function GET(
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /seasons/[id]/certificate/[userId]", withTenant(GET));
 export { GET_impl as GET };

@@ -4,6 +4,7 @@
  * another household's is a 404.
  */
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAuth } from "@/lib/auth";
 import { error } from "@/lib/logger.server";
@@ -45,5 +46,5 @@ async function GET(
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/seasons/[id]", withTenant(GET));
 export { GET_impl as GET };

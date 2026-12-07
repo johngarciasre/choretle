@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb, withTx } from "@/db";
 import { verifyAuth, canAuthor } from "@/lib/auth";
@@ -164,7 +165,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
   }
 }
 
-const PUT_impl = withTenant(PUT);
+const PUT_impl = withRoute("PUT /api/slates/[slateId]/adjustments", withTenant(PUT));
 export { PUT_impl as PUT };
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/slates/[slateId]/adjustments", withTenant(GET));
 export { GET_impl as GET };

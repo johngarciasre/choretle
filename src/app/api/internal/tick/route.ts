@@ -13,6 +13,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runTick } from "@/lib/tick";
 import { error as logError } from "@/lib/logger.server";
+import { withRoute } from "@/lib/metrics";
 
 const HEADER = "x-scheduler-token";
 
@@ -31,7 +32,7 @@ function authorised(request: NextRequest): boolean {
   return diff === 0;
 }
 
-export async function POST(request: NextRequest) {
+async function POST_impl(request: NextRequest) {
   if (!authorised(request)) {
     return NextResponse.json({ error: "Invalid scheduler token" }, { status: 401 });
   }
@@ -44,3 +45,5 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Tick failed" }, { status: 500 });
   }
 }
+
+export const POST = withRoute("POST /api/internal/tick", POST_impl);

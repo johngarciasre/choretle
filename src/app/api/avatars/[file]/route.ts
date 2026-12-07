@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -41,5 +42,5 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ file: s
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/avatars/[file]", withTenant(GET));
 export { GET_impl as GET };

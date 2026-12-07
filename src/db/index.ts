@@ -153,6 +153,24 @@ export function toPgPlaceholders(sql: string): string {
 
 // ─── Driver construction ────────────────────────────────────────────────────
 
+// `db/index.ts` is compiled into the edge instrumentation graph (it is the
+// source of the known Turbopack warning), so prom-client is loaded dynamically
+// at first query — the same discipline as the logger import below. The promise
+// is cached, so every statement after the first pays nothing.
+type MetricsModule = typeof import("../lib/metrics");
+let metricsModulePromise: Promise<MetricsModule> | null = null;
+function loadMetrics(): Promise<MetricsModule> {
+  return (metricsModulePromise ??= import("../lib/metrics"));
+}
+
+async function timedQuery<T>(
+  op: "tenant" | "owner" | "tx",
+  fn: () => Promise<T>,
+): Promise<T> {
+  const { timeQuery } = await loadMetrics();
+  return timeQuery(op, fn);
+}
+
 /**
  * Postgres writes a UTC offset as `+00`, which `Date` rejects — it wants
  * `+00:00`. Without this normalisation every timestamptz read threw
@@ -191,10 +209,15 @@ function connectViaPg(): Promise<Driver> {
       max: Number(process.env.PG_POOL_MAX || 10),
     });
 
-    const query: QueryFn = async (text, params) => {
-      const res = await pool.query(text, params ?? []);
-      return { rows: res.rows as Row[], rowCount: res.rowCount ?? 0 };
-    };
+    // Scrape-time gauges, registered next to the pool they read. PGlite never
+    // constructs this driver, so the gauges simply do not exist there.
+    (await loadMetrics()).registerPoolGauges(pool);
+
+    const query: QueryFn = async (text, params) =>
+      timedQuery("owner", async () => {
+        const res = await pool.query(text, params ?? []);
+        return { rows: res.rows as Row[], rowCount: res.rowCount ?? 0 };
+      });
 
     /** Scope a connection to one household for the rest of its transaction. */
     const applyTenant = async (
@@ -207,21 +230,22 @@ function connectViaPg(): Promise<Driver> {
 
     return {
       query,
-      queryAsTenant: async (text, params, householdId) => {
-        const client = await pool.connect();
-        try {
-          await client.query("begin");
-          await applyTenant(client, householdId);
-          const res = await client.query(text, params ?? []);
-          await client.query("commit");
-          return { rows: res.rows as Row[], rowCount: res.rowCount ?? 0 };
-        } catch (err) {
-          await client.query("rollback").catch(() => {});
-          throw err;
-        } finally {
-          client.release();
-        }
-      },
+      queryAsTenant: async (text, params, householdId) =>
+        timedQuery("tenant", async () => {
+          const client = await pool.connect();
+          try {
+            await client.query("begin");
+            await applyTenant(client, householdId);
+            const res = await client.query(text, params ?? []);
+            await client.query("commit");
+            return { rows: res.rows as Row[], rowCount: res.rowCount ?? 0 };
+          } catch (err) {
+            await client.query("rollback").catch(() => {});
+            throw err;
+          } finally {
+            client.release();
+          }
+        }),
       exec: async (text) => {
         const client = await pool.connect();
         try {
@@ -236,10 +260,11 @@ function connectViaPg(): Promise<Driver> {
         try {
           await client.query("begin");
           if (tenant) await applyTenant(client, tenant);
-          const txQuery: QueryFn = async (text, params) => {
-            const res = await client.query(text, params ?? []);
-            return { rows: res.rows as Row[], rowCount: res.rowCount ?? 0 };
-          };
+          const txQuery: QueryFn = async (text, params) =>
+            timedQuery("tx", async () => {
+              const res = await client.query(text, params ?? []);
+              return { rows: res.rows as Row[], rowCount: res.rowCount ?? 0 };
+            });
           const result = await fn(new Db(async () => driverPromiseForActive(), txQuery));
           await client.query("commit");
           return result;
@@ -270,10 +295,11 @@ function connectViaPGlite(): Promise<Driver> {
     const client = dataDir ? new PGlite(dataDir) : new PGlite();
     await (client as any).waitReady;
 
-    const query: QueryFn = async (text, params) => {
-      const res = await client.query(text, params ?? []);
-      return { rows: res.rows as Row[], rowCount: (res as any).affectedRows ?? 0 };
-    };
+    const query: QueryFn = async (text, params) =>
+      timedQuery("owner", async () => {
+        const res = await client.query(text, params ?? []);
+        return { rows: res.rows as Row[], rowCount: (res as any).affectedRows ?? 0 };
+      });
 
     const applyTenant = async (tx: any, householdId: string) => {
       await tx.query("select set_config('app.household_id', $1, true)", [householdId]);
@@ -282,15 +308,16 @@ function connectViaPGlite(): Promise<Driver> {
 
     return {
       query,
-      queryAsTenant: async (text, params, householdId) => {
-        let out: QueryResult | undefined;
-        await client.transaction(async (tx: any) => {
-          await applyTenant(tx, householdId);
-          const res = await tx.query(text, params ?? []);
-          out = { rows: res.rows as Row[], rowCount: (res as any).affectedRows ?? 0 };
-        });
-        return out ?? { rows: [], rowCount: 0 };
-      },
+      queryAsTenant: async (text, params, householdId) =>
+        timedQuery("tenant", async () => {
+          let out: QueryResult | undefined;
+          await client.transaction(async (tx: any) => {
+            await applyTenant(tx, householdId);
+            const res = await tx.query(text, params ?? []);
+            out = { rows: res.rows as Row[], rowCount: (res as any).affectedRows ?? 0 };
+          });
+          return out ?? { rows: [], rowCount: 0 };
+        }),
       exec: async (text) => {
         await client.exec(text);
       },
@@ -299,10 +326,11 @@ function connectViaPGlite(): Promise<Driver> {
         let result!: unknown;
         await client.transaction(async (tx) => {
           if (tenant) await applyTenant(tx, tenant);
-          const txQuery: QueryFn = async (text, params) => {
-            const res = await tx.query(text, params ?? []);
-            return { rows: res.rows as Row[], rowCount: (res as any).affectedRows ?? 0 };
-          };
+          const txQuery: QueryFn = async (text, params) =>
+            timedQuery("tx", async () => {
+              const res = await tx.query(text, params ?? []);
+              return { rows: res.rows as Row[], rowCount: (res as any).affectedRows ?? 0 };
+            });
           result = await fn(new Db(async () => driverPromiseForActive(), txQuery));
         });
         return result as any;

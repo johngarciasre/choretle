@@ -546,6 +546,13 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
   };
   const units: UnitResult[] = [];
 
+  // Dynamic: keeps prom-client out of the edge instrumentation graph, exactly
+  // like the tick itself is loaded. The module is cached after the first run.
+  const metrics = await import("./metrics");
+  const tickStart = performance.now();
+  metrics.tickStarted();
+  let succeeded = false;
+
   try {
     // Enter a request-id-only scope for the whole run so every writer below
     // stamps `tick:<runId>` without threading the id through each call. No
@@ -672,9 +679,20 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
     // cannot fail the tick. Dedupe makes a re-run for the same day a no-op.
     await publishAutoApprovalDigests(units);
     });
+    succeeded = true;
   } catch (err) {
     await recordRun(runId, counts, messageOf(err));
     throw err;
+  } finally {
+    metrics.tickFinished();
+    const seconds = (performance.now() - tickStart) / 1000;
+    if (succeeded) {
+      metrics.recordTick(counts, seconds);
+    } else {
+      // A throwing run still ran; its duration is worth having even though the
+      // outcome counters describe a complete run only.
+      metrics.recordTickDuration(seconds);
+    }
   }
 
   await recordRun(runId, counts, null);

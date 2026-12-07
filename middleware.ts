@@ -40,6 +40,10 @@ const PUBLIC_API_ROUTES = [
   // itself and 403s otherwise, like `/api/internal/tick`. "/api/admin" would
   // pre-authorise every future admin route.
   "/api/admin/requests",
+  // Prometheus exposition: public-by-design (counters/histograms/gauges only),
+  // authn/authz at the ingress (O8). Exact path, not a prefix, for the same
+  // reason as the entries above.
+  "/api/metrics",
 ];
 
 /**

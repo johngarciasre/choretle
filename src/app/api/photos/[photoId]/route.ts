@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
@@ -22,5 +23,5 @@ async function DELETE(request: NextRequest, { params }: { params: Promise<{ phot
   }
 }
 
-const DELETE_impl = withTenant(DELETE);
+const DELETE_impl = withRoute("DELETE /api/photos/[photoId]", withTenant(DELETE));
 export { DELETE_impl as DELETE };

@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 
 async function POST(request: NextRequest) {
@@ -18,5 +19,5 @@ async function POST(request: NextRequest) {
   return response;
 }
 
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/auth/superadmin/signout", withTenant(POST));
 export { POST_impl as POST };
