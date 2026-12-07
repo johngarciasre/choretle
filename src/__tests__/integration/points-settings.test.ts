@@ -66,6 +66,10 @@ describe("points settings route", () => {
       uncompletionWorkerPenaltyPct: 60,
       falseVerificationPenaltyPct: 90,
       selfAssignLossExtraPoints: 4,
+      awardsEnabled: false,
+      unicornEnabled: false,
+      couponsEnabled: false,
+      seasonLengthWeeks: 3,
     };
     // Turning points off is destructive, so this write names that it is intended.
     const put = await putSettings(leader, householdId, { ...update, confirmPointsOff: true });
@@ -108,6 +112,12 @@ describe("points settings route", () => {
     expect((await putSettings(leader, householdId, { selfAssignLossExtraPoints: -1 })).status).toBe(400);
     expect((await putSettings(leader, householdId, { selfAssignLossExtraPoints: 1.5 })).status).toBe(400);
     expect((await putSettings(leader, householdId, { feesEnabled: "yes" })).status).toBe(400);
+    expect((await putSettings(leader, householdId, { awardsEnabled: "yes" })).status).toBe(400);
+    expect((await putSettings(leader, householdId, { unicornEnabled: 1 })).status).toBe(400);
+    expect((await putSettings(leader, householdId, { couponsEnabled: null })).status).toBe(400);
+    expect((await putSettings(leader, householdId, { seasonLengthWeeks: 0 })).status).toBe(400);
+    expect((await putSettings(leader, householdId, { seasonLengthWeeks: 1.5 })).status).toBe(400);
+    expect((await putSettings(leader, householdId, { seasonLengthWeeks: -1 })).status).toBe(400);
     expect((await putSettings(leader, householdId, { nonsense: true })).status).toBe(400);
   });
 

@@ -8,10 +8,19 @@ export async function signInAndGetHousehold(harness: TestHarness, email = "admin
   if (!me.body?.user?.id || !me.body?.householdId) {
     throw new Error(`signInAndGetHousehold(${email}) got no identity: ${JSON.stringify(me.body)}`);
   }
+  const householdId = me.body.householdId as string;
+
+  // The DB default is now `America/Los_Angeles`, but generations of day-key
+  // tests are written against a New York fixture and should stay that way. Pin
+  // the zone explicitly here rather than mass-converting the suite.
+  await getDb()
+    .prepare(`UPDATE households SET timezone = 'America/New_York' WHERE id = ?`)
+    .run(householdId);
+
   return {
     signIn,
     userId: me.body.user.id as string,
-    householdId: me.body.householdId as string,
+    householdId,
   };
 }
 

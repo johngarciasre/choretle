@@ -106,9 +106,30 @@ P5 leaves these open; the reasons are in `gaps.md`:
 - **Archive the plan and handoff once merged.** `/home/fezzik/.opencode/plan/points-economy-plan.md`
   is still live; move it to `plan/archive/` and add the phase map to `docs/agents/archive/` after
   the merge, not before.
-- **Awards/notifications/certificates stay deferred.** The stub at
-  `/home/fezzik/.opencode/plan/points-awards-notifications-stub.md` owns period net vs running
-  balance, coupon eligibility, certificate format, ties and notification channel.
+- **Awards/notifications/certificates are no longer deferred.** The seasons & awards plan shipped
+  them (period net vs running balance, coupon eligibility, certificate format, ties, in-app
+  notifications). The superseded stub is archived at
+  `/home/fezzik/.opencode/plan/archive/points-awards-notifications-stub.md`; external notification
+  channels remain the notifications plan's P4.
+
+## 6. Seasons & awards — merge and archive (P0–P5 complete on `feat/seasons-awards`)
+
+All five phases are implemented, reviewed, and the whole branch passed its final review (`e1fabc5`).
+What remains is the human merge, plus the seams below:
+
+- **The human merges `feat/seasons-awards` to `main`.** The final whole-branch review is done;
+  `production` stays untouched. After the merge (not before) move
+  `/home/fezzik/.opencode/plan/seasons-awards-plan.md` to `plan/archive/` and add the phase
+  map/handoff to `docs/agents/archive/`.
+- **The certificate gate is the ceremony gate** (`showCompetitive` + `awardsEnabled`). The plan's S8
+  names standings, the ceremony and the podium, not the certificate; gating it with them is the
+  narrow reading used here. Revisit only if a member should see their own certificate while
+  competitive surfaces are off.
+- **The UI has no render test** (see `gaps.md`); `/seasons`, the ceremony animation, the wallet,
+  the `/profile` redirect and the certificate links are JSX-reviewed, while the certificate HTML
+  and every data path are asserted by route/unit tests.
+- **The seed's `pg` branch is still unexercised.** The demo seasons (finished S1 + open S2, frozen
+  results, Unicorn coupon) were smoke-tested twice on PGlite only; see §5.
 
 ## Out of scope for this codebase, deliberately
 

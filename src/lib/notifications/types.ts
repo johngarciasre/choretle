@@ -8,7 +8,11 @@
 
 /** Every notification type the bus knows. P0 has exactly one; P3 adds
  *  `auto_approval_digest`. Extend this union and `registry.ts` together. */
-export type NotificationType = "job_auto_approved" | "auto_approval_digest";
+export type NotificationType =
+  | "job_auto_approved"
+  | "auto_approval_digest"
+  | "season_closed"
+  | "coupon_awarded";
 
 /** Who receives an event. Resolved against current memberships when published. */
 export type Audience =
@@ -50,4 +54,22 @@ export interface AutoApprovalDigestPayload {
   count: number;
   /** Household-local day key, `YYYY-MM-DD`. */
   localDate: string;
+}
+
+/** Payload for `season_closed` (seasons & awards plan S12). */
+export interface SeasonClosedPayload {
+  periodId: string;
+  seasonNumber: number;
+  /** Household-local day key, `YYYY-MM-DD`. */
+  startsOn: string;
+  /** Household-local inclusive day key, `YYYY-MM-DD`. */
+  endsOn: string;
+  championName: string | null;
+}
+
+/** Payload for `coupon_awarded` (seasons & awards plan S12). */
+export interface CouponAwardedPayload {
+  couponId: string;
+  kind: "unicorn_time" | "leader_appreciation";
+  label: string;
 }

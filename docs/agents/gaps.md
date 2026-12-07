@@ -12,12 +12,21 @@ is either unproven, or a decision someone made and wrote down.
   or a test asserting the emitted SQL contains the locking clause.
 - **The seed script's `pg` branch was never executed** — only its PGlite path
   (`PGLITE_PATH=... node scripts/seed.mjs`). No Postgres server was available when it was written.
-  It now writes an opening `adjustment` ledger row per member so the ledger sum matches
+  It writes an opening `adjustment` ledger row per member so the ledger sum matches
   `points_total`, plus `household_points_settings`, job pricing snapshots and review
-  `decision_source`/`decision_role` provenance. It writes **no** per-job `work` rows, so an
+  `decision_source`/`decision_role` provenance. It also seeds a **finished season + chained open
+  season per demo household** (frozen `award_results` from real ledger rows in that window, one
+  Unicorn coupon) — again only the PGlite path has run. It writes **no** per-job `work` rows, so an
   un-completed seeded job reverses nothing; those writes are on the same untested branch.
 - **The points UI is JSX-reviewed only.** The suite has no React environment; components, dark-mode
   behaviour, leaderboard hiding and dialog flows were checked by reading JSX, not by rendering.
+- **The seasons pages, profile wallet and ceremony animation are JSX-reviewed only.** `/seasons`,
+  `/seasons/[id]/ceremony` (podium heights, replay, canvas-confetti, mobile layout), the certificate
+  links, the `/profile` redirect and the coupon wallet buttons were checked by reading JSX and by
+  `next build`, not by rendering; the plan says so. Their data paths are covered by
+  `standings.test.ts`, `certificate.test.ts`, `coupons.test.ts` and the `TestHarness` route tests,
+  which is where a regression would show. The certificate itself is server-rendered HTML and *is*
+  asserted end-to-end.
 - **Migrations 006/007/008 are re-runnable, but every runner skips an already-recorded version.**
   An existing database upgraded across the deploy window needs a manual re-exec (safe) or a parity
   check, so completions made by the old code get their work rows, the non-scoped index and the
@@ -84,6 +93,13 @@ is either unproven, or a decision someone made and wrote down.
   needs `slate_tasks.is_explicit` (or a cleanup pass) and changes the builder contract.
 - **No screenshots.** P8 listed them; the repo has no capture tooling and `docs/quick-start/` predates
   the scheduler. `docs/CHORE_GENERATION.md` says so rather than linking images that do not exist.
+- **Season edit powers are not expressible.** A leader cannot shorten, merge or re-date a season; a
+  `season_length_weeks` change applies only from the next boundary, and a closed season is history
+  (seasons plan §8, S5).
+- **Badge catalog beyond the six live medals stays deferred.** The medals are the lifetime axis; a
+  broader catalogue is its own design pass.
+- **External notification channels remain the notifications plan's P4**, not this work. The in-app
+  inbox is the channel today.
 
 ## Ownership reviews — recorded after P5, not fixed
 
@@ -111,6 +127,21 @@ is either unproven, or a decision someone made and wrote down.
   (`action = 'lost'`, `details` = reason) is the answer to "where did my chore go".
 - **A shared board widens reads, not writes.** Reading someone else's chore is what D13 shares;
   finishing it for them is not.
+- **`shouldGenerateList` floors a day at the slate's *UTC* creation day.** So a slate created in the
+  evening west of UTC is not due until the next local day, and one created early morning east of
+  UTC can miss a cadence slot. The tests document this as intended; do not "fix" it without a
+  generation-plan decision. `src/lib/awards/close.test.ts` now pins the seeded slate's `created_at`
+  to local midnight because the old hunk created it at `new Date()` and failed after 00:00 UTC.
+- **A closed season is never rewritten.** Ledger corrections after the close land in the open
+  season; certificates and the ceremony read the frozen `award_results`. This is S5/S11, not a bug.
+- **The certificate uses the ceremony's gate** (`showCompetitive` + `awardsEnabled`). The plan names
+  standings, ceremony and podium; a certificate is the same ranked material, so it is no looser.
+- **Leader coupons count `assignment_events`, not fees, with no backfill.** One coupon per five
+  assignment actions, self-assignments included; events exist from migration 012 forward.
+- **A certificate survives the member leaving the household.** It renders from `award_results`
+  only (S11); the running-balance line is the one live-membership dependency, so a departed member
+  gets the certificate without that line. The ceremony reads the roster with `suspendTenant` for
+  the same reason — the frozen snapshot, not today's membership, decides who was in the season.
 
 ## Points economy — settled behaviours, not bugs
 
@@ -130,3 +161,7 @@ is either unproven, or a decision someone made and wrote down.
   points back on restores the leader's setting; the folded value is never persisted.
 - **Destructive points-off deletes the household's ledger, links and totals and keeps config.**
   Re-enabling starts every member at 0; jobs, snapshots and history outside the ledger remain.
+- **Points-off keeps `assignment_events`, so pending leader-appreciation credit survives the reset.**
+  Coupons count assignment actions, not fee ledger rows (P1 ruling: record at assignment time), so
+  the old "points-off wipes pending coupon credit" behaviour is deliberately gone. Already-issued
+  coupons and closed-season `award_results` were never touched by points-off.

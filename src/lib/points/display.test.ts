@@ -165,6 +165,10 @@ describe("POINTS_SETTINGS_COPY", () => {
       "uncompletionWorkerPenaltyPct",
       "falseVerificationPenaltyPct",
       "selfAssignLossExtraPoints",
+      "awardsEnabled",
+      "unicornEnabled",
+      "couponsEnabled",
+      "seasonLengthWeeks",
     ] as const) {
       expect(POINTS_SETTINGS_COPY[key].label.length).toBeGreaterThan(0);
       expect(POINTS_SETTINGS_COPY[key].help.length).toBeGreaterThan(0);

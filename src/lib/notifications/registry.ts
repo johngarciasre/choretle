@@ -8,8 +8,10 @@
 import type {
   Audience,
   AutoApprovalDigestPayload,
+  CouponAwardedPayload,
   JobAutoApprovedPayload,
   NotificationType,
+  SeasonClosedPayload,
 } from "./types";
 
 export interface NotificationDefinition {
@@ -22,9 +24,15 @@ export interface NotificationDefinition {
 }
 
 const AUTO_APPROVED_REASONS = ["superseded", "slate_inactive", "stale"] as const;
+const COUPON_KINDS = ["unicorn_time", "leader_appreciation"] as const;
+const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
 }
 
 /** `job_auto_approved` payload: the snapshot `markLostJobs()` already has. */
@@ -57,6 +65,35 @@ export function isAutoApprovalDigestPayload(
   );
 }
 
+/** `season_closed` payload: the closed period's facts (S12). */
+export function isSeasonClosedPayload(payload: unknown): payload is SeasonClosedPayload {
+  if (!isRecord(payload)) return false;
+  return (
+    isNonEmptyString(payload.periodId) &&
+    typeof payload.seasonNumber === "number" &&
+    Number.isInteger(payload.seasonNumber) &&
+    payload.seasonNumber > 0 &&
+    typeof payload.startsOn === "string" &&
+    DAY_KEY.test(payload.startsOn) &&
+    typeof payload.endsOn === "string" &&
+    DAY_KEY.test(payload.endsOn) &&
+    (payload.championName === null || isNonEmptyString(payload.championName))
+  );
+}
+
+/** `coupon_awarded` payload: one coupon's id, kind and label (S12). */
+export function isCouponAwardedPayload(
+  payload: unknown,
+): payload is CouponAwardedPayload {
+  if (!isRecord(payload)) return false;
+  return (
+    isNonEmptyString(payload.couponId) &&
+    typeof payload.kind === "string" &&
+    (COUPON_KINDS as readonly string[]).includes(payload.kind) &&
+    isNonEmptyString(payload.label)
+  );
+}
+
 export const REGISTRY: Record<NotificationType, NotificationDefinition> = {
   job_auto_approved: {
     category: "points",
@@ -70,6 +107,18 @@ export const REGISTRY: Record<NotificationType, NotificationDefinition> = {
     // P3: the leaders of the household (plan §6/P3).
     defaultAudience: { kind: "role", role: "parent" },
     validate: isAutoApprovalDigestPayload,
+  },
+  season_closed: {
+    category: "awards",
+    // S12: every member hears the season ended.
+    defaultAudience: { kind: "household" },
+    validate: isSeasonClosedPayload,
+  },
+  coupon_awarded: {
+    category: "awards",
+    // S12: the recipient is dynamic (the coupon holder), so no safe default.
+    defaultAudience: null,
+    validate: isCouponAwardedPayload,
   },
 };
 

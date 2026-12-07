@@ -1,11 +1,11 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { PageShell, StatCard, Loading, Badge, Button, Card, PageHeader } from "@/components/ui";
-import { Award, Trophy, TrendingUp, TrendingDown, Flame, Clock, Star, BarChart3, CheckCircle2, ChevronRight, Camera, ListChecks, HandCoins } from "lucide-react";
+import { Award, Trophy, TrendingUp, TrendingDown, Flame, Clock, Star, BarChart3, CheckCircle2, ChevronRight, Camera, ListChecks, HandCoins, Ticket } from "lucide-react";
 import { formatSignedPoints, LEDGER_KIND_LABELS, shouldShowPointsBadge, type LedgerKind } from "@/lib/points/display";
 import { pointsVisibility } from "@/lib/points/visibility";
 import {
@@ -29,6 +29,7 @@ async function getViewer(): Promise<{
   role: string;
   showPoints: boolean;
   showCompetitive: boolean;
+  canAuthor: boolean;
 }> {
   const authRes = await fetch("/api/auth/me", { credentials: "include" });
   if (!authRes.ok) throw new Error("Not authenticated");
@@ -45,8 +46,26 @@ async function getViewer(): Promise<{
     role: authData.user?.role || "child",
     showPoints: visibility.showPoints,
     showCompetitive: visibility.showCompetitive,
+    canAuthor: Boolean(authData.canAuthor),
   };
 }
+
+interface ProfileCoupon {
+  id: string;
+  userId: string;
+  kind: string;
+  label: string;
+  periodId: string | null;
+  seasonIndex: number | null;
+  usedAt: string | null;
+  usedBy: string | null;
+  usedByName: string | null;
+}
+
+const COUPON_KIND_LABELS: Record<string, string> = {
+  unicorn_time: "Unicorn Time",
+  leader_appreciation: "Leader Appreciation",
+};
 
 /**
  * Downscale a chosen picture to a 256px square JPEG. There is no file storage,
@@ -99,6 +118,16 @@ export default function UserProfilePage() {
   const [viewerRole, setViewerRole] = useState("child");
   const [showPoints, setShowPoints] = useState(true);
   const [showCompetitive, setShowCompetitive] = useState(true);
+  const [canAuthor, setCanAuthor] = useState(false);
+  // Coupon wallet (P4). Empty or a 403 both render nothing.
+  const [coupons, setCoupons] = useState<ProfileCoupon[]>([]);
+  const [couponPrompt, setCouponPrompt] = useState<{
+    id: string;
+    action: "redeem" | "void";
+    label: string;
+  } | null>(null);
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [couponError, setCouponError] = useState("");
   // Photo editor: null = closed, otherwise the draft URL.
   const [photoDraft, setPhotoDraft] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState("");
@@ -106,6 +135,22 @@ export default function UserProfilePage() {
   // Captured once when the data arrives so the 7-day chart stays stable across
   // re-renders (reading Date.now() during render is impure).
   const [nowMs, setNowMs] = useState(0);
+
+  const loadCoupons = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/coupons?userId=${userId}`, { credentials: "include" });
+      // 403 (someone else's wallet without authority) or any failure means no
+      // section at all, never a broken one.
+      if (!res.ok) {
+        setCoupons([]);
+        return;
+      }
+      const data = await res.json();
+      setCoupons(Array.isArray(data.coupons) ? data.coupons : []);
+    } catch {
+      setCoupons([]);
+    }
+  }, [userId]);
 
   useEffect(() => {
     if (typeof window !== "undefined") document.title = "Choretle - User Profile";
@@ -115,6 +160,9 @@ export default function UserProfilePage() {
         setViewerRole(viewer.role);
         setShowPoints(viewer.showPoints);
         setShowCompetitive(viewer.showCompetitive);
+        setCanAuthor(viewer.canAuthor);
+        // Fire the wallet in parallel; its own 403/empty is handled there.
+        void loadCoupons();
         return fetch(`/api/profile/${userId}?householdId=${viewer.householdId}`, { credentials: "include" });
       })
       .then((res) => {
@@ -138,7 +186,34 @@ export default function UserProfilePage() {
         setLoadError(true);
         setLoading(false);
       });
-  }, [userId]);
+  }, [userId, loadCoupons]);
+
+  async function runCouponAction() {
+    if (!couponPrompt) return;
+    setCouponBusy(true);
+    setCouponError("");
+    try {
+      const res = await fetch(`/api/coupons/${couponPrompt.id}/redeem`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: couponPrompt.action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setCouponError(data.error || "Could not update this coupon.");
+      }
+      setCouponPrompt(null);
+      // Always refetch: a 409 means someone else already used it, so the row
+      // needs to show that too.
+      await loadCoupons();
+    } catch {
+      setCouponError("Could not update this coupon. Try again.");
+      setCouponPrompt(null);
+    } finally {
+      setCouponBusy(false);
+    }
+  }
 
   const categoryBreakdown = useMemo(() => {
     const map = new Map<string, { total: number; count: number }>();
@@ -593,7 +668,138 @@ export default function UserProfilePage() {
           </Card>
         </section>
         )}
+
+        {/* Coupons: entitlements issued by a closed season (P4) */}
+        {coupons.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex items-center gap-2 mb-2">
+              <Ticket size={20} className="text-grape" />
+              <h3 className="font-display text-xl font-bold text-ink">Coupons</h3>
+            </div>
+
+            {couponError && (
+              <p className="rounded-xl bg-coral/10 px-4 py-2 text-sm font-bold text-coral">
+                {couponError}
+              </p>
+            )}
+
+            <Card accent="grape" className="p-6">
+              <ul className="divide-y-2 divide-ink/5">
+                {coupons.map((coupon) => {
+                  const isHolder = viewerId !== "" && viewerId === coupon.userId;
+                  const available = coupon.usedAt === null;
+                  return (
+                    <li key={coupon.id} className="flex flex-wrap items-center gap-3 py-3">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-bold text-ink">{coupon.label}</p>
+                          <Badge status={coupon.kind === "unicorn_time" ? "info" : "neutral"}>
+                            {COUPON_KIND_LABELS[coupon.kind] ?? coupon.kind}
+                          </Badge>
+                          {coupon.periodId && coupon.seasonIndex !== null && (
+                            <Link
+                              href={`/seasons/${coupon.periodId}/ceremony`}
+                              className="text-xs font-bold text-grape hover:underline"
+                            >
+                              Season {coupon.seasonIndex}
+                            </Link>
+                          )}
+                        </div>
+                        <p className="text-xs text-ink/60">
+                          {available
+                            ? "Available"
+                            : `Used · by ${coupon.usedByName ?? "a leader"}`}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 gap-2">
+                        {isHolder && available && (
+                          <Button
+                            variant="grape"
+                            size="sm"
+                            onClick={() => {
+                              setCouponError("");
+                              setCouponPrompt({
+                                id: coupon.id,
+                                action: "redeem",
+                                label: coupon.label,
+                              });
+                            }}
+                          >
+                            Redeem
+                          </Button>
+                        )}
+                        {canAuthor && available && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setCouponError("");
+                              setCouponPrompt({
+                                id: coupon.id,
+                                action: "void",
+                                label: coupon.label,
+                              });
+                            }}
+                          >
+                            Void
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Card>
+          </section>
+        )}
       </main>
+
+      {couponPrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={couponPrompt.action === "redeem" ? "Redeem coupon" : "Void coupon"}
+        >
+          <div className="w-full max-w-md rounded-3xl bg-cream p-6 space-y-4">
+            <h3 className="font-display text-xl font-bold text-ink">
+              {couponPrompt.action === "redeem" ? "Redeem" : "Void"} “{couponPrompt.label}”?
+            </h3>
+            <p className="text-sm text-ink/70">
+              {couponPrompt.action === "redeem"
+                ? "This marks the coupon as used. It cannot be undone."
+                : "This marks the coupon used on the holder's behalf and records you as the voider."}
+            </p>
+            {couponError && (
+              <p className="rounded-xl bg-coral/10 px-3 py-2 text-sm font-bold text-coral">
+                {couponError}
+              </p>
+            )}
+            <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setCouponPrompt(null)}
+                disabled={couponBusy}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant={couponPrompt.action === "redeem" ? "grape" : "danger"}
+                size="sm"
+                onClick={() => void runCouponAction()}
+                disabled={couponBusy}
+              >
+                {couponBusy
+                  ? "Saving..."
+                  : couponPrompt.action === "redeem"
+                    ? "Redeem"
+                    : "Void"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {photoDraft !== null && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">

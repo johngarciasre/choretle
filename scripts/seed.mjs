@@ -373,6 +373,24 @@ function utcMidnightOf(dayKey) {
   return `${dayKey}T00:00:00.000Z`;
 }
 
+/** Shift a `YYYY-MM-DD` key by whole days, independent of the host timezone. */
+function addDaysUtc(dayKey, n) {
+  const [year, month, day] = dayKey.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day) + n * 86400000).toISOString().slice(0, 10);
+}
+
+/** Noon UTC of a day key: inside the day for every demo timezone. */
+function noonUtcOf(dayKey) {
+  return `${dayKey}T12:00:00.000Z`;
+}
+
+/** Postgres `order by name` in this ASCII-data world, applied in JS (S3). */
+function byName(a, b) {
+  if (a.name < b.name) return -1;
+  if (a.name > b.name) return 1;
+  return 0;
+}
+
 const now = () => new Date().toISOString();
 const newId = (prefix) => `${prefix}-${randomUUID()}`;
 const slugify = (value) =>
@@ -414,6 +432,12 @@ async function deleteHouseholdData(householdId) {
        where from_id in (select id from points_ledger where household_id = $1)
           or to_id in (select id from points_ledger where household_id = $1)`,
     `delete from points_ledger where household_id = $1`,
+    // Award records have no FKs, so the household delete would leave them
+    // behind and a re-run would collide with their unique keys.
+    `delete from coupons where household_id = $1`,
+    `delete from award_results where household_id = $1`,
+    `delete from award_periods where household_id = $1`,
+    `delete from assignment_events where household_id = $1`,
     `delete from household_points_settings where household_id = $1`,
     `delete from photos where household_id = $1`,
     `delete from list_tasks where list_id in (${listScope})`,
@@ -659,6 +683,169 @@ async function seedTodaysList(householdId, slate, localDay, people) {
   return { listId, jobs };
 }
 
+/**
+ * Give every demo household one closed season and one open one, chained from
+ * the household's local "today" (S2). Season 1's results are frozen from real
+ * ledger rows written in its window, so the ceremony and certificate pages have
+ * history to render; season 2 is live and empty.
+ *
+ * Deterministic ids and a full rebuild in `deleteHouseholdData` keep re-runs
+ * byte-for-byte equal in row counts.
+ */
+async function seedFinishedSeason(householdId, config, people) {
+  const slug = config.slug;
+  const today = todayIn(config.timezone);
+  const { rows: settingRows } = await q(
+    `select season_length_weeks, unicorn_enabled, coupons_enabled
+       from household_points_settings where household_id = $1`,
+    [householdId],
+  );
+  const settings = settingRows[0] ?? {};
+  const seasonDays = (settings.season_length_weeks ?? 2) * 7;
+  const s1Start = addDaysUtc(today, -seasonDays);
+  const s1End = addDaysUtc(today, -1);
+  const s2Start = addDaysUtc(s1End, 1);
+  const s2End = addDaysUtc(s2Start, seasonDays - 1);
+  const s1Id = `ap-seed-${slug}-s1`;
+  const s2Id = `ap-seed-${slug}-s2`;
+
+  // `closed_at` is pinned to noon UTC of the end day; the day key, not a local
+  // Date parse, is what makes it correct for every demo timezone.
+  await q(
+    `insert into award_periods (id, household_id, season_index, starts_on, ends_on, closed_at)
+     values ($1, $2, 1, $3, $4, $5)`,
+    [s1Id, householdId, s1Start, s1End, noonUtcOf(s1End)],
+  );
+  await q(
+    `insert into award_periods (id, household_id, season_index, starts_on, ends_on, closed_at)
+     values ($1, $2, 2, $3, $4, NULL)`,
+    [s2Id, householdId, s2Start, s2End],
+  );
+
+  // Work rows on mid-window days: never the first or last day, so every
+  // timezone's [starts_on, ends_on] window contains them.
+  const workOffsets = [
+    Math.floor(seasonDays / 4),
+    Math.floor(seasonDays / 2),
+    Math.floor((3 * seasonDays) / 4),
+  ];
+  const workDays = workOffsets.map((offset) => addDaysUtc(s1Start, offset));
+  const pointCycle = [8, 10, 12];
+
+  for (const [personIndex, person] of people.entries()) {
+    const rows = 1 + (personIndex % 3);
+    for (let n = 0; n < rows; n += 1) {
+      const points = pointCycle[n % pointCycle.length];
+      await q(
+        `insert into points_ledger
+           (id, household_id, user_id, job_id, kind, points, cycle, source, note, created_at)
+         values ($1, $2, $3, NULL, 'work', $4, 0, 'seed', $5, $6)`,
+        [
+          `pl-seed-${householdId}-${person.userId}-s1-${n}`,
+          householdId,
+          person.userId,
+          points,
+          "Seed: closed-season work",
+          noonUtcOf(workDays[n % workDays.length]),
+        ],
+      );
+    }
+  }
+
+  // Frozen results are the real ledger sum over season 1's local-day window,
+  // exactly what `closeSeason` copies: net from every row (opening adjustment
+  // included when it falls inside), task count from `work` rows only.
+  const windowStart = `($1::date)::timestamp at time zone $2`;
+  const windowEnd = `($3::date)::timestamp at time zone $2`;
+  const { rows: totals } = await q(
+    `select user_id,
+            sum(points)::int as net_points,
+            count(*) filter (where kind = 'work')::int as tasks_completed
+       from points_ledger
+      where household_id = $4
+        and created_at >= ${windowStart}
+        and created_at <  ${windowEnd}
+      group by user_id`,
+    [s1Start, config.timezone, s2Start, householdId],
+  );
+  const totalsByUser = new Map(totals.map((row) => [row.user_id, row]));
+
+  const results = people.map((person) => {
+    const total = totalsByUser.get(person.userId);
+    return {
+      userId: person.userId,
+      name: person.name,
+      role: person.role,
+      netPoints: Number(total?.net_points ?? 0),
+      tasksCompleted: Number(total?.tasks_completed ?? 0),
+    };
+  });
+
+  // S3 order: net descending, then tasks, then display name ascending.
+  const ranked = [...results].sort(
+    (a, b) =>
+      b.netPoints - a.netPoints || b.tasksCompleted - a.tasksCompleted || byName(a, b),
+  );
+
+  // Canonical order: participation for everyone, then the podium, then the
+  // Unicorn (the parent with the most management points — here, highest net
+  // among parents because no management rows are seeded). A person may hold a
+  // participation row and a podium/Unicorn row thanks to the
+  // (period_id, user_id, award) key.
+  const awardRows = [];
+  for (const member of ranked) {
+    awardRows.push({ ...member, rank: null, award: "participation" });
+  }
+  const podium = ["champion", "runner_up", "third_place"];
+  ranked.slice(0, podium.length).forEach((member, index) => {
+    awardRows.push({ ...member, rank: index + 1, award: podium[index] });
+  });
+  const unicorn = settings.unicorn_enabled
+    ? ranked.find((member) => member.role === "parent")
+    : undefined;
+  if (unicorn) {
+    awardRows.push({ ...unicorn, rank: null, award: "unicorn" });
+  }
+
+  for (const row of awardRows) {
+    await q(
+      `insert into award_results
+         (id, period_id, household_id, user_id, net_points, tasks_completed, rank, award)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        `ar-seed-${slug}-${row.userId}-${row.award}`,
+        s1Id,
+        householdId,
+        row.userId,
+        row.netPoints,
+        row.tasksCompleted,
+        row.rank,
+        row.award,
+      ],
+    );
+  }
+
+  // The Unicorn coupon, when the household's stored settings say coupons are on
+  // (the insert above uses the DB defaults, so this is true on a fresh seed).
+  if (unicorn && settings.coupons_enabled) {
+    await q(
+      `insert into coupons (id, household_id, user_id, period_id, kind, label)
+       values ($1, $2, $3, $4, 'unicorn_time', '30-minute Unicorn Time')`,
+      [`cp-seed-${slug}-unicorn`, householdId, unicorn.userId, s1Id],
+    );
+  }
+
+  // Keep the lifetime cache equal to the ledger, opening adjustment included.
+  await q(
+    `update memberships m
+        set points_total = coalesce(
+          (select sum(l.points) from points_ledger l
+            where l.household_id = m.household_id and l.user_id = m.user_id), 0)
+      where m.household_id = $1`,
+    [householdId],
+  );
+}
+
 async function seedHousehold(config) {
   const householdId = `seed-${config.slug}`;
 
@@ -674,6 +861,17 @@ async function seedHousehold(config) {
 
   // Every household has a settings row so the economy behaves like a real one.
   await q(`insert into household_points_settings (household_id) values ($1)`, [householdId]);
+
+  const localDay = todayIn(config.timezone);
+  const { rows: settingRows } = await q(
+    `select season_length_weeks from household_points_settings where household_id = $1`,
+    [householdId],
+  );
+  const seasonDays = (settingRows[0]?.season_length_weeks ?? 2) * 7;
+  // The opening balance is dated the day before season 1 starts: still in the
+  // ledger (so points_total stays a ledger sum) but outside both season windows,
+  // so live season 2 starts empty.
+  const openingInstant = noonUtcOf(addDaysUtc(localDay, -(seasonDays + 1)));
 
   const people = [];
   for (const person of config.people) {
@@ -709,7 +907,7 @@ async function seedHousehold(config) {
           userId,
           person.points,
           "Seed: opening balance so the ledger matches points_total",
-          now(),
+          openingInstant,
         ],
       );
     }
@@ -729,13 +927,13 @@ async function seedHousehold(config) {
     tasksByName.set(name, { taskId, name, points, verifyRequired });
   }
 
-  const localDay = todayIn(config.timezone);
   const slates = [];
   for (const slateConfig of config.slates) {
     slates.push(await seedSlate(config, slateConfig, householdId, tasksByName, peopleByName));
   }
 
   await seedTodaysList(householdId, slates[0], localDay, people);
+  await seedFinishedSeason(householdId, config, people);
 
   return { people, slates, localDay };
 }
