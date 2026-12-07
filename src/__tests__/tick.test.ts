@@ -17,6 +17,7 @@ import { catchUpWindowDays, lastFinishedRun, MAX_ATTEMPTS, runHouseholdDay, runT
 import { generateForSlateDay } from "@/lib/slateAutoGen";
 import * as reviewModule from "@/lib/review";
 import { addDaysToLocalDate, calendarDateOf, startOfLocalDay, todayIn } from "@/lib/schedule";
+import { startInMemoryTracing, type InMemoryTracing } from "@/lib/tracing.test-utils";
 
 // The fixture household's zone; Kiritimati is UTC+14 with no DST, so the two
 // never agree about which day it is.
@@ -1005,5 +1006,95 @@ describe("auto-approval digest (P3)", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("OpenTelemetry tick spans (P4)", () => {
+  let sdk: InMemoryTracing;
+
+  beforeEach(async () => {
+    await resetDb();
+    sdk = startInMemoryTracing();
+  });
+  afterEach(() => sdk.stop());
+
+  it("emits choretle.tick with a choretle.household-day child and outcome attributes only", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, { name: "Daily" }, ["Trash"]);
+
+    const day = todayIn(TZ);
+    await setCreatedDay(slateId, addDaysToLocalDate(day, -3));
+
+    const result = await runTick(noonOn(day));
+    const unit = await unitFor(householdId, day);
+
+    const spans = sdk.exporter.getFinishedSpans();
+    const tick = spans.find((span) => span.name === "choretle.tick");
+    const daySpan = spans.find((span) => span.name === "choretle.household-day");
+    expect(tick).toBeDefined();
+    expect(daySpan).toBeDefined();
+
+    // The whole run's counts.
+    expect(tick!.attributes).toMatchObject({
+      run_id: result.runId,
+      households_due: 1,
+      units_planned: 1,
+      units_done: 1,
+      units_failed: 0,
+      units_skipped: 0,
+      jobs_created: 1,
+      jobs_lost: 0,
+      jobs_auto_done: 0,
+      takeovers_expired: 0,
+    });
+
+    // The unit's correlation keys plus its outcome counts.
+    expect(daySpan!.attributes).toMatchObject({
+      run_id: result.runId,
+      unit_id: unit.id,
+      local_date: day,
+      jobs_created: 1,
+      jobs_lost: 0,
+      jobs_auto_done: 0,
+      takeovers_expired: 0,
+      caught_up_count: 0,
+      error_count: 0,
+    });
+    expect(daySpan!.parentSpanContext?.spanId).toBe(tick!.spanContext().spanId);
+
+    // O3/T2: no household id, no slate id, no household_id attribute.
+    const serialized = JSON.stringify(
+      spans.map((span) => ({ name: span.name, attributes: span.attributes })),
+    );
+    expect(serialized).not.toContain(householdId);
+    expect(serialized).not.toContain(slateId);
+    expect(serialized).not.toContain("slate-fixture");
+    expect(daySpan!.attributes).not.toHaveProperty("household_id");
+    expect(tick!.attributes).not.toHaveProperty("household_id");
+  });
+
+  it("emits no choretle.household-day span for a skipped stale unit", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    const { slateId } = await slateWith(harness, { name: "Daily" }, ["Trash"]);
+
+    const today = todayIn(TZ);
+    const stale = addDaysToLocalDate(today, -2);
+    await setCreatedDay(slateId, addDaysToLocalDate(today, -5));
+
+    // An outage planned this and never ran it. Today's own unit is already
+    // done, so the stale claim is the only unit the run touches.
+    await seedUnit({ householdId, localDate: stale });
+    const todayUnit = await seedUnit({ householdId, localDate: today });
+    await getDb()!
+      .prepare(`UPDATE run_units SET status = 'done' WHERE id = ?`)
+      .run(todayUnit);
+
+    await runTick(noonOn(today));
+
+    const names = sdk.exporter.getFinishedSpans().map((span) => span.name);
+    expect(names).toContain("choretle.tick");
+    expect(names).not.toContain("choretle.household-day");
   });
 });

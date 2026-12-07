@@ -88,6 +88,20 @@ export async function register(): Promise<void> {
     // Observability must not fail startup.
   }
 
+  // T1: one registration path. Gated by TRACING_ENABLED and refused under
+  // vitest/`next build` by `tracingRegistrationEnabled()`. Every import is
+  // dynamic so the edge instrumentation graph never evaluates the SDK.
+  try {
+    const { tracingRegistrationEnabled } = await import("./lib/tracing");
+    if (tracingRegistrationEnabled()) {
+      const { registerOTel } = await import("@vercel/otel");
+      const { PgInstrumentation } = await import("@opentelemetry/instrumentation-pg");
+      registerOTel({ serviceName: "choretle", instrumentations: [new PgInstrumentation()] });
+    }
+  } catch {
+    // Observability must not fail startup.
+  }
+
   if (!enabled()) return;
 
   const scope = globalThis as SchedulerGlobal;

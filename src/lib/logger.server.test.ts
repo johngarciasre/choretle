@@ -1,6 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { Writable } from "node:stream";
+import { trace } from "@opentelemetry/api";
 import { createLogger } from "./logger.server";
+import { startInMemoryTracing, type InMemoryTracing } from "./tracing.test-utils";
 
 function collect() {
   const lines: string[] = [];
@@ -52,5 +54,43 @@ describe("createLogger line shape (O1)", () => {
     expect(line.message).toBe("still logs");
     // Vitest's NODE_ENV is "test", so the non-dev default is "info".
     expect(line.level).toBe("info");
+  });
+});
+
+describe("createLogger trace mixin (T4)", () => {
+  let sdk: InMemoryTracing | undefined;
+
+  afterEach(() => {
+    sdk?.stop();
+    sdk = undefined;
+  });
+
+  it("stamps traceId and spanId into a line logged inside an active span", async () => {
+    sdk = startInMemoryTracing();
+    const { lines, stream } = collect();
+    const logger = createLogger({ destination: stream, level: "info", env: "test", pretty: false });
+
+    await trace.getTracer("test").startActiveSpan("logger.test.span", async () => {
+      logger.info("inside a span");
+    });
+
+    expect(lines).toHaveLength(1);
+    const line = JSON.parse(lines[0].trimEnd());
+    expect(line.traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(line.spanId).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("omits the keys entirely when no span is active", () => {
+    const { lines, stream } = collect();
+    const logger = createLogger({ destination: stream, level: "info", env: "test", pretty: false });
+
+    logger.info("outside any span");
+
+    const line = JSON.parse(lines[0].trimEnd());
+    expect(line).not.toHaveProperty("traceId");
+    expect(line).not.toHaveProperty("spanId");
+    // Absent, not present-and-undefined.
+    expect(Object.keys(line)).not.toContain("traceId");
+    expect(Object.keys(line)).not.toContain("spanId");
   });
 });
