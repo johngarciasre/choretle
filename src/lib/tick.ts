@@ -27,6 +27,7 @@
  * means.
  */
 import { getDb } from "@/db";
+import { runWithRequestId } from "@/db/tenant";
 import { autoGenerateJobs, generateForSlateDay, GenerationError } from "./slateAutoGen";
 import { markLostJobs } from "./retirement";
 import { expireTakeovers } from "./review";
@@ -546,6 +547,10 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
   const units: UnitResult[] = [];
 
   try {
+    // Enter a request-id-only scope for the whole run so every writer below
+    // stamps `tick:<runId>` without threading the id through each call. No
+    // household scope, so statements still run as the table owner (as before).
+    await runWithRequestId(`tick:${runId}`, async () => {
     await reclaimLeases(now);
 
     const plan = await planDay(now);
@@ -666,6 +671,7 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
     // work. Counts come off `UnitResult`; the publisher never throws, so this
     // cannot fail the tick. Dedupe makes a re-run for the same day a no-op.
     await publishAutoApprovalDigests(units);
+    });
   } catch (err) {
     await recordRun(runId, counts, messageOf(err));
     throw err;

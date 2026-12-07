@@ -31,6 +31,8 @@ export interface PublishInput {
   actorUserId?: string | null;
   /** N7: retries with the same key cannot double-publish. Omit = not idempotent. */
   dedupeKey?: string;
+  /** Correlation id; defaults to the active request/tick scope. */
+  requestId?: string | null;
 }
 
 /** The publisher never throws; every failure is reported here. */

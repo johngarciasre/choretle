@@ -11,7 +11,7 @@ household settings including the destructive points-off reset, the UI, and trans
 ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
 context, not this change set.
 
-**Observability (in progress on `feat/observability`; P0 and P1 cleared 7 Dec 2026):** P0 audited every
+**Observability (in progress on `feat/observability`; P0–P2 cleared 7 Dec 2026):** P0 audited every
 server log site against the O3 privacy policy and fixed the violations — no user/household/resource
 ids in log payloads, raw pg errors replaced by the safe `{ err: String(err), stack }` shape (never
 `detail`/`hint`/`where`), the id dropped from the `GenerationError` text, and the client sign-in
@@ -19,12 +19,17 @@ payload log replaced by `summarizeAuthResponse()`. P1 ships the O1 NDJSON logger
 `level`, ISO `timestamp`, `service`/`env`, `LOG_LEVEL`, test-injectable destination), the
 `logRequestError` funnel with the pg-error sanitizer, the `onRequestError` uncaught-error hook behind
 the nodejs guard, and middleware-minted `x-request-id` forwarded and echoed on public and protected
-paths; the two `console.*` bypasses now route through the logger. The frozen route-label table
-(71 route files, 123 method labels, set-equal to Next's `next.route`), the T2 span policy and the
-tool pins are in `docs/agents/observability-vocabulary.md`. Reviewers' gates: P0 1124 across 94
-files, P1 1139 across 98 files, both green in `America/Los_Angeles` and `Asia/Tokyo`; five P1
-review-fix cases were re-run targeted and green. Build clean apart from the three known Turbopack
-warnings. P2–P6 are not started; `production` is untouched.
+paths; the two `console.*` bypasses now route through the logger. P2 persists the request id:
+migration `013_request_ids.sql` adds `request_id` and its index to `job_history`, `points_ledger`,
+`reviews`, `notification_events` and `notifications` (plus the four reverse-lookup user indexes);
+every insert stamps `currentRequestId()`, with tick work stamping `tick:<runId>`; the superadmin
+cookie is now HMAC-signed (`SUPERADMIN_SECRET`, falling back to `SUPERADMIN_PASSWORD`), the auth
+route is reachable in production, and `GET /api/admin/requests` + `/admin/requests` resolve a
+request id (or a member) to rows and names on the owner connection, gated by that signed cookie.
+The route-label table is 124 labels (the P2 admin route is the A3 addition); the T2 span policy and
+tool pins are in `docs/agents/observability-vocabulary.md`. Reviewers' gates: P0 1124/94,
+P1 1139/98, P2 1181/104, all green in `America/Los_Angeles` and `Asia/Tokyo`; build clean apart from
+the three known Turbopack warnings. P3–P6 are not started; `production` is untouched.
 
 **Notifications (P0–P3) merged to `main`** at `5035c0f` (fast-forward from `feat/notifications`).
 The plan is archived at `/home/fezzik/.opencode/plan/archive/notifications-plan.md`; the session

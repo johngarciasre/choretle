@@ -26,6 +26,7 @@
  * generation. Nothing here reads a request, a session or a route.
  */
 import { withTx } from "@/db";
+import { currentRequestId } from "@/db/tenant";
 import { addDaysToLocalDate, localDateOf, startOfLocalDay } from "@/lib/schedule";
 import { completeJob } from "@/lib/jobCompletion";
 import { resolveLostJob, type LossReason } from "@/lib/jobLoss";
@@ -99,6 +100,7 @@ export async function retireJob(
 export async function markLostJobs(
   householdId: string,
   localDate: string,
+  requestId: string | null = currentRequestId(),
 ): Promise<RetirementResult> {
   // Lists are stamped with their day's UTC midnight, so "not later than today"
   // is a plain instant comparison against tomorrow's UTC midnight. Bounding the
@@ -190,7 +192,7 @@ export async function markLostJobs(
       // payout path; only genuinely open work is lost here.
       if (job.status === "under_review") continue;
 
-      if (await resolveLostJob(db, job.id, job.reason, now)) lostCount += 1;
+      if (await resolveLostJob(db, job.id, job.reason, now, requestId)) lostCount += 1;
     }
 
     // A dead slate has no replacement list, so nothing will close its lists on
@@ -220,6 +222,7 @@ export async function markLostJobs(
     const result = await completeJob(job.id, {
       auto: true,
       reason: AUTO_APPROVAL_DETAILS[job.reason],
+      requestId,
     });
     if (result.firstCompletion) {
       autoApproved += 1;
@@ -238,6 +241,7 @@ export async function markLostJobs(
           },
           audience: { kind: "user", userId: result.job.assigned_to },
           dedupeKey: `auto_approved:${job.id}`,
+          requestId,
         });
       }
     }

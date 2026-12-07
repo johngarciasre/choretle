@@ -6,7 +6,7 @@
  * Route-specific behaviour lives in the other integration tests; this one exists
  * so a route cannot be 404/405/500'd by the UI without the suite noticing.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { routeTable, clientCalls, resolveRoute } from "../api-inventory";
 import { TestHarness } from "./harness";
 import { resetDb } from "@/db";
@@ -40,6 +40,16 @@ const targets = smokeTargets();
 describe("API route smoke", () => {
   beforeEach(async () => {
     await resetDb();
+    // The admin requests page POSTs the superadmin password. Unconfigured, that
+    // route deliberately answers 501; stub credentials so the smoke call reaches
+    // the 401 path instead of reading as a server error. No other route depends
+    // on these.
+    vi.stubEnv("SUPERADMIN_USERNAME", "smoke-superadmin");
+    vi.stubEnv("SUPERADMIN_PASSWORD", "smoke-superadmin-password");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("covers the client's routes and methods", () => {
