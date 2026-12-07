@@ -106,31 +106,30 @@ P5 leaves these open; the reasons are in `gaps.md`:
 - **Archive the plan and handoff once merged.** `/home/fezzik/.opencode/plan/points-economy-plan.md`
   is still live; move it to `plan/archive/` and add the phase map to `docs/agents/archive/` after
   the merge, not before.
-- **Awards/notifications/certificates stay deferred.** The stub at
-  `/home/fezzik/.opencode/plan/points-awards-notifications-stub.md` owns period net vs running
-  balance, coupon eligibility, certificate format, ties and notification channel.
+- **Awards/notifications/certificates are no longer deferred.** The seasons & awards plan shipped
+  them (period net vs running balance, coupon eligibility, certificate format, ties, in-app
+  notifications). The superseded stub is archived at
+  `/home/fezzik/.opencode/plan/archive/points-awards-notifications-stub.md`; external notification
+  channels remain the notifications plan's P4.
 
-## 6. Seasons & awards follow-ups (P0–P4 shipped on `feat/seasons-awards`)
+## 6. Seasons & awards — final review and merge (P0–P5 complete on `feat/seasons-awards`)
 
-P5 (seed + docs + archive) is the only phase left in `/home/fezzik/.opencode/plan/seasons-awards-plan.md`.
-Open items found while building P0–P4:
+All five phases are implemented, reviewed and merged back to the feature branch (HEAD at P5).
+What remains is the plan's final step, plus the seams below:
 
-- **The household settings UI for the four new fields is missing.** Plan §5 bullet 5 asks for season
-  length and the awards/unicorn/coupons toggles in the points settings section. P0 shipped the API
-  (`src/app/api/household/[householdId]/points-settings/route.ts:40-89` accepts
-  `awardsEnabled`, `unicornEnabled`, `couponsEnabled`, `seasonLengthWeeks`), but
-  `src/components/PointsSettingsSection.tsx` (`:33-53`) and `src/lib/points/settingsForm.ts`
-  (`:12-48,86-127`) omit all four, and `src/lib/points/display.ts:113-193` has no copy. No phase owns
-  this: P4's line is certificates + wallet + redemption. Decide whether it folds into P5 or a
-  follow-up UI session.
+- **One whole-branch review, then the human merges.** The plan asks for a final review of
+  `feat/seasons-awards` against `main` before the human merge; `production` stays untouched. After
+  the merge (not before) move `/home/fezzik/.opencode/plan/seasons-awards-plan.md` to
+  `plan/archive/` and add the phase map/handoff to `docs/agents/archive/`.
 - **The certificate gate is the ceremony gate** (`showCompetitive` + `awardsEnabled`). The plan's S8
   names standings, the ceremony and the podium, not the certificate; gating it with them is the
   narrow reading used here. Revisit only if a member should see their own certificate while
   competitive surfaces are off.
-- **No demo season rows in the seed.** `/seasons` and the ceremony are empty on a seeded demo
-  household until P5 adds a finished season per household (plan §7 P5).
-- **The UI has no render test** (see `gaps.md`); the wallet, redirect and certificate links are
-  JSX-reviewed, while the certificate HTML is asserted by the route test.
+- **The UI has no render test** (see `gaps.md`); `/seasons`, the ceremony animation, the wallet,
+  the `/profile` redirect and the certificate links are JSX-reviewed, while the certificate HTML
+  and every data path are asserted by route/unit tests.
+- **The seed's `pg` branch is still unexercised.** The demo seasons (finished S1 + open S2, frozen
+  results, Unicorn coupon) were smoke-tested twice on PGlite only; see §5.
 
 ## Out of scope for this codebase, deliberately
 

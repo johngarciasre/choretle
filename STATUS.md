@@ -22,6 +22,17 @@ across 80 files, green in `America/Los_Angeles` and `Asia/Tokyo`; build clean ap
 known warnings). Retention is deferred in `gaps.md`; the open follow-ups from the merge review are
 in `next.md`.
 
+**Seasons & awards P0–P5 is complete on `feat/seasons-awards`**, reviewed phase by phase and
+merged back to the feature branch (`f02afd1` at P5); **not yet merged to `main`** — the plan calls
+for one final whole-branch review, then a human merge. `production` is untouched. It ships the
+awards schema (`010`–`012`), season window math, the tick close/roll with a frozen
+`award_results` snapshot, participation/podium/Unicorn awards, leader-appreciation and Unicorn
+coupons, the `season_closed`/`coupon_awarded` notifications, `/seasons` live standings and history,
+the animated `/seasons/[id]/ceremony` podium, printable server-rendered certificates, the coupon
+wallet with holder-redeem/leader-void, and the four awards controls in household settings. The
+plan is `/home/fezzik/.opencode/plan/seasons-awards-plan.md`; the superseded stub is now at
+`/home/fezzik/.opencode/plan/archive/points-awards-notifications-stub.md`.
+
 Four demo-session fixes rode along in the last commits: `POST /api/auth/signout` now actually clears
 `dev-session` (the old `headers.append` clear was dropped when mixed with `response.cookies.set`),
 the job page can no longer sit on a spinner (`jobLoadState.ts` + a 15s timeout), the mark-read POST
@@ -38,12 +49,13 @@ live documents are:
 
 ## Test suite
 
-**975 tests across 80 files on `main`.** Green in the pinned
+**1104 tests across 90 files on `feat/seasons-awards`** (975 / 80 on `main`). Green in the pinned
 `America/Los_Angeles` and in `Asia/Tokyo`. `npm run build` clean apart from three known Turbopack
 warnings (see gaps). The suite runs capped at **4 workers** (`vitest.config.ts`, see AGENTS.md).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
-rotation, scoring, transitions, streaks, the day boundary, backlog split).
+rotation, scoring, transitions, streaks, the day boundary, backlog split, season windows/standings,
+certificate rendering).
 
 ## How chore generation works, in one screen
 
@@ -77,8 +89,27 @@ any slate/rotation edit (reconcile).
 | Settings / points-off | `src/app/api/household/[householdId]/points-settings/route.ts` | Leader-only; points-off needs an explicit confirmation and deletes the household ledger, links and totals in one transaction |
 | Transaction links | `db/migrations/008_points_ledger_links.sql` | `previous_transaction_id` for a single backref; `points_ledger_links` for amnesty/forgiveness covering several debits |
 
+## Seasons & awards, in one screen
+
+| Piece | Where | What it does |
+|---|---|---|
+| Window math | `src/lib/awards/seasons.ts` | `seasonWindow(startKey, lengthWeeks, tz)`; pure, local-day ends, no calendar anchoring (S2) |
+| Open/close | `src/lib/awards/close.ts` | `ensureOpenSeason`/`ensureSeasonRoll`/`closeSeason`: the single writer of `award_periods`/`award_results`/`coupons`; one `withTx`, frozen snapshot, S3 rank, podium/participation/Unicorn, coupons (S5/S6/S7/S9) |
+| Assignment events | `db/migrations/012_assignment_events.sql` | A `jobs` trigger records each human assignment action; leader-appreciation coupons count these, independent of fee settings |
+| Notifications | `src/lib/awards/notify.ts` | `season_closed` + `coupon_awarded`, published after the close transaction commits (S12), dedupe `season-closed-<periodId>` / `coupon-<couponId>` |
+| Reads | `src/lib/awards/standings.ts` | Live ledger standings for the open season; frozen history/ceremony from `award_results` only |
+| Pages | `/seasons`, `/seasons/[id]/ceremony` | Live standings + past seasons; replayable podium, Unicorn card, participation list; gated on `showCompetitive` **and** `awardsEnabled` |
+| Certificate | `/seasons/[id]/certificate/[userId]` | Server-rendered printable HTML from the frozen snapshot; period net headline, running balance secondary |
+| Coupons | `/api/coupons`, `/api/coupons/[id]/redeem` | Wallet read (self, or leader for a member) and one audited write: holder redeems, leader voids; `used_by` records the actor |
+| Settings | `PointsSettingsSection` | Awards/Unicorn/coupons switches + season length in weeks (leader-only) |
+
 ## Recent history worth keeping
 
+- **Seasons & awards P0–P5** is complete on `feat/seasons-awards` at `f02afd1`, awaiting one
+  final whole-branch review and the human merge to `main`. P0 schema/settings/window, P1
+  close/rank/awards/coupons + tick roll, P2 notifications, P3 standings/ceremony, P4
+  certificates/wallet/redemption, P5 demo-season seed + settings UI + docs. The plan is
+  `/home/fezzik/.opencode/plan/seasons-awards-plan.md` (not archived).
 - **Points economy P0–P5** is complete, reviewed and merged to `main` at `95deff9`:
   P0 safety, P1 schema/scoring/settings/ledger, P2 completion/loss/fees/penalties/
   negative/amnesty/forgiveness, P3 un-completion cycles, P4 UI/settings/points-off, P5
