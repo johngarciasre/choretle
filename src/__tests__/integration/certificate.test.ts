@@ -103,6 +103,43 @@ describe("GET /seasons/[id]/certificate/[userId]", () => {
     expect(html).toContain("@media print");
   });
 
+  it("still serves a certificate for a member removed after the season closed", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+
+    const departedId = await addHouseholdMember(householdId, "child", "Departed <Kid>");
+    const periodId = await seedPeriod(householdId, { id: "ap-departed", seasonIndex: 4 });
+    await seedResult(householdId, periodId, departedId, "champion", 42, 7, 1);
+    await seedResult(householdId, periodId, departedId, "participation", 42, 7, null);
+
+    // The membership row is gone, but the frozen award_results snapshot remains.
+    await getDb()!
+      .prepare(`DELETE FROM memberships WHERE user_id = ? AND household_id = ?`)
+      .run(departedId, householdId);
+
+    const res = await certificate(harness, periodId, departedId);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("text/html; charset=utf-8");
+
+    const html = res.body as string;
+    expect(html).toContain("Departed &lt;Kid&gt;");
+    expect(html).toContain("Season 4");
+    expect(html).toMatch(/class="headline">42</);
+    expect(html).toContain("Gold — Season Champion");
+    expect(html).not.toContain("Running balance");
+
+    // The ceremony still lists the departed member, so its Certificate link works.
+    const ceremony = await harness.invokeHandler("/api/seasons/[id]", "GET", undefined, {
+      id: periodId,
+    });
+    expect(ceremony.status).toBe(200);
+    const listed = [
+      ...(ceremony.body.podium ?? []),
+      ...(ceremony.body.participation ?? []),
+    ].map((row: { userId: string }) => row.userId);
+    expect(listed).toContain(departedId);
+  });
+
   it("is 404 for an open period, an unknown period and a non-participant", async () => {
     const harness = new TestHarness();
     const { householdId, userId } = await signInAndGetHousehold(harness);

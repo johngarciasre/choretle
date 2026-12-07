@@ -3,14 +3,17 @@
  * (seasons & awards plan S10, S11).
  *
  * Historical by construction: only a closed `award_periods` row renders, and
- * the content comes from the frozen `award_results` snapshot plus the member's
- * current running balance. A later ledger correction never rewrites it (S5).
+ * the content comes from the frozen `award_results` snapshot. The member's
+ * current running balance is optional: a membership removed after the season
+ * closed still gets a certificate, just without the balance line. A later
+ * ledger correction never rewrites it (S5, S11).
  *
  * The gate is the ceremony's gate (`showCompetitive` and `awardsEnabled`), and
  * it runs before the period lookup so a disabled household cannot tell an
  * existing season from a missing one. Off or not found is the same tiny 404.
  */
 import { withTenant } from "@/lib/with-tenant";
+import { suspendTenant } from "@/db/tenant";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
@@ -76,9 +79,13 @@ async function GET(
     }[];
     if (results.length === 0) return notFound();
 
-    const user = (await db
-      .prepare(`SELECT name FROM users WHERE id = ?`)
-      .get(userId)) as { name: string } | undefined;
+    // The member's name lives on the global `users` row, but the tenant-scoped
+    // RLS policy only exposes people who still have a membership. Read it as the
+    // owner: the frozen award_results rows above already prove this user belongs
+    // to this household's closed period, so a departed member still resolves.
+    const user = (await suspendTenant(() =>
+      db.prepare(`SELECT name FROM users WHERE id = ?`).get(userId),
+    )) as { name: string } | undefined;
     const membership = (await db
       .prepare(
         `SELECT points_total FROM memberships WHERE user_id = ? AND household_id = ?`,
@@ -88,7 +95,7 @@ async function GET(
       .prepare(`SELECT name FROM households WHERE id = ?`)
       .get(householdId)) as { name: string } | undefined;
 
-    if (!user || !membership || !household) return notFound();
+    if (!user || !household) return notFound();
 
     const data = {
       householdName: household.name,
@@ -99,7 +106,7 @@ async function GET(
       netPoints: Number(results[0].net_points),
       tasksCompleted: Number(results[0].tasks_completed),
       awards: results.map((row) => row.award),
-      runningBalance: Number(membership.points_total ?? 0),
+      runningBalance: membership ? Number(membership.points_total ?? 0) : null,
     };
 
     return new NextResponse(renderCertificateHtml(data), {
