@@ -22,15 +22,15 @@ across 80 files, green in `America/Los_Angeles` and `Asia/Tokyo`; build clean ap
 known warnings). Retention is deferred in `gaps.md`; the open follow-ups from the merge review are
 in `next.md`.
 
-**Seasons & awards P0–P5 is complete and final-reviewed on `feat/seasons-awards`** (`e1fabc5`);
-**not yet merged to `main`** — the human merges after review. `production` is untouched. It ships the
+**Seasons & awards P0–P5 is complete, final-reviewed and merged to `main`** at `defacc2`
+(7 Dec 2026); `production` is untouched. It ships the
 awards schema (`010`–`012`), season window math, the tick close/roll with a frozen
 `award_results` snapshot, participation/podium/Unicorn awards, leader-appreciation and Unicorn
 coupons, the `season_closed`/`coupon_awarded` notifications, `/seasons` live standings and history,
 the animated `/seasons/[id]/ceremony` podium, printable server-rendered certificates, the coupon
 wallet with holder-redeem/leader-void, and the four awards controls in household settings. The
-plan is `/home/fezzik/.opencode/plan/seasons-awards-plan.md`; the superseded stub is now at
-`/home/fezzik/.opencode/plan/archive/points-awards-notifications-stub.md`.
+handoff is `docs/agents/archive/seasons-awards/handoff.md`; the plan and the superseded stub are
+archived at `/home/fezzik/.opencode/plan/archive/`.
 
 Four demo-session fixes rode along in the last commits: `POST /api/auth/signout` now actually clears
 `dev-session` (the old `headers.append` clear was dropped when mixed with `response.cookies.set`),
@@ -48,7 +48,7 @@ live documents are:
 
 ## Test suite
 
-**1106 tests across 90 files on `feat/seasons-awards`** (975 / 80 on `main`). Green in the pinned
+**1106 tests across 90 files on `main`.** Green in the pinned
 `America/Los_Angeles` and in `Asia/Tokyo`. `npm run build` clean apart from three known Turbopack
 warnings (see gaps). The suite runs capped at **4 workers** (`vitest.config.ts`, see AGENTS.md).
 
@@ -104,13 +104,13 @@ any slate/rotation edit (reconcile).
 
 ## Recent history worth keeping
 
-- **Seasons & awards P0–P5** is complete and final-reviewed on `feat/seasons-awards` at `e1fabc5`,
-  awaiting the human merge to `main`. P0 schema/settings/window, P1
-  close/rank/awards/coupons + tick roll, P2 notifications, P3 standings/ceremony, P4
-  certificates/wallet/redemption, P5 demo-season seed + settings UI + docs. The final review found
-  one cross-phase seam — a member removed after close dropped from the ceremony and dead-linked
-  their certificate — fixed with a regression. The plan is
-  `/home/fezzik/.opencode/plan/seasons-awards-plan.md` (not archived).
+- **Seasons & awards P0–P5** is complete, final-reviewed and merged to `main` at `defacc2`:
+  P0 schema/settings/window, P1 close/rank/awards/coupons + tick roll, P2 notifications, P3
+  standings/ceremony, P4 certificates/wallet/redemption, P5 demo-season seed + settings UI + docs.
+  The final review found one cross-phase seam — a member removed after close dropped from the
+  ceremony and dead-linked their certificate — fixed with a regression. The plan and stub are
+  archived under `/home/fezzik/.opencode/plan/archive/`; the handoff is
+  `docs/agents/archive/seasons-awards/handoff.md`.
 - **Points economy P0–P5** is complete, reviewed and merged to `main` at `95deff9`:
   P0 safety, P1 schema/scoring/settings/ledger, P2 completion/loss/fees/penalties/
   negative/amnesty/forgiveness, P3 un-completion cycles, P4 UI/settings/points-off, P5

@@ -112,15 +112,15 @@ P5 leaves these open; the reasons are in `gaps.md`:
   `/home/fezzik/.opencode/plan/archive/points-awards-notifications-stub.md`; external notification
   channels remain the notifications plan's P4.
 
-## 6. Seasons & awards — merge and archive (P0–P5 complete on `feat/seasons-awards`)
+## 6. Seasons & awards — post-merge follow-ups (merged to `main` at `defacc2`)
 
-All five phases are implemented, reviewed, and the whole branch passed its final review (`e1fabc5`).
-What remains is the human merge, plus the seams below:
+P0–P5 are implemented, reviewed, final-reviewed and merged. The plan and stub are archived;
+the handoff is `docs/agents/archive/seasons-awards/handoff.md`. Nothing below blocks anything.
 
-- **The human merges `feat/seasons-awards` to `main`.** The final whole-branch review is done;
-  `production` stays untouched. After the merge (not before) move
-  `/home/fezzik/.opencode/plan/seasons-awards-plan.md` to `plan/archive/` and add the phase
-  map/handoff to `docs/agents/archive/`.
+- **Preference cleanups from the final review.** Three copies of the S3 comparator (`close.ts`
+  inline, `standings.ts` exported, `seed.mjs`); `CloseSeasonResult.resultRows`/`couponRows` have no
+  readers; the two seasons pages duplicate `MONTHS`/`formatDayKey`/`formatRange`/`Avatar`; `/profile`
+  fetches `/api/auth/me` twice. All are contained by tests or purely cosmetic.
 - **The certificate gate is the ceremony gate** (`showCompetitive` + `awardsEnabled`). The plan's S8
   names standings, the ceremony and the podium, not the certificate; gating it with them is the
   narrow reading used here. Revisit only if a member should see their own certificate while
