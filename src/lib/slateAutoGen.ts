@@ -423,8 +423,8 @@ export async function autoGenerateJobs(
       // One broken slate must not cost the household every other slate's work.
       // It is recorded, the sweep continues, and the caller is told at the end —
       // with the jobs that *were* created, so run records stay honest.
-      logError({ err: String(err), slateId: slate.id }, "[autoGen] generation failed for a slate");
-      failures.push(`${slate.id}: ${err instanceof Error ? err.message : String(err)}`);
+      logError({ err: String(err) }, "[autoGen] generation failed for a slate");
+      failures.push(err instanceof Error ? err.message : String(err));
     }
   }
 

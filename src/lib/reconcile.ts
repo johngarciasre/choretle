@@ -515,12 +515,12 @@ export async function reconcileOrNone(
     // A deleted untouched job has no history row by definition, so this line is
     // the only trace of "a chore vanished from the board this morning".
     if (summary.added || summary.updated || summary.removed || summary.lost) {
-      logInfo({ slateId, householdId, ...summary }, "[reconcile] today's list changed");
+      logInfo({ ...summary }, "[reconcile] today's list changed");
     }
     return summary;
   } catch (err) {
     logError(
-      { err: String(err), stack: (err as Error).stack, slateId, householdId },
+      { err: String(err), stack: (err as Error).stack },
       "[reconcile] today's list was not reconciled",
     );
     return null;

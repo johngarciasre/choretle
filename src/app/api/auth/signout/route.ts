@@ -97,7 +97,7 @@ async function POST(request: NextRequest) {
 
     return clearSessionCookies(response);
   } catch (e) {
-    error("Sign out failed", { err: e });
+    error("Sign out failed", { err: String(e), stack: (e as Error).stack });
     
     return NextResponse.json(
       { 
@@ -161,7 +161,7 @@ async function GET(request: NextRequest) {
 
     return NextResponse.json({ authenticated: false });
   } catch (e) {
-    error("Sign out GET failed", { err: e });
+    error("Sign out GET failed", { err: String(e), stack: (e as Error).stack });
     return NextResponse.json({ authenticated: false, error: "Failed to check session" }, { status: 500 });
   }
 }

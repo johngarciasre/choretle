@@ -57,12 +57,12 @@ export async function publishNotification(input: PublishInput): Promise<PublishR
     const definition = getNotificationDefinition(input?.type);
     if (!definition) {
       const message = `publishNotification: unknown notification type "${String(input?.type)}"`;
-      logWarn(message, { householdId: input?.householdId });
+      logWarn(message);
       return { published: false, deduped: false, recipients: 0, error: message };
     }
     if (!definition.validate(input.payload)) {
       const message = `publishNotification: invalid payload for "${input.type}"`;
-      logWarn(message, { householdId: input.householdId });
+      logWarn(message);
       return { published: false, deduped: false, recipients: 0, error: message };
     }
 

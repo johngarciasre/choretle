@@ -135,7 +135,6 @@ export async function completeJob(
 
     if (!claimTarget) {
       logError(
-        { jobId },
         "[jobCompletion] refusing to complete an unassigned job with nobody to pay",
       );
       return { job: before, firstCompletion: false, pointsAwarded: 0 };
@@ -203,7 +202,7 @@ export async function completeJob(
     await resolvePendingReviewsForCompletedJob(jobId);
   } catch (err) {
     logError(
-      { err: String(err), stack: (err as Error).stack, jobId },
+      { err: String(err), stack: (err as Error).stack },
       "[jobCompletion] O7 cleanup failed; completion still pays, pending reviews remain",
     );
   }
