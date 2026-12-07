@@ -180,6 +180,10 @@ describe("audit regressions", () => {
     const response = await middleware(request);
     expect(response.status).toBe(307);
     expect(response.headers.get("location")).toContain("/auth/signin");
+    // Redirect responses still carry the minted request id for correlation.
+    expect(response.headers.get("x-request-id")).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
   });
 
   it("returns 401 (not 500) for a superadmin password of the wrong length", async () => {

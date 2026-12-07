@@ -332,6 +332,10 @@ export function migrationFiles(): string[] {
 }
 
 export async function runMigrations(driver: Driver, quiet = false): Promise<string[]> {
+  // Dynamic: `db/index.ts` is bundled into the edge instrumentation graph (the
+  // known Turbopack warning); a static pino import would add to it.
+  const log = quiet ? null : await import("../lib/logger.server");
+
   await driver.exec(
     "create table if not exists schema_migrations (version text primary key, applied_at timestamptz not null default now())",
   );
@@ -345,8 +349,8 @@ export async function runMigrations(driver: Driver, quiet = false): Promise<stri
       `begin;\n${sql}\ninsert into schema_migrations (version) values ('${file.replace(/'/g, "''")}');\ncommit;`,
     );
     applied.push(file);
-    if (!quiet) {
-      console.info(`[db] applied migration ${file}`);
+    if (log) {
+      log.info(`[db] applied migration ${file}`);
     }
   }
   return applied;

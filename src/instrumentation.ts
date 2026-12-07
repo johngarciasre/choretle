@@ -17,6 +17,8 @@
  * tick would look like the app crashing rather than the scheduler being ill.
  */
 
+import type { Instrumentation } from "next";
+
 const TICK_INTERVAL_MS = 15 * 60 * 1000;
 const STARTED = Symbol.for("choretle.scheduler.started");
 /**
@@ -42,9 +44,12 @@ function enabled(): boolean {
 
 /** One tick, never throwing. */
 async function tickOnce(reason: "startup" | "interval"): Promise<void> {
+  // Dynamic for the same reason as `runTick`: this function only runs under the
+  // nodejs guard, so the edge graph never evaluates pino.
+  const { info, error } = await import("./lib/logger.server");
   const scope = globalThis as SchedulerGlobal;
   if (scope[RUNNING]) {
-    console.info(`[scheduler] ${reason} tick skipped: the previous one is still running`);
+    info(`[scheduler] ${reason} tick skipped: the previous one is still running`);
     return;
   }
   scope[RUNNING] = true;
@@ -54,13 +59,13 @@ async function tickOnce(reason: "startup" | "interval"): Promise<void> {
     const { runTick } = await import("./lib/tick");
     const result = await runTick(new Date());
     if (result.unitsPlanned > 0 || result.unitsFailed > 0) {
-      console.info(
+      info(
         `[scheduler] ${reason} tick: ${result.unitsDone}/${result.unitsPlanned} units, ` +
           `${result.jobsCreated} created, ${result.jobsLost} lost, ${result.unitsFailed} failed`,
       );
     }
   } catch (err) {
-    console.error(`[scheduler] ${reason} tick failed:`, err instanceof Error ? err.message : err);
+    error({ err: err instanceof Error ? err.message : String(err) }, `[scheduler] ${reason} tick failed`);
   } finally {
     scope[RUNNING] = false;
   }
@@ -89,3 +94,32 @@ export async function register(): Promise<void> {
   // A timer alone should not keep the process alive during shutdown.
   if (typeof timer.unref === "function") timer.unref();
 }
+
+/**
+ * O4's uncaught-error funnel. Next calls this once per server error on both the
+ * node and edge runtimes; we only log on node (the edge graph has no pino).
+ *
+ * `request.path` carries the query string and dynamic ids, so it is never
+ * logged — `context.routePath` is the pattern (`/api/jobs/[jobId]`). The
+ * request id comes from the middleware-set header. Must never throw: an
+ * observability failure cannot become a second error.
+ */
+export const onRequestError: Instrumentation.onRequestError = async (err, request, context) => {
+  if (process.env.NEXT_RUNTIME !== "nodejs") return;
+
+  try {
+    const { logRequestError } = await import("./lib/logRequestError");
+
+    const digest =
+      typeof err === "object" && err !== null && "digest" in err
+        ? String((err as { digest: unknown }).digest)
+        : undefined;
+
+    logRequestError(request, err, "Unhandled server error", context.routePath, {
+      method: request.method,
+      digest,
+    });
+  } catch {
+    // Observability must never fail a request.
+  }
+};
