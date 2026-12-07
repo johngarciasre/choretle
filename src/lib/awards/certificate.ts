@@ -20,7 +20,8 @@ export interface CertificateData {
   tasksCompleted: number;
   /** Raw award keys: champion, runner_up, third_place, unicorn, participation. */
   awards: string[];
-  runningBalance: number;
+  /** Lifetime running balance, or null when the member has no live membership. */
+  runningBalance: number | null;
 }
 
 const AWARD_LABELS: Record<string, string> = {
@@ -77,8 +78,13 @@ export function renderCertificateHtml(data: CertificateData): string {
   const endsOn = asText(data.endsOn);
   const net = asText(data.netPoints);
   const tasks = asText(data.tasksCompleted);
-  const balance = asText(data.runningBalance);
   const awards = orderedAwards(data.awards).map(awardItem).join("");
+  // The running balance is optional: a departed member still gets a certificate
+  // rendered from the frozen award_results snapshot (S11).
+  const balanceLine =
+    data.runningBalance == null
+      ? ""
+      : `    <p class="secondary">Running balance: ${asText(data.runningBalance)} points</p>\n`;
 
   return `<!doctype html>
 <html lang="en">
@@ -203,8 +209,7 @@ export function renderCertificateHtml(data: CertificateData): string {
   <section class="score">
     <p class="label">Season net points</p>
     <p class="headline">${net}</p>
-    <p class="secondary">Running balance: ${balance} points</p>
-    <p class="tasks">${tasks} tasks completed</p>
+${balanceLine}    <p class="tasks">${tasks} tasks completed</p>
   </section>
   <ul class="awards">${awards}</ul>
   <footer>Choretle · Season ${season} · ${startsOn} – ${endsOn}</footer>

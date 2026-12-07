@@ -58,6 +58,15 @@ describe("renderCertificateHtml", () => {
     expect(html).toContain("7 tasks completed");
   });
 
+  it("omits only the running balance line when the balance is null", () => {
+    const html = renderCertificateHtml(data({ netPoints: 42, runningBalance: null }));
+    expect(html).not.toContain("Running balance");
+    expect(html).toMatch(/class="headline">42</);
+    expect(html).toContain("Season 3");
+    expect(html).toContain("7 tasks completed");
+    expect(html).toContain("Gold — Season Champion");
+  });
+
   it("renders every distinct award variant a member can hold", () => {
     const html = renderCertificateHtml(
       data({

@@ -14,6 +14,7 @@
  * can reuse an existing connection.
  */
 import { getDb, type Db } from "@/db";
+import { suspendTenant } from "@/db/tenant";
 import { addDaysToLocalDate, startOfLocalDay } from "@/lib/schedule";
 import type { AwardPeriod } from "./close";
 
@@ -244,24 +245,31 @@ export async function getCeremony(
     .get(periodId, householdId)) as PeriodRow | undefined;
   if (!period) return null;
 
-  const rows = (await rawDb
-    .prepare(
-      `SELECT r.user_id,
-              u.name,
-              u.avatar_url,
-              m.role,
-              r.net_points,
-              r.tasks_completed,
-              r.rank,
-              r.award
-         FROM award_results r
-         JOIN users u ON u.id = r.user_id
-         LEFT JOIN memberships m
-           ON m.household_id = r.household_id
-          AND m.user_id = r.user_id
-        WHERE r.period_id = ? AND r.household_id = ?`,
-    )
-    .all(periodId, householdId)) as StandingDbRow[];
+  // A departed member's `users` row is hidden from the tenant-scoped RLS policy
+  // (it only exposes people who still have a membership), which would drop them
+  // from the ceremony. The query already filters by household explicitly, so run
+  // it as the owner: the frozen snapshot, not a live membership, decides who was
+  // in the season.
+  const rows = (await suspendTenant(() =>
+    rawDb
+      .prepare(
+        `SELECT r.user_id,
+                u.name,
+                u.avatar_url,
+                m.role,
+                r.net_points,
+                r.tasks_completed,
+                r.rank,
+                r.award
+           FROM award_results r
+           JOIN users u ON u.id = r.user_id
+           LEFT JOIN memberships m
+             ON m.household_id = r.household_id
+            AND m.user_id = r.user_id
+          WHERE r.period_id = ? AND r.household_id = ?`,
+      )
+      .all(periodId, householdId),
+  )) as StandingDbRow[];
 
   const withAward = rows.map((row) => ({ ...toStanding(row), award: row.award ?? "" }));
 
