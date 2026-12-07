@@ -1,4 +1,5 @@
 import pino from "pino";
+import { trace } from "@opentelemetry/api";
 
 /**
  * The one server logger (O2). Lines are NDJSON on stdout in the O1 shape:
@@ -61,6 +62,18 @@ export function createLogger(options: CreateLoggerOptions = {}): pino.Logger {
       level: (label) => ({ level: label }),
     },
     timestamp: () => `,"timestamp":"${new Date().toISOString()}"`,
+    // T4: correlate every line with the active trace. Absent keys, not
+    // `undefined`, when no span is active (or tracing is off).
+    mixin: () => {
+      try {
+        const span = trace.getActiveSpan();
+        if (!span) return {};
+        const ctx = span.spanContext();
+        return trace.isSpanContextValid(ctx) ? { traceId: ctx.traceId, spanId: ctx.spanId } : {};
+      } catch {
+        return {};
+      }
+    },
   };
 
   try {

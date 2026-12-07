@@ -37,6 +37,7 @@ import { getFrequencyDays, shouldGenerateList } from "./points";
 import { publishNotification } from "@/lib/notifications/notify";
 import { ensureSeasonRoll } from "@/lib/awards/close";
 import { error as logError } from "./logger.server";
+import { withSpan } from "./tracing";
 
 // ─── Constants ──────────────────────────────────────────────────────
 
@@ -554,131 +555,169 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
   let succeeded = false;
 
   try {
-    // Enter a request-id-only scope for the whole run so every writer below
-    // stamps `tick:<runId>` without threading the id through each call. No
-    // household scope, so statements still run as the table owner (as before).
-    await runWithRequestId(`tick:${runId}`, async () => {
-    await reclaimLeases(now);
+    // One span around the whole run; the per-unit child spans nest under it.
+    await withSpan(
+      "choretle.tick",
+      async (span) => {
+        // Enter a request-id-only scope for the whole run so every writer below
+        // stamps `tick:<runId>` without threading the id through each call. No
+        // household scope, so statements still run as the table owner (as before).
+        await runWithRequestId(`tick:${runId}`, async () => {
+          await reclaimLeases(now);
 
-    const plan = await planDay(now);
-    counts.householdsDue = plan.householdsDue;
-    counts.unitsPlanned = plan.unitsPlanned;
+          const plan = await planDay(now);
+          counts.householdsDue = plan.householdsDue;
+          counts.unitsPlanned = plan.unitsPlanned;
 
-    for (;;) {
-      const unit = await claimNextUnit(now);
-      if (!unit) break;
+          for (;;) {
+            const unit = await claimNextUnit(now);
+            if (!unit) break;
 
-      // Everything about this unit — including deciding whether it is stale —
-      // runs inside one try. An await outside it used to let a single
-      // household's failure escape into the outer catch, which aborts the run
-      // and leaves the claimed unit `running` until its lease expires, so every
-      // household behind it silently got nothing.
-      let result: HouseholdDay | null = null;
-      let failure: string | null = null;
+            // Everything about this unit — including deciding whether it is stale —
+            // runs inside one try. An await outside it used to let a single
+            // household's failure escape into the outer catch, which aborts the run
+            // and leaves the claimed unit `running` until its lease expires, so every
+            // household behind it silently got nothing.
+            let result: HouseholdDay | null = null;
+            let failure: string | null = null;
 
-      try {
-        // A unit left over from an outage is not worth doing: D8 says generation
-        // targets the household's current local day, and backfilling a whole past
-        // day would create work that retirement loses in the same pass. The
-        // occurrence a family actually missed is caught up per slate instead.
-        const currentDay = todayIn(await getHouseholdTimezone(unit.household_id), now);
-        if (currentDay !== unit.local_date) {
-          const reason = `skipped: the household's day is now ${currentDay}`;
-          await db
-            .prepare(
-              `UPDATE run_units SET status = 'skipped', lease_expires_at = NULL, last_error = ?
-                WHERE id = ?`,
-            )
-            .run(reason, unit.id);
-          counts.unitsSkipped += 1;
-          units.push({
-            householdId: unit.household_id,
-            localDate: unit.local_date,
-            status: "skipped",
-            jobsCreated: 0,
-            jobsLost: 0,
-            jobsAutoDone: 0,
-            takeoversExpired: 0,
-            caughtUp: [],
-            error: reason,
-          });
-          continue;
-        }
+            try {
+              // A unit left over from an outage is not worth doing: D8 says generation
+              // targets the household's current local day, and backfilling a whole past
+              // day would create work that retirement loses in the same pass. The
+              // occurrence a family actually missed is caught up per slate instead.
+              const currentDay = todayIn(await getHouseholdTimezone(unit.household_id), now);
+              if (currentDay !== unit.local_date) {
+                const reason = `skipped: the household's day is now ${currentDay}`;
+                await db
+                  .prepare(
+                    `UPDATE run_units SET status = 'skipped', lease_expires_at = NULL, last_error = ?
+                      WHERE id = ?`,
+                  )
+                  .run(reason, unit.id);
+                counts.unitsSkipped += 1;
+                units.push({
+                  householdId: unit.household_id,
+                  localDate: unit.local_date,
+                  status: "skipped",
+                  jobsCreated: 0,
+                  jobsLost: 0,
+                  jobsAutoDone: 0,
+                  takeoversExpired: 0,
+                  caughtUp: [],
+                  error: reason,
+                });
+                continue;
+              }
 
-        // Extend the lease before the long phase: a unit that takes longer than
-        // one lease period must not look crashed and be run twice.
-        await renewLease(unit.id, now, db);
-        result = await runHouseholdDay(unit.household_id, unit.local_date, now);
-        if (result.errors.length > 0) failure = result.errors.join("; ");
-      } catch (err) {
-        failure = messageOf(err);
-      }
+              // Extend the lease before the long phase: a unit that takes longer than
+              // one lease period must not look crashed and be run twice.
+              await renewLease(unit.id, now, db);
+              result = await withSpan(
+                "choretle.household-day",
+                async (span) => {
+                  const day = await runHouseholdDay(unit.household_id, unit.local_date, now);
+                  // Outcome counts only — never the household id, the caught-up slate
+                  // ids, or error text (T2, O3 applies to traces too).
+                  span?.setAttributes({
+                    jobs_created: day.jobsCreated,
+                    jobs_lost: day.jobsLost,
+                    jobs_auto_done: day.jobsAutoDone,
+                    takeovers_expired: day.takeoversExpired,
+                    caught_up_count: day.caughtUp.length,
+                    error_count: day.errors.length,
+                  });
+                  return day;
+                },
+                { run_id: runId, unit_id: unit.id, local_date: unit.local_date },
+              );
+              if (result.errors.length > 0) failure = result.errors.join("; ");
+            } catch (err) {
+              failure = messageOf(err);
+            }
 
-      // Counts are accumulated whether or not the unit finished: a day that
-      // created four chores and then failed to retire must not report zero.
-      if (result) {
-        counts.jobsCreated += result.jobsCreated;
-        counts.jobsLost += result.jobsLost;
-        counts.jobsAutoDone += result.jobsAutoDone;
-        counts.takeoversExpired += result.takeoversExpired;
-      }
+            // Counts are accumulated whether or not the unit finished: a day that
+            // created four chores and then failed to retire must not report zero.
+            if (result) {
+              counts.jobsCreated += result.jobsCreated;
+              counts.jobsLost += result.jobsLost;
+              counts.jobsAutoDone += result.jobsAutoDone;
+              counts.takeoversExpired += result.takeoversExpired;
+            }
 
-      if (failure === null && result) {
-        // Releasing the lease on completion is what stops a finished unit from
-        // being reclaimed as "crashed" ten minutes later.
-        await db
-          .prepare(
-            `UPDATE run_units SET status = 'done', lease_expires_at = NULL, last_error = NULL
-              WHERE id = ?`,
-          )
-          .run(unit.id);
+            if (failure === null && result) {
+              // Releasing the lease on completion is what stops a finished unit from
+              // being reclaimed as "crashed" ten minutes later.
+              await db
+                .prepare(
+                  `UPDATE run_units SET status = 'done', lease_expires_at = NULL, last_error = NULL
+                    WHERE id = ?`,
+                )
+                .run(unit.id);
 
-        counts.unitsDone += 1;
-        units.push({ ...result, status: "done" });
-        continue;
-      }
+              counts.unitsDone += 1;
+              units.push({ ...result, status: "done" });
+              continue;
+            }
 
-      const message = failure ?? "unknown failure";
-      const exhausted = Number(unit.attempts) >= MAX_ATTEMPTS;
-      await db
-        .prepare(
-          `UPDATE run_units SET status = ?, lease_expires_at = ?, last_error = ? WHERE id = ?`,
-        )
-        .run(
-          exhausted ? "failed" : "pending",
-          exhausted ? null : new Date(now.getTime() + RETRY_BACKOFF_MS).toISOString(),
-          message,
-          unit.id,
-        );
+            const message = failure ?? "unknown failure";
+            const exhausted = Number(unit.attempts) >= MAX_ATTEMPTS;
+            await db
+              .prepare(
+                `UPDATE run_units SET status = ?, lease_expires_at = ?, last_error = ? WHERE id = ?`,
+              )
+              .run(
+                exhausted ? "failed" : "pending",
+                exhausted ? null : new Date(now.getTime() + RETRY_BACKOFF_MS).toISOString(),
+                message,
+                unit.id,
+              );
 
-      if (exhausted) counts.unitsFailed += 1;
-      logError(
-        {
-          err: message,
-          localDate: unit.local_date,
-          attempts: unit.attempts,
-          exhausted,
-        },
-        "[tick] household unit failed",
-      );
-      units.push({
-        householdId: unit.household_id,
-        localDate: unit.local_date,
-        status: exhausted ? "failed" : "retrying",
-        jobsCreated: result?.jobsCreated ?? 0,
-        jobsLost: result?.jobsLost ?? 0,
-        jobsAutoDone: result?.jobsAutoDone ?? 0,
-        takeoversExpired: result?.takeoversExpired ?? 0,
-        caughtUp: result?.caughtUp ?? [],
-        error: message,
-      });
-    }
+            if (exhausted) counts.unitsFailed += 1;
+            logError(
+              {
+                err: message,
+                localDate: unit.local_date,
+                attempts: unit.attempts,
+                exhausted,
+              },
+              "[tick] household unit failed",
+            );
+            units.push({
+              householdId: unit.household_id,
+              localDate: unit.local_date,
+              status: exhausted ? "failed" : "retrying",
+              jobsCreated: result?.jobsCreated ?? 0,
+              jobsLost: result?.jobsLost ?? 0,
+              jobsAutoDone: result?.jobsAutoDone ?? 0,
+              takeoversExpired: result?.takeoversExpired ?? 0,
+              caughtUp: result?.caughtUp ?? [],
+              error: message,
+            });
+          }
 
-    // P3: one auto-approval digest per household-day whose units auto-approved
-    // work. Counts come off `UnitResult`; the publisher never throws, so this
-    // cannot fail the tick. Dedupe makes a re-run for the same day a no-op.
-    await publishAutoApprovalDigests(units);
-    });
+          // P3: one auto-approval digest per household-day whose units auto-approved
+          // work. Counts come off `UnitResult`; the publisher never throws, so this
+          // cannot fail the tick. Dedupe makes a re-run for the same day a no-op.
+          await publishAutoApprovalDigests(units);
+        });
+
+        // Only a completed run gets the counts; a throwing run ends the span
+        // without them and is visible through its error record instead.
+        span?.setAttributes({
+          households_due: counts.householdsDue,
+          units_planned: counts.unitsPlanned,
+          units_done: counts.unitsDone,
+          units_failed: counts.unitsFailed,
+          units_skipped: counts.unitsSkipped,
+          jobs_created: counts.jobsCreated,
+          jobs_lost: counts.jobsLost,
+          jobs_auto_done: counts.jobsAutoDone,
+          takeovers_expired: counts.takeoversExpired,
+        });
+      },
+      { run_id: runId },
+    );
     succeeded = true;
   } catch (err) {
     await recordRun(runId, counts, messageOf(err));
