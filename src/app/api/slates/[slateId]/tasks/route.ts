@@ -232,7 +232,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ slateId
       autoIncludeTagIds,
     });
   } catch (err) {
-    error({ err: err }, "Slate tasks GET failed");
+    error({ err: String(err), stack: (err as Error).stack }, "Slate tasks GET failed");
     return NextResponse.json({ error: "Failed to fetch slate tasks" }, { status: 500 });
   }
 }

@@ -114,7 +114,7 @@ async function POST(request: NextRequest) {
 
     return NextResponse.json(slate, { status: 201 });
   } catch (err) {
-    error({ err: err }, "Slates POST failed");
+    error({ err: String(err), stack: (err as Error).stack }, "Slates POST failed");
     return NextResponse.json({ error: "Failed to create slate" }, { status: 500 });
   }
 }

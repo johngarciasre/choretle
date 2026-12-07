@@ -11,6 +11,16 @@ household settings including the destructive points-off reset, the UI, and trans
 ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
 context, not this change set.
 
+**Observability (in progress on `feat/observability`; P0 cleared 7 Dec 2026):** P0 audited every
+server log site against the O3 privacy policy and fixed the violations — no user/household/resource
+ids in log payloads, raw pg errors replaced by the safe `{ err: String(err), stack }` shape (never
+`detail`/`hint`/`where`), the id dropped from the `GenerationError` text, and the client sign-in
+payload log replaced by `summarizeAuthResponse()`. The frozen route-label table (71 route files,
+123 method labels, set-equal to Next's `next.route`), the T2 span policy and the tool pins are in
+`docs/agents/observability-vocabulary.md`. P0 adds 18 tests: the feature branch is at 1124 across
+94 files, green in `America/Los_Angeles` and `Asia/Tokyo`, build clean apart from the three known
+Turbopack warnings. P1–P6 are not started; `production` is untouched.
+
 **Notifications (P0–P3) merged to `main`** at `5035c0f` (fast-forward from `feat/notifications`).
 The plan is archived at `/home/fezzik/.opencode/plan/archive/notifications-plan.md`; the session
 handoff is `docs/agents/archive/notifications/handoff.md`. It closed `next.md` §1's channel

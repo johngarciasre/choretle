@@ -149,7 +149,7 @@ async function POST(request: NextRequest) {
         });
         return response;
       } catch (dbError) {
-        error({ err: dbError }, "[SIGNUP] Database operations failed");
+        error({ err: String(dbError), stack: (dbError as Error).stack }, "[SIGNUP] Database operations failed");
         return NextResponse.json({ error: "Sign up failed" }, { status: 500 });
       }
     }
@@ -219,7 +219,7 @@ async function POST(request: NextRequest) {
         await db.prepare(`update users set updated_at = ? where id = ?`).run(now, userId);
       }
     } catch (dbError) {
-      error({ err: dbError }, "[SIGNUP] Database sync failed");
+      error({ err: String(dbError), stack: (dbError as Error).stack }, "[SIGNUP] Database sync failed");
     }
 
     return NextResponse.json(

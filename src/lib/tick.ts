@@ -159,7 +159,7 @@ export async function runHouseholdDay(
     await ensureSeasonRoll(householdId, tz, localDate);
   } catch (err) {
     logError(
-      { err: messageOf(err), householdId, localDate },
+      { err: messageOf(err), localDate },
       "[tick] season roll failed",
     );
   }
@@ -643,7 +643,6 @@ export async function runTick(now: Date = new Date()): Promise<TickResult> {
       logError(
         {
           err: message,
-          householdId: unit.household_id,
           localDate: unit.local_date,
           attempts: unit.attempts,
           exhausted,
