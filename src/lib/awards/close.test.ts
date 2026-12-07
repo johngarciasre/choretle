@@ -852,13 +852,25 @@ describe("season machinery: notifications published at the roll (S12)", () => {
   });
 });
 
-async function dailySlateWithTask(harness: TestHarness): Promise<string> {
+async function dailySlateWithTask(
+  harness: TestHarness,
+  today: string,
+  tz: string,
+): Promise<string> {
   const slate = await harness.invokeHandler("/api/slates", "POST", {
     name: "Close-test slate",
     frequency: "daily",
     interval: 1,
   });
   expect(slate.status).toBe(201);
+  // `shouldGenerateList` floors eligibility at the slate's *UTC* creation day,
+  // so a slate created after 00:00 UTC is not yet due for the fixture's local
+  // day (west of UTC the local day is still the previous UTC day). Pin it to
+  // local midnight, whose UTC day is <= today in every pinned zone, so the test
+  // does not depend on the machine clock.
+  await getDb()!
+    .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+    .run(startOfLocalDay(today, tz).toISOString(), slate.body.id);
   const task = await harness.invokeHandler("/api/tasks", "POST", { name: "Dishes", points: 2 });
   await harness.invokeHandler(
     "/api/slates/[slateId]/tasks",
@@ -882,7 +894,7 @@ describe("season machinery: tick integration", () => {
     const { householdId } = await signInAndGetHousehold(harness);
     const tz = "America/New_York"; // the fixture pins NY, see fixtures.ts
     const today = todayIn(tz);
-    await dailySlateWithTask(harness);
+    await dailySlateWithTask(harness, today, tz);
 
     // An open period whose `starts_on` is malformed: closing it throws after the
     // update, which rolls the whole transaction back and leaves the period open
