@@ -42,6 +42,9 @@ const SWITCHES: BooleanKey[] = [
   "negativeFromLost",
   "uncompletionPenaltyEnabled",
   "fullForgivenessEnabled",
+  "awardsEnabled",
+  "unicornEnabled",
+  "couponsEnabled",
 ];
 
 const RATES = [
@@ -182,6 +185,12 @@ export function PointsSettingsSection({ householdId, canAuthor }: Props) {
     setSaved(false);
     setSaveError(null);
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
+  };
+
+  const updateSeasonLength = (value: string) => {
+    setSaved(false);
+    setSaveError(null);
+    setDraft((prev) => (prev ? { ...prev, seasonLengthWeeks: value } : prev));
   };
 
   const handlePointsToggle = (next: boolean) => {
@@ -335,6 +344,33 @@ export function PointsSettingsSection({ householdId, canAuthor }: Props) {
                 <p className="mt-1 text-sm text-ink/60">{COPY[key].help}</p>
               </div>
             ))}
+          </div>
+        </div>
+
+        <div className="border-t border-ink/10 pt-4">
+          <h3 className="text-sm font-bold text-ink mb-3">Seasons</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label
+                htmlFor="points-season-length"
+                className="block text-sm font-bold text-ink mb-1"
+              >
+                {COPY.seasonLengthWeeks.label}
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="points-season-length"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={draft.seasonLengthWeeks}
+                  onChange={(e) => updateSeasonLength(e.target.value)}
+                  className="w-24 rounded-xl border-2 border-ink/15 bg-white px-3 py-2 font-bold text-ink focus:border-grape focus:outline-none"
+                />
+                <span className="text-sm font-bold text-ink/60">weeks</span>
+              </div>
+              <p className="mt-1 text-sm text-ink/60">{COPY.seasonLengthWeeks.help}</p>
+            </div>
           </div>
         </div>
       </Card>

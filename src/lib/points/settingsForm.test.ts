@@ -19,7 +19,22 @@ describe("toSettingsDraft", () => {
     const d = toSettingsDraft(DEFAULT_POINTS_SETTINGS);
     expect(d.assignmentFeePct).toBe("25");
     expect(d.selfAssignLossExtraPoints).toBe("1");
+    expect(d.seasonLengthWeeks).toBe("2");
     expect(d.fullForgivenessEnabled).toBe(false);
+  });
+
+  it("carries the four awards settings through the draft", () => {
+    const d = toSettingsDraft({
+      ...DEFAULT_POINTS_SETTINGS,
+      awardsEnabled: false,
+      unicornEnabled: false,
+      couponsEnabled: true,
+      seasonLengthWeeks: 3,
+    });
+    expect(d.awardsEnabled).toBe(false);
+    expect(d.unicornEnabled).toBe(false);
+    expect(d.couponsEnabled).toBe(true);
+    expect(d.seasonLengthWeeks).toBe("3");
   });
 });
 
@@ -64,6 +79,10 @@ describe("buildPointsSettingsPayload", () => {
       uncompletionWorkerPenaltyPct: 25,
       falseVerificationPenaltyPct: 100,
       selfAssignLossExtraPoints: 1,
+      awardsEnabled: true,
+      unicornEnabled: true,
+      couponsEnabled: true,
+      seasonLengthWeeks: 2,
     });
   });
 
@@ -73,6 +92,28 @@ describe("buildPointsSettingsPayload", () => {
     expect(
       buildPointsSettingsPayload(draft({ selfAssignLossExtraPoints: "-1" })).error,
     ).toMatch(/extra/i);
+  });
+
+  it("refuses a season length that is not a whole number of at least 1", () => {
+    for (const bad of ["", "0", "-1", "1.5", "abc"]) {
+      expect(buildPointsSettingsPayload(draft({ seasonLengthWeeks: bad })).error).toMatch(
+        /season length/i,
+      );
+    }
+    expect(
+      buildPointsSettingsPayload(draft({ seasonLengthWeeks: "1" })).payload,
+    ).toHaveProperty("seasonLengthWeeks", 1);
+  });
+
+  it("round-trips the awards switches", () => {
+    const { payload } = buildPointsSettingsPayload(
+      draft({ awardsEnabled: false, unicornEnabled: true, couponsEnabled: false }),
+    );
+    expect(payload).toMatchObject({
+      awardsEnabled: false,
+      unicornEnabled: true,
+      couponsEnabled: false,
+    });
   });
 
   it("carries a points-off state through", () => {

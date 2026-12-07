@@ -20,12 +20,16 @@ export interface PointsSettingsDraft {
   negativeFromLost: boolean;
   uncompletionPenaltyEnabled: boolean;
   fullForgivenessEnabled: boolean;
+  awardsEnabled: boolean;
+  unicornEnabled: boolean;
+  couponsEnabled: boolean;
   assignmentFeePct: string;
   verificationFeePct: string;
   lossPenaltyPct: string;
   uncompletionWorkerPenaltyPct: string;
   falseVerificationPenaltyPct: string;
   selfAssignLossExtraPoints: string;
+  seasonLengthWeeks: string;
 }
 
 export function toSettingsDraft(settings: HouseholdPointsSettings): PointsSettingsDraft {
@@ -40,12 +44,16 @@ export function toSettingsDraft(settings: HouseholdPointsSettings): PointsSettin
     negativeFromLost: settings.negativeFromLost,
     uncompletionPenaltyEnabled: settings.uncompletionPenaltyEnabled,
     fullForgivenessEnabled: settings.fullForgivenessEnabled,
+    awardsEnabled: settings.awardsEnabled,
+    unicornEnabled: settings.unicornEnabled,
+    couponsEnabled: settings.couponsEnabled,
     assignmentFeePct: String(settings.assignmentFeePct),
     verificationFeePct: String(settings.verificationFeePct),
     lossPenaltyPct: String(settings.lossPenaltyPct),
     uncompletionWorkerPenaltyPct: String(settings.uncompletionWorkerPenaltyPct),
     falseVerificationPenaltyPct: String(settings.falseVerificationPenaltyPct),
     selfAssignLossExtraPoints: String(settings.selfAssignLossExtraPoints),
+    seasonLengthWeeks: String(settings.seasonLengthWeeks),
   };
 }
 
@@ -65,6 +73,15 @@ export function parseNonNegativeInt(raw: string): number | null {
   if (!/^\d+$/.test(trimmed)) return null;
   const value = Number(trimmed);
   return Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+/** A positive integer (at least 1), or null when invalid. */
+export function parsePositiveInt(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isInteger(value) && value >= 1 ? value : null;
 }
 
 export interface SettingsPayloadResult {
@@ -100,6 +117,9 @@ export function buildPointsSettingsPayload(
     negativeFromLost: draft.negativeFromLost,
     uncompletionPenaltyEnabled: draft.uncompletionPenaltyEnabled,
     fullForgivenessEnabled: draft.fullForgivenessEnabled,
+    awardsEnabled: draft.awardsEnabled,
+    unicornEnabled: draft.unicornEnabled,
+    couponsEnabled: draft.couponsEnabled,
   };
 
   for (const key of percentKeys) {
@@ -123,6 +143,12 @@ export function buildPointsSettingsPayload(
     return { error: "Self-assign loss extra must be a whole number of 0 or more." };
   }
   payload.selfAssignLossExtraPoints = extra;
+
+  const weeks = parsePositiveInt(draft.seasonLengthWeeks);
+  if (weeks === null) {
+    return { error: "Season length must be a whole number of weeks, at least 1." };
+  }
+  payload.seasonLengthWeeks = weeks;
 
   return { payload };
 }

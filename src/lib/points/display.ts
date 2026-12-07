@@ -142,6 +142,18 @@ export const POINTS_SETTINGS_COPY = {
     label: "Full forgiveness",
     help: "Allow a leader to forgive all of a member's outstanding loss.",
   },
+  awardsEnabled: {
+    label: "Enable awards & seasons",
+    help: "Run seasons and hand out champion, runner-up, third-place and participation awards.",
+  },
+  unicornEnabled: {
+    label: "Award a Unicorn",
+    help: "Give the parent with the most management points each season a Unicorn.",
+  },
+  couponsEnabled: {
+    label: "Issue coupons",
+    help: "Give season winners real coupons they can redeem, such as 30-minute Unicorn Time.",
+  },
 
   negativeBalanceEnabled: {
     label: "Allow negative balances",
@@ -181,6 +193,10 @@ export const POINTS_SETTINGS_COPY = {
   selfAssignLossExtraPoints: {
     label: "Self-assign loss extra",
     help: "Flat extra points charged when someone assigns work to themselves and loses it.",
+  },
+  seasonLengthWeeks: {
+    label: "Season length",
+    help: "How many weeks each season runs. Season 1 starts the day awards were switched on; later seasons start the day after the previous one ends. Minimum 1.",
   },
 
   // Turning points off is destructive: the ledger is deleted and totals reset.
