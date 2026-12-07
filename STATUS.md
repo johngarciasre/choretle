@@ -22,9 +22,8 @@ across 80 files, green in `America/Los_Angeles` and `Asia/Tokyo`; build clean ap
 known warnings). Retention is deferred in `gaps.md`; the open follow-ups from the merge review are
 in `next.md`.
 
-**Seasons & awards P0–P5 is complete on `feat/seasons-awards`**, reviewed phase by phase and
-merged back to the feature branch (`f02afd1` at P5); **not yet merged to `main`** — the plan calls
-for one final whole-branch review, then a human merge. `production` is untouched. It ships the
+**Seasons & awards P0–P5 is complete and final-reviewed on `feat/seasons-awards`** (`e1fabc5`);
+**not yet merged to `main`** — the human merges after review. `production` is untouched. It ships the
 awards schema (`010`–`012`), season window math, the tick close/roll with a frozen
 `award_results` snapshot, participation/podium/Unicorn awards, leader-appreciation and Unicorn
 coupons, the `season_closed`/`coupon_awarded` notifications, `/seasons` live standings and history,
@@ -49,7 +48,7 @@ live documents are:
 
 ## Test suite
 
-**1104 tests across 90 files on `feat/seasons-awards`** (975 / 80 on `main`). Green in the pinned
+**1106 tests across 90 files on `feat/seasons-awards`** (975 / 80 on `main`). Green in the pinned
 `America/Los_Angeles` and in `Asia/Tokyo`. `npm run build` clean apart from three known Turbopack
 warnings (see gaps). The suite runs capped at **4 workers** (`vitest.config.ts`, see AGENTS.md).
 
@@ -105,10 +104,12 @@ any slate/rotation edit (reconcile).
 
 ## Recent history worth keeping
 
-- **Seasons & awards P0–P5** is complete on `feat/seasons-awards` at `f02afd1`, awaiting one
-  final whole-branch review and the human merge to `main`. P0 schema/settings/window, P1
+- **Seasons & awards P0–P5** is complete and final-reviewed on `feat/seasons-awards` at `e1fabc5`,
+  awaiting the human merge to `main`. P0 schema/settings/window, P1
   close/rank/awards/coupons + tick roll, P2 notifications, P3 standings/ceremony, P4
-  certificates/wallet/redemption, P5 demo-season seed + settings UI + docs. The plan is
+  certificates/wallet/redemption, P5 demo-season seed + settings UI + docs. The final review found
+  one cross-phase seam — a member removed after close dropped from the ceremony and dead-linked
+  their certificate — fixed with a regression. The plan is
   `/home/fezzik/.opencode/plan/seasons-awards-plan.md` (not archived).
 - **Points economy P0–P5** is complete, reviewed and merged to `main` at `95deff9`:
   P0 safety, P1 schema/scoring/settings/ledger, P2 completion/loss/fees/penalties/

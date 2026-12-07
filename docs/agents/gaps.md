@@ -138,6 +138,10 @@ is either unproven, or a decision someone made and wrote down.
   standings, ceremony and podium; a certificate is the same ranked material, so it is no looser.
 - **Leader coupons count `assignment_events`, not fees, with no backfill.** One coupon per five
   assignment actions, self-assignments included; events exist from migration 012 forward.
+- **A certificate survives the member leaving the household.** It renders from `award_results`
+  only (S11); the running-balance line is the one live-membership dependency, so a departed member
+  gets the certificate without that line. The ceremony reads the roster with `suspendTenant` for
+  the same reason — the frozen snapshot, not today's membership, decides who was in the season.
 
 ## Points economy — settled behaviours, not bugs
 

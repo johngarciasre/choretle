@@ -112,15 +112,15 @@ P5 leaves these open; the reasons are in `gaps.md`:
   `/home/fezzik/.opencode/plan/archive/points-awards-notifications-stub.md`; external notification
   channels remain the notifications plan's P4.
 
-## 6. Seasons & awards — final review and merge (P0–P5 complete on `feat/seasons-awards`)
+## 6. Seasons & awards — merge and archive (P0–P5 complete on `feat/seasons-awards`)
 
-All five phases are implemented, reviewed and merged back to the feature branch (HEAD at P5).
-What remains is the plan's final step, plus the seams below:
+All five phases are implemented, reviewed, and the whole branch passed its final review (`e1fabc5`).
+What remains is the human merge, plus the seams below:
 
-- **One whole-branch review, then the human merges.** The plan asks for a final review of
-  `feat/seasons-awards` against `main` before the human merge; `production` stays untouched. After
-  the merge (not before) move `/home/fezzik/.opencode/plan/seasons-awards-plan.md` to
-  `plan/archive/` and add the phase map/handoff to `docs/agents/archive/`.
+- **The human merges `feat/seasons-awards` to `main`.** The final whole-branch review is done;
+  `production` stays untouched. After the merge (not before) move
+  `/home/fezzik/.opencode/plan/seasons-awards-plan.md` to `plan/archive/` and add the phase
+  map/handoff to `docs/agents/archive/`.
 - **The certificate gate is the ceremony gate** (`showCompetitive` + `awardsEnabled`). The plan's S8
   names standings, the ceremony and the podium, not the certificate; gating it with them is the
   narrow reading used here. Revisit only if a member should see their own certificate while
