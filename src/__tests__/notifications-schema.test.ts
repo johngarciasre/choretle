@@ -81,6 +81,7 @@ describe("notifications schema (migration 009)", () => {
       "household_id",
       "id",
       "payload",
+      "request_id",
       "type",
     ]);
     expect(await columns("notifications")).toEqual([
@@ -90,6 +91,7 @@ describe("notifications schema (migration 009)", () => {
       "id",
       "read_at",
       "recipient_user_id",
+      "request_id",
     ]);
 
     const payload = await columnInfo("notification_events", "payload");

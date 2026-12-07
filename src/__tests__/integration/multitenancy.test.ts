@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
@@ -270,5 +270,44 @@ describe("Request id", () => {
     const second = await middleware(new NextRequest("http://localhost/api/auth/signout", { method: "POST" }));
 
     expect(first.headers.get("x-request-id")).not.toBe(second.headers.get("x-request-id"));
+  });
+});
+
+describe("Admin surface middleware", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function productionMode(): void {
+    vi.stubEnv("AUTH_MODE", "production");
+    vi.stubEnv("WEBSUDO_SECRET", "");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "");
+  }
+
+  it("lets the superadmin API and the admin requests API through without a Supabase session", async () => {
+    productionMode();
+    for (const path of ["/api/auth/superadmin", "/api/admin/requests"]) {
+      const response = await middleware(new NextRequest(`http://localhost${path}`, { method: "POST" }));
+      expect(response.headers.get("x-middleware-test"), path).toBe("running");
+      expect(response.status, path).not.toBe(307);
+    }
+  });
+
+  it("lets /admin through for a superadmin-session cookie holder", async () => {
+    productionMode();
+    const request = new NextRequest("http://localhost/admin/requests", {
+      headers: { cookie: "superadmin-session=signed-but-unverified-here" },
+    });
+    const response = await middleware(request);
+    expect(response.headers.get("x-middleware-test")).toBe("running");
+    expect(response.status).not.toBe(307);
+  });
+
+  it("still redirects /admin to signin without any credential", async () => {
+    productionMode();
+    const response = await middleware(new NextRequest("http://localhost/admin/requests"));
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toContain("/auth/signin");
   });
 });

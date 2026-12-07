@@ -13,6 +13,7 @@
  * a failure part-way through.
  */
 import { getDb, withTx } from "@/db";
+import { currentRequestId } from "@/db/tenant";
 import { getHouseholdPointsSettings } from "./settings";
 import { categoryForNegativeKind, negativeSourceAllowed } from "./ledger";
 import { allocateCoverageToRow } from "./coverage";
@@ -45,6 +46,8 @@ export interface AwardInput {
   note?: string | null;
   /** The row this one reverses or immediately offsets, when there is exactly one. */
   previousTransactionId?: string | null;
+  /** Correlation id; defaults to the active request/tick scope. */
+  requestId?: string | null;
   now?: string;
 }
 
@@ -73,12 +76,13 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
   const write = async (db: any): Promise<AwardResult> => {
     const ledgerId = `pl-${crypto.randomUUID()}`;
     const createdAt = input.now ?? new Date().toISOString();
+    const requestId = input.requestId ?? currentRequestId() ?? null;
     const created = (await db
       .prepare(
         `INSERT INTO points_ledger
            (id, household_id, user_id, job_id, review_id, kind, points, cycle,
-            actor_id, source, note, previous_transaction_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            actor_id, source, note, previous_transaction_id, created_at, request_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO NOTHING
          RETURNING id, points`,
       )
@@ -96,6 +100,7 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
         input.note ?? null,
         input.previousTransactionId ?? null,
         createdAt,
+        requestId,
       )) as any;
 
     // A unique conflict is a no-op on purpose: the award already exists, so the
@@ -131,8 +136,8 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
           .prepare(
             `INSERT INTO points_ledger
                (id, household_id, user_id, job_id, kind, points, cycle, source, note,
-                previous_transaction_id, created_at)
-             VALUES (?, ?, ?, ?, 'forgiveness', ?, ?, 'auto_forgiveness', ?, ?, ?)`,
+                previous_transaction_id, created_at, request_id)
+             VALUES (?, ?, ?, ?, 'forgiveness', ?, ?, 'auto_forgiveness', ?, ?, ?, ?)`,
           )
           .run(
             forgivenessId,
@@ -144,6 +149,7 @@ export async function awardPoints(input: AwardInput): Promise<AwardResult> {
             `Auto-forgiveness: ${flag} is disabled`,
             created.id,
             createdAt,
+            requestId,
           );
         const refunded = await db
           .prepare(

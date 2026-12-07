@@ -39,6 +39,7 @@
  * UPDATE is what makes that safe.
  */
 import { getDb } from "@/db";
+import { currentRequestId } from "@/db/tenant";
 import { completeJob } from "@/lib/jobCompletion";
 import { awardPoints } from "@/lib/points/award";
 import { verificationFee, resolveJobPoints } from "@/lib/points/score";
@@ -83,6 +84,8 @@ export interface ApplyReviewOptions {
    * internal decision changes the row and the job but pays no fee.
    */
   viaReviewEndpoint?: boolean;
+  /** Correlation id; defaults to the active request/tick scope. */
+  requestId?: string | null;
 }
 
 export interface ApplyReviewResult {
@@ -120,6 +123,7 @@ async function writeHistory(
   details: string,
   actorId: string | null,
   now: string,
+  requestId: string | null,
 ): Promise<void> {
   // `job_history` is RLS-scoped *through* the job, so a row for a job that no
   // longer exists cannot be inserted. Reviews carry no foreign key (§4), and a
@@ -131,9 +135,9 @@ async function writeHistory(
   if (!job) return;
   await db
     .prepare(
-      `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO job_history (id, job_id, action, details, user_id, created_at, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(`jh-${crypto.randomUUID()}`, jobId, action, details, actorId, now);
+    .run(`jh-${crypto.randomUUID()}`, jobId, action, details, actorId, now, requestId);
 }
 
 /**
@@ -168,6 +172,8 @@ export async function applyReview(
 ): Promise<ApplyReviewResult> {
   const db = getDb();
   if (!db) return { review: null, applied: false, changedJobId: null };
+
+  const requestId = options.requestId ?? currentRequestId() ?? null;
 
   // Refuse the unsupported combination before mutating anything. `kind` is
   // immutable for the life of a row, so this read cannot go stale in a way that
@@ -258,6 +264,7 @@ export async function applyReview(
             actorId: options.actorId,
             source: decisionRole,
             note: `Completion ${decision}`,
+            requestId,
           });
         }
       }
@@ -273,6 +280,7 @@ export async function applyReview(
         actorId: options.actorId,
         claimToId: review.requested_by ?? null,
         reason: details,
+        requestId,
       });
       return {
         review,
@@ -291,7 +299,7 @@ export async function applyReview(
           RETURNING id`,
       )
       .get(now, jobId) as any;
-    await writeHistory(db, jobId, action, details, options.actorId, now);
+    await writeHistory(db, jobId, action, details, options.actorId, now, requestId);
     return { review, applied: true, changedJobId: updated ? jobId : null };
   }
 
@@ -303,7 +311,7 @@ export async function applyReview(
         : decision === "cancelled"
           ? "takeover_withdrawn"
           : "takeover_expired";
-    await writeHistory(db, jobId, action, details, options.actorId, now);
+    await writeHistory(db, jobId, action, details, options.actorId, now, requestId);
     return { review, applied: true, changedJobId: null };
   }
 
@@ -377,11 +385,12 @@ export async function applyReview(
       reviewDetails("takeover", "expired", "system", options.reason),
       options.actorId,
       now,
+      requestId,
     );
     return { review: expired ?? review, applied: true, changedJobId: null };
   }
 
-  await writeHistory(db, jobId, "takeover_approved", details, options.actorId, now);
+  await writeHistory(db, jobId, "takeover_approved", details, options.actorId, now, requestId);
   return { review, applied: true, changedJobId: jobId };
 }
 

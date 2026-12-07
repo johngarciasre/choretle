@@ -33,14 +33,26 @@ const PUBLIC_API_ROUTES = [
   // Exact path, not a prefix: "/api/internal" would also pre-authorise
   // "/api/internalanything" and every future route under the tree.
   "/api/internal/tick",
+  // The operator must be able to POST the superadmin password without a Supabase
+  // session. `startsWith` also covers its `/signout` child; the handler decides.
+  "/api/auth/superadmin",
+  // Exact path, not a prefix: the handler re-verifies the superadmin session
+  // itself and 403s otherwise, like `/api/internal/tick`. "/api/admin" would
+  // pre-authorise every future admin route.
+  "/api/admin/requests",
 ];
 
 /**
  * Cookies that identify a PIN session or an enrolled tablet. Middleware runs on
  * the edge and cannot read the sessions table, so their presence only means
  * "let the request through and let the handler decide".
+ *
+ * `superadmin-session` is signed (HMAC) but only the Node handler can verify it;
+ * the edge treats its presence the same way, so the `/admin` page is reachable
+ * to a holder and the route/page still re-verifies. A request with no credential
+ * at all still falls through to the signin redirect below.
  */
-const SESSION_COOKIES = ["cs-kid", "cs-tablet", "cs-device", "__Host-cs-kid", "__Host-cs-tablet", "__Host-cs-device"];
+const SESSION_COOKIES = ["cs-kid", "cs-tablet", "cs-device", "__Host-cs-kid", "__Host-cs-tablet", "__Host-cs-device", "superadmin-session"];
 
 function hasSessionCookie(request: NextRequest): boolean {
   return SESSION_COOKIES.some((name) => !!request.cookies.get(name)?.value);

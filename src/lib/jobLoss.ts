@@ -11,6 +11,7 @@
  * `db`, so the status, history and ledger commit together.
  */
 import { awardPoints } from "@/lib/points/award";
+import { currentRequestId } from "@/db/tenant";
 import { assignmentFee, lossPenalty } from "@/lib/points/score";
 import { getHouseholdPointsSettings } from "@/lib/points/settings";
 
@@ -37,7 +38,9 @@ export async function resolveLostJob(
   jobId: string,
   reason: LossReason,
   now: string = new Date().toISOString(),
+  requestId?: string | null,
 ): Promise<boolean> {
+  const rid = requestId ?? currentRequestId() ?? null;
   const updated = (await db
     .prepare(
       `UPDATE jobs SET status = 'lost', updated_at = ?
@@ -56,10 +59,10 @@ export async function resolveLostJob(
 
   await db
     .prepare(
-      `INSERT INTO job_history (id, job_id, action, details, user_id, created_at)
-       VALUES (?, ?, 'lost', ?, NULL, ?)`,
+      `INSERT INTO job_history (id, job_id, action, details, user_id, created_at, request_id)
+       VALUES (?, ?, 'lost', ?, NULL, ?, ?)`,
     )
-    .run(`jh-${crypto.randomUUID()}`, jobId, reason, now);
+    .run(`jh-${crypto.randomUUID()}`, jobId, reason, now, rid);
 
   if (isPenaltyLossReason(reason)) {
     const list = (await db
@@ -90,6 +93,7 @@ export async function resolveLostJob(
             cycle,
             source: "loss",
             note: `Lost (${reason})`,
+            requestId: rid,
           });
           penaltyLedgerId = award.ledgerId;
         }
@@ -114,6 +118,7 @@ export async function resolveLostJob(
             source: "loss",
             note: `Loss assignment fee (${reason})`,
             previousTransactionId: penaltyLedgerId,
+            requestId: rid,
           });
         }
       }

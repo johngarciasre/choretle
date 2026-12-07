@@ -6,13 +6,13 @@ do not let a route sweep invent a second naming scheme.
 
 ## Route label table (`withRoute` labels)
 
-Every request-path handler under `src/app/**/route.ts` — 71 files
-(70 API + 1 certificate) — and every exported method. The
+Every request-path handler under `src/app/**/route.ts` — 72 files
+(71 API + 1 certificate) — and every exported method. The
 label is exactly `METHOD /path/[segment]`. This is the same string Next emits as
 `next.route`, so P3's route labels and P4's traces share one vocabulary.
 
-Derived mechanically from the files and their exports; **123 entries**
-(122 under `/api`, 1 certificate). The derivation:
+Derived mechanically from the files and their exports; **124 entries**
+(123 under `/api`, 1 certificate). The derivation:
 
 - path = the file's directory relative to `src/app`, with `route` stripped;
 - route groups `(group)` removed (none exist today);
@@ -20,12 +20,15 @@ Derived mechanically from the files and their exports; **123 entries**
   `[file]`, …) — `normalizeAppPath` does not rename them;
 - no catch-all segments exist.
 
+**P2/A3 addition:** `GET /api/admin/requests` is the one entry added after the
+P0 freeze (amendment A3); every other row is unchanged.
+
 Cross-checked against `src/__tests__/api-inventory.ts` (`routeTable()`), which
 walks the same files and parses the same export aliases.
 
-> The table is derived from the tree: 71 `route.ts` files export 123 methods,
-> including `/api/internal/tick`'s bare `POST`. Cross-checked against
-> `src/__tests__/api-inventory.ts` (`routeTable()`).
+> The table is derived from the tree: 72 `route.ts` files export 124 methods,
+> including `/api/internal/tick`'s bare `POST` and `/api/admin/requests`'s bare
+> `GET`. Cross-checked against `src/__tests__/api-inventory.ts` (`routeTable()`).
 
 Next's behaviour, cited:
 
@@ -42,6 +45,7 @@ Next's behaviour, cited:
 
 | Label |
 | --- |
+| `GET /api/admin/requests` |
 | `POST /api/auth/enroll` |
 | `POST /api/auth/enroll/consume` |
 | `DELETE /api/auth/household` |
@@ -168,9 +172,10 @@ Next's behaviour, cited:
 
 ### Route flags for P3
 
-- `/api/internal/tick` is the **only** bare export: `export async function POST`
-  with no `withTenant`. It must stay bare in P3 (its handler is the authority);
-  compose `withRoute` around it without wrapping a tenant.
+- Two bare exports are handler-is-the-authority and carry no `withTenant`:
+  `POST /api/internal/tick` (shared scheduler token) and
+  `GET /api/admin/requests` (signed superadmin cookie). Both must stay bare in
+  P3; compose `withRoute` around them without wrapping a tenant.
 - `/seasons/[id]/certificate/[userId]` has **no `/api` prefix**. Its label is
   `GET /seasons/[id]/certificate/[userId]`, not `/api/...`.
 - Static siblings of `[householdId]` — `join`, `devices`, `links`,

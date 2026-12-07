@@ -12,6 +12,7 @@
  * nothing at all — not the reversals, not the MRU, not the history row.
  */
 import { getDb, withTx } from "@/db";
+import { currentRequestId } from "@/db/tenant";
 import { awardPoints } from "@/lib/points/award";
 import { falseVerificationPenalty, uncompletionWorkerPenalty } from "@/lib/points/score";
 import { getHouseholdPointsSettings } from "@/lib/points/settings";
@@ -26,6 +27,8 @@ export interface UncompleteJobOptions {
    * assignment and verification debits were paid and must be taken back.
    */
   waivePenalty: boolean;
+  /** Correlation id; defaults to the active request/tick scope. */
+  requestId?: string | null;
 }
 
 export interface UncompleteJobResult {
@@ -41,6 +44,8 @@ export async function uncompleteJob(
 ): Promise<UncompleteJobResult> {
   const db = getDb();
   if (!db) return { outcome: "not_found", job: null };
+
+  const requestId = options.requestId ?? currentRequestId() ?? null;
 
   return withTx(async (tx) => {
     const job = (await tx
@@ -98,6 +103,7 @@ export async function uncompleteJob(
         source: "uncompletion",
         note,
         previousTransactionId: row.id,
+        requestId,
       });
     };
 
@@ -166,6 +172,7 @@ export async function uncompleteJob(
           source: "uncompletion",
           note: `Un-completion worker penalty: ${options.reason}`,
           previousTransactionId: work.id,
+          requestId,
         });
         penaltiesApplied = true;
       }
@@ -191,6 +198,7 @@ export async function uncompleteJob(
             source: "uncompletion",
             note: `Un-completion verifier penalty: ${options.reason}`,
             previousTransactionId: verification.id,
+            requestId,
           });
           penaltiesApplied = true;
         }
@@ -222,8 +230,8 @@ export async function uncompleteJob(
           : "no penalties";
     await tx
       .prepare(
-        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at)
-         VALUES (?, ?, 'uncompleted', ?, ?, ?)`,
+        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at, request_id)
+         VALUES (?, ?, 'uncompleted', ?, ?, ?, ?)`,
       )
       .run(
         `jh-${crypto.randomUUID()}`,
@@ -231,6 +239,7 @@ export async function uncompleteJob(
         `${note} (${penaltyState})`,
         options.actorId,
         now,
+        requestId,
       );
 
     return { outcome: "ok" as const, job: updated };

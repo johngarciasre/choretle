@@ -12,6 +12,7 @@
  * two is not required).
  */
 import { getDb } from "@/db";
+import { currentRequestId } from "@/db/tenant";
 import { error as logError, warn as logWarn } from "@/lib/logger.server";
 import { getNotificationDefinition } from "./registry";
 import type { Audience, PublishInput, PublishResult } from "./types";
@@ -73,11 +74,12 @@ export async function publishNotification(input: PublishInput): Promise<PublishR
     const db = getDb();
     const eventId = `nev-${crypto.randomUUID()}`;
     const payload = JSON.stringify(input.payload ?? {});
+    const requestId = input.requestId ?? currentRequestId() ?? null;
     const inserted = await db
       .prepare(
         `INSERT INTO notification_events
-           (id, household_id, type, payload, actor_user_id, dedupe_key)
-         VALUES (?, ?, ?, ?, ?, ?)
+           (id, household_id, type, payload, actor_user_id, dedupe_key, request_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (household_id, dedupe_key) WHERE dedupe_key IS NOT NULL
          DO NOTHING
          RETURNING id`,
@@ -89,6 +91,7 @@ export async function publishNotification(input: PublishInput): Promise<PublishR
         payload,
         input.actorUserId ?? null,
         input.dedupeKey ?? null,
+        requestId,
       );
 
     // No row back means the dedupe key already recorded this fact; the fanout
@@ -99,11 +102,11 @@ export async function publishNotification(input: PublishInput): Promise<PublishR
 
     const fanout = await db
       .prepare(
-        `INSERT INTO notifications (id, event_id, household_id, recipient_user_id)
-         SELECT 'ntf-' || gen_random_uuid(), ?, ?, r.user_id
+        `INSERT INTO notifications (id, event_id, household_id, recipient_user_id, request_id)
+         SELECT 'ntf-' || gen_random_uuid(), ?, ?, r.user_id, ?
            FROM (${recipients.sql}) r`,
       )
-      .run(eventId, input.householdId, ...recipients.params);
+      .run(eventId, input.householdId, requestId, ...recipients.params);
 
     return { published: true, deduped: false, recipients: fanout.rowCount };
   } catch (err) {
