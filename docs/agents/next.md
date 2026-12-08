@@ -3,6 +3,31 @@
 Planning notes. `STATUS.md` says where things stand; this file says what to do next and where the
 seams already are.
 
+## Observability (P0–P6) follow-ups
+
+Shipped on `feat/observability`; none of these blocks the merge. The reasons are in `gaps.md`.
+
+- **Set production sampling.** The rig runs at 100% (`OTEL_TRACES_SAMPLER` unset). At 1000
+  households the operator should set `parentbased_traceidratio` + `OTEL_TRACES_SAMPLER_ARG`
+  (1–10%) per T5 — env only, no code change, documented in `.env.example`.
+- **A committed Grafana dashboard JSON (optional).** P6 added the Helm `prometheus.io/scrape`
+  annotations but shipped no dashboard; a versioned one would make the run reproducible.
+- **Investigate the 50-rps p99 tail (13.86 s during the VU ramp) and the 100/200-rps wall.**
+  Only after evidence, per plan §8 — parallelising units, PgBouncer, etc. are post-evidence
+  decisions; the first baseline is the measured wall, not a regression.
+- **Measure pool-wait at sustained higher rates.** p95 was 0 everywhere, but a transient max of 133
+  appeared at 25 rps; do not conclude the pool is safe until it is measured under a sustained load.
+- **`prom-client` deprecation.** `15.1.3` is pinned per O6 in favour of `@prometheus-io/client`;
+  migrate when upstream settles.
+- **`superadmin-session` expiry/rotation.** The cookie is signed but never expires or rotates; a
+  leaked one is valid until the secret changes.
+- **The `/admin/requests` page has no render test.** It is JSX-reviewed, the same as every other UI
+  surface; the route and `requestForensics` module under it are integration-tested.
+- **Keep `.env.example` current now that it is tracked.** It is the sanitized template
+  (placeholders only) by human decision, 8 Dec 2026; real env files stay ignored.
+- **The load rig is runnable against a cloud target via `BASE_URL`.** Every scenario is
+  `BASE_URL`-parameterized; `docs/LOADTEST.md` has the runbook and the rig variables.
+
 ## 1. Notifications — shipped; the follow-ups below
 
 **P0–P3 shipped on `feat/notifications`, merged to `main` at `5035c0f`.** The plan is archived at
@@ -32,7 +57,8 @@ Open after the merge; none blocks anything. The reasons are in `gaps.md`.
   takeover requested, un-completion, points forgiveness. Each needs a publish call + a test; the bus
   does not change.
 - **No sample notifications in the seed.** The dev bell is empty until real work runs; the seed
-  script's `pg` branch is already untested, so adding rows there was deliberately skipped.
+  script's `pg` branch was unexecuted when this shipped, so adding rows there was deliberately
+  skipped (P5 has since executed the branch; see `gaps.md`).
 - **The UI has no render test.** The bell and `/notifications` page are JSX-reviewed only, same as
   the points UI (see `gaps.md`).
 
@@ -77,7 +103,6 @@ independent axes (authority, credential, PII policy) and the PIN-plus-restricted
 
 ## 3. Cheap correctness wins, if you want a short session
 
-- Prove the tick's `SKIP LOCKED` claim (see `gaps.md`) — a second `pg` connection behind a flag.
 - Fold `/api/schedules/generate` into `/api/schedules/tick` and move its tests.
 - Gate `GET /api/jobs?listId=` on `isRestrictedSession` like the detail route.
 - Add the `restricted_board_scope` control to the household settings page.
@@ -104,8 +129,9 @@ P5 leaves these open; the reasons are in `gaps.md`:
 - **Decide and implement a verification-fee cap.** Per-review fees are uncapped today; loop farming
   is monitored only by the deferred weekly report. Use that report as evidence before choosing a
   rate or cap.
-- **Keep the seed's `pg` branch exercised.** It now seeds the ledger, settings, snapshots and
-  provenance, but only the PGlite path has ever run.
+- **Keep the seed's `pg` branch exercised.** It seeds the ledger, settings, snapshots and
+  provenance; P6 verified it against `postgres:17.12-alpine` (see `gaps.md`), so keep it in the
+  smoke path.
 - **Archive the plan and handoff once merged.** `/home/fezzik/.opencode/plan/points-economy-plan.md`
   is still live; move it to `plan/archive/` and add the phase map to `docs/agents/archive/` after
   the merge, not before.
@@ -131,8 +157,9 @@ the handoff is `docs/agents/archive/seasons-awards/handoff.md`. Nothing below bl
 - **The UI has no render test** (see `gaps.md`); `/seasons`, the ceremony animation, the wallet,
   the `/profile` redirect and the certificate links are JSX-reviewed, while the certificate HTML
   and every data path are asserted by route/unit tests.
-- **The seed's `pg` branch is still unexercised.** The demo seasons (finished S1 + open S2, frozen
-  results, Unicorn coupon) were smoke-tested twice on PGlite only; see §5.
+- **The seed's `pg` branch is now exercised.** P6 ran it against `postgres:17.12-alpine` (see
+  `gaps.md`); before that the demo seasons (finished S1 + open S2, frozen results, Unicorn coupon)
+  were smoke-tested on PGlite only.
 
 ## Out of scope for this codebase, deliberately
 

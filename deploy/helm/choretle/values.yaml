@@ -13,6 +13,14 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
+# Annotations on the app pods. The defaults opt the pod into Prometheus scraping
+# of GET /api/metrics (O8: exposure is the administrator's job, so operators can
+# override or blank these). Traces/logs do not need annotations.
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "3000"
+  prometheus.io/path: "/api/metrics"
+
 domain: choretle.example.com
 
 ingress:

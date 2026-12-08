@@ -3,21 +3,33 @@
 Read this **before planning the next phase**. Nothing here is a regression in shipped behaviour — it
 is either unproven, or a decision someone made and wrote down.
 
+## Verified with evidence (observability P5)
+
+- **The tick's claim protocol under real concurrency (SKIP LOCKED)** — verified 8 Dec 2026. Two app
+  replicas raced 8 forced ticks over 1000 seeded households: `sum(scheduler_runs.units_done)=1000`,
+  every household-day ran exactly once (no duplicates), no `run_units` left `running`, and
+  `jobs_created=0`. The proof is `node deploy/loadtest/verify-tick-storm.mjs` against a fresh seed;
+  the run is `docs/LOADTEST.md` step 6 and the P5c baseline. PGlite still **cannot** prove this (its
+  single serialised connection would pass with the locking clause deleted); the rig's two-replica
+  real-Postgres run is the evidence.
+- **The seed script's `pg` branch** — verified 8 Dec 2026. Executed
+  `AUTH_MODE=dev DATABASE_URL=… node scripts/seed.mjs` against `postgres:17.12-alpine`; it wrote
+  4 demo households / 23 members / 12 slates / 17 tasks / 8 jobs / 66 `points_ledger` rows /
+  8 `award_periods` / 38 `award_results` / 4 coupons. Still true: the seed writes **no** per-job
+  `work` rows, so un-completing a seeded job reverses nothing.
+
 ## Unverified — prove or fix these
 
-- **The tick's claim protocol has no real concurrency test.** PGlite is a single serialised
-  connection, so the "two ticks take different units" case in `src/__tests__/tick.test.ts` would
-  **pass even with `FOR UPDATE SKIP LOCKED` deleted**. Mutual exclusion rests on the SQL being the
-  documented Postgres idiom, not on evidence. Honest fixes: a second `pg` connection behind a flag,
-  or a test asserting the emitted SQL contains the locking clause.
-- **The seed script's `pg` branch was never executed** — only its PGlite path
-  (`PGLITE_PATH=... node scripts/seed.mjs`). No Postgres server was available when it was written.
-  It writes an opening `adjustment` ledger row per member so the ledger sum matches
-  `points_total`, plus `household_points_settings`, job pricing snapshots and review
-  `decision_source`/`decision_role` provenance. It also seeds a **finished season + chained open
-  season per demo household** (frozen `award_results` from real ledger rows in that window, one
-  Unicorn coupon) — again only the PGlite path has run. It writes **no** per-job `work` rows, so an
-  un-completed seeded job reverses nothing; those writes are on the same untested branch.
+- **The `/admin/requests` page is JSX-reviewed only.** Its route and the `requestForensics` module
+  under it are integration-tested; the React page, like every other UI surface, has no render test.
+- **`superadmin-session` is signed but has no expiry or rotation.** A leaked cookie stays valid
+  until `SUPERADMIN_SECRET` changes (or `SUPERADMIN_PASSWORD`, the fallback) — rotation is a manual
+  operator action.
+- **Event-loop lag has no p95.** The PASS criterion says p95 < 100 ms, but prom-client exposes only
+  `p50/p90/p99/max/mean` gauges, so no threshold was tuned. A 2-min @ 10 rps baseline measured p90
+  max **76.35 ms** (under), p99 max **454.03 ms** and `max` **503.32 ms** (over). Measurement only.
+- **Pool-wait p95 was 0 everywhere, but a transient `max` of 133 appeared at 25 rps.** Measure at
+  sustained higher rates before concluding the pool is not a wall.
 - **The points UI is JSX-reviewed only.** The suite has no React environment; components, dark-mode
   behaviour, leaderboard hiding and dialog flows were checked by reading JSX, not by rendering.
 - **The seasons pages, profile wallet and ceremony animation are JSX-reviewed only.** `/seasons`,
@@ -64,6 +76,21 @@ is either unproven, or a decision someone made and wrote down.
 
 ## Deliberately deferred, with the reason
 
+- **The first baseline exposes O13's wall, and optimisation is deferred (plan §8).** At 50 rps p95
+  passed (72.69 ms) but p99 was 3.59 s, over the < 1.5 s target, and 5xx was 2 (two transient
+  container-DNS 500s);
+  100/200 rps saturate (88/38 actual rps, client timeouts, no 5xx). This is the measured wall the
+  rig exists to find, not a regression. Parallelising units, PgBouncer and the tenant-query overhead
+  are post-evidence decisions, deliberately out of this plan.
+- **Vercel metrics limitation (O17).** Logs and traces work on Vercel (its OTel ingestion); the
+  in-process Prometheus registry is per-instance and frozen between requests, so scrape-based
+  metrics do not work there. The scrape model targets the long-running docker/Helm deployment.
+  Documented limitation, not code.
+- **`prom-client@15.1.3` is upstream-deprecated.** It is pinned per O6 in favour of
+  `@prometheus-io/client`; migrate when upstream settles.
+- **No committed Grafana dashboard JSON.** The Helm `prometheus.io/scrape` annotations are added so
+  operators can scrape `/api/metrics`, but there is no dashboard to import; the Prometheus/Grafana
+  capture is per-run and lives under `deploy/loadtest/`.
 - **Notification retention/pruning is not implemented.** `notification_events` and
   `notifications` grow without bound, and the partial dedupe index does not shrink on its own. The
   sweep belongs in the tick (e.g. delete read inbox rows older than ~90 days, then events with no
@@ -117,6 +144,14 @@ is either unproven, or a decision someone made and wrote down.
 
 ## Things that look like bugs but are decisions
 
+- **The rate limiter is per-process, so two replicas have independent buckets.** A user's quota is
+  enforced per instance, not globally; that is the deliberate shape until a shared store is needed.
+- **Turbopack gives the instrumentation and route graphs separate module instances.** Module-level
+  state is not shared across them, which is why `renderMetrics()` collects the process defaults
+  lazily as well as at `register()` — otherwise `/api/metrics` renders a different `Registry` copy
+  and the `choretle_process_*` series vanish. This is a graph-split workaround, not a bug.
+- **`deploy/loadtest/users.json` is plaintext by design and gitignored.** It holds the seeded
+  household ids, profile names and PINs for the rig; never paste it into issues, logs or a review.
 - **A missed day is never backfilled.** Generation targets the household's *current* day (D8); a unit
   left over from an outage is `skipped`, and only the most recent missed *occurrence* is caught up per
   slate. Backfilling would create work retirement immediately loses.

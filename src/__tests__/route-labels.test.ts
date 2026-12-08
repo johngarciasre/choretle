@@ -20,9 +20,7 @@ import { describe, expect, it } from "vitest";
 const ROOT = path.resolve(__dirname, "..", "..");
 const APP_ROOT = path.join(ROOT, "src", "app");
 const VOCABULARY = path.join(ROOT, "docs", "agents", "observability-vocabulary.md");
-const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
-
-type Method = (typeof METHODS)[number];
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
