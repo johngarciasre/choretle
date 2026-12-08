@@ -67,3 +67,6 @@ data/*.db-shm
 
 # Embedded Postgres used for a local demo (PGLITE_PATH=./.demo-pgdata)
 .demo-pgdata/
+
+# Pressure-rig manifest: plaintext PINs and picker tokens by design
+deploy/loadtest/users.json

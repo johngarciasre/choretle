@@ -45,3 +45,4 @@ This is the recommended setup flow for a brand-new family:
 |------|-------------|
 | [How Chores Appear](CHORE_GENERATION.md) | The scheduler, "Generate now", reconcile-on-edit, and how to see it work on a fresh database |
 | [Chore Pipeline Gaps](CHORE_PIPELINE_GAPS.md) | Status of the chore pipeline: what was fixed (generation triggers, honest counts) and what is still open (teams, slate deletion, cross-household sharing, foreign keys) |
+| [Load-test rig](LOADTEST.md) | Seed 1000 households, run the k6 baseline/milestone/burst/spike/soak scenarios, read Prometheus/Grafana/Jaeger, and verify the two-replica tick storm against Postgres |

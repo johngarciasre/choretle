@@ -1,0 +1,144 @@
+# Pressure-rig stack (plan §6 / O10–O14). Not production.
+#
+#   podman compose -f docker-compose.loadtest.yml up -d --build   # or docker compose
+#   podman compose -f docker-compose.loadtest.yml --profile load run --rm k6 run /scripts/baseline.js
+#
+# The app is the *production* image from the root Dockerfile: AUTH_MODE is
+# deliberately absent (never "dev"), SCHEDULER_ENABLED=0 (ticks are forced by
+# tick-storm.js, not automatic), and kid PIN sessions work without Supabase.
+#
+# Host ports are chosen to avoid the existing server on 3000:
+#   app 3100 (single replica) · postgres 5433 · prometheus 9190 · grafana 3101
+#   jaeger UI 16686 / OTLP 4318
+# The app publishes 3100 only for single-replica runs. The scale overlay
+# removes that binding so `--scale app=2` can run; k6 and Prometheus then reach
+# `app:3000` on the compose network. Grafana can stay on 3101 during the scaled
+# run because the app has no host port in that mode.
+
+x-app-env: &app-env
+  NODE_ENV: production
+  # AUTH_MODE is intentionally not set: this must behave like production.
+  DATABASE_URL: postgres://${POSTGRES_USER:-choretle}:${POSTGRES_PASSWORD:-choretle}@postgres:5432/${POSTGRES_DB:-choretle}
+  AUTO_MIGRATE: "0"
+  # Ticks are forced with POST /api/internal/tick, never on a timer.
+  SCHEDULER_ENABLED: "0"
+  SCHEDULER_TOKEN: ${SCHEDULER_TOKEN:-loadtest-scheduler-token}
+  WEBSUDO_SECRET: ${WEBSUDO_SECRET:-loadtest-websudo-secret}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  # P4 tracing → Jaeger all-in-one over OTLP/HTTP.
+  TRACING_ENABLED: "1"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+
+services:
+  postgres:
+    image: docker.io/library/postgres:17.12-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-choretle}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-choretle}
+      POSTGRES_DB: ${POSTGRES_DB:-choretle}
+    ports:
+      - "${LOADTEST_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - choretle-loadtest-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-choretle} -d ${POSTGRES_DB:-choretle}"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build:
+      context: .
+    image: localhost/choretle:observability
+    command: ["node", "scripts/migrate.mjs"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-choretle}:${POSTGRES_PASSWORD:-choretle}@postgres:5432/${POSTGRES_DB:-choretle}
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  app:
+    build:
+      context: .
+    image: localhost/choretle:observability
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+    ports:
+      # Fixed for the normal single-replica runs. Podman's Compose provider does
+      # not accept a published range, so a scaled run layers
+      # docker-compose.loadtest.scale.yml on top, which removes this binding
+      # (k6 and Prometheus use the compose service name `app` on 3000 anyway).
+      - "${LOADTEST_APP_PORT:-3100}:3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # node:20-alpine ships busybox wget; /api/metrics is public and cheap.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/metrics || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  prometheus:
+    image: docker.io/prom/prometheus:v3.16.0
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=6h"
+    volumes:
+      - ./deploy/loadtest/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "${LOADTEST_PROMETHEUS_PORT:-9190}:9090"
+    depends_on:
+      app:
+        condition: service_healthy
+
+  grafana:
+    image: docker.io/grafana/grafana:13.2.7
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-loadtest}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./deploy/loadtest/grafana/provisioning:/etc/grafana/provisioning:ro
+      - choretle-loadtest-grafana:/var/lib/grafana
+    ports:
+      - "${LOADTEST_GRAFANA_PORT:-3101}:3000"
+    depends_on:
+      - prometheus
+
+  jaeger:
+    image: docker.io/jaegertracing/all-in-one:1.76.0
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "${LOADTEST_JAEGER_UI_PORT:-16686}:16686"
+      - "${LOADTEST_JAEGER_OTLP_PORT:-4318}:4318"
+      - "${LOADTEST_JAEGER_OTLP_GRPC_PORT:-4317}:4317"
+
+  k6:
+    image: docker.io/grafana/k6:2.4.0
+    profiles: ["load"]
+    environment:
+      BASE_URL: ${BASE_URL:-http://app:3000}
+      MANIFEST_PATH: ${MANIFEST_PATH:-users.json}
+      SCHEDULER_TOKEN: ${SCHEDULER_TOKEN:-loadtest-scheduler-token}
+    volumes:
+      - ./deploy/loadtest:/scripts:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    # `run` overrides this; keeping a no-op command stops `up` from starting a
+    # loop if someone forgets the profile.
+    command: ["version"]
+
+volumes:
+  choretle-loadtest-postgres:
+  choretle-loadtest-grafana:

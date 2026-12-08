@@ -1,0 +1,12 @@
+# Grafana datasource provisioning for the pressure rig.
+# Prometheus is the server-side view: scrape-time pool gauges, tick duration and
+# process metrics that the k6 client view cannot see.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

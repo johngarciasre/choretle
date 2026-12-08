@@ -1,0 +1,19 @@
+# Prometheus for the pressure rig (plan §6 / O10). 5s scrape, matching the
+# PASS-criteria look at pool-wait, event-loop-adjacent process gauges and tick
+# duration.
+#
+# `dns_sd_configs` returns every A record for the compose service `app`, so a
+# `--scale app=2` tick storm is scraped replica-by-replica instead of only the
+# first container behind the DNS name.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: choretle
+    metrics_path: /api/metrics
+    dns_sd_configs:
+      - names:
+          - app
+        type: A
+        port: 3000

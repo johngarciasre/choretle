@@ -11,7 +11,7 @@ household settings including the destructive points-off reset, the UI, and trans
 ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
 context, not this change set.
 
-**Observability (in progress on `feat/observability`; P0–P4 cleared 7 Dec 2026):** P0 audited every
+**Observability (in progress on `feat/observability`; P0–P5 cleared 8 Dec 2026):** P0 audited every
 server log site against the O3 privacy policy and fixed the violations — no user/household/resource
 ids in log payloads, raw pg errors replaced by the safe `{ err: String(err), stack }` shape (never
 `detail`/`hint`/`where`), the id dropped from the `GenerationError` text, and the client sign-in
@@ -26,23 +26,33 @@ every insert stamps `currentRequestId()`, with tick work stamping `tick:<runId>`
 cookie is now HMAC-signed (`SUPERADMIN_SECRET`, falling back to `SUPERADMIN_PASSWORD`), the auth
 route is reachable in production, and `GET /api/admin/requests` + `/admin/requests` resolve a
 request id (or a member) to rows and names on the owner connection, gated by that signed cookie.
-P4 adds OpenTelemetry tracing: `registerOTel` with the pg instrumentation, nodejs-guarded and opt-in
-(`TRACING_ENABLED=1`, inert under vitest and `next build`), layered on Next's own request/handler
-spans; a `withSpan` helper (no-op when off, ended in `finally`, nested parent/child); a
-`choretle.tick` → `choretle.household-day` waterfall carrying only `run_id`, `unit_id`, the local
-date and outcome counts; and a pino mixin that stamps `traceId`/`spanId` on every line with an active
-span. The A6 OTel pins and the accepted peer conflict are in `.npmrc`/the plan. P3 adds Prometheus
-metrics on a dedicated `prom-client` registry: `withRoute` wraps all 125 route
+P3 adds Prometheus metrics on a dedicated `prom-client` registry: `withRoute` wraps all 125 route
 exports with the frozen labels (no pathnames), the pg/PGlite drivers time every query as
 `tenant|owner|tx`, the pg pool exposes scrape-time gauges, the tick records duration/outcome/
 in-flight series, `GET /api/metrics` is public on an exact middleware path, and `choretle_process_*`
-defaults are collected behind the nodejs guard. The route-label table is 125 labels (the P2 admin
-route and P3 metrics route are the post-P0 additions); the T2 span policy and tool pins are in
-`docs/agents/observability-vocabulary.md`. Reviewers' gates: P0 1124/94, P1 1139/98, P2 1181/104,
-P3 1198/108 plus two review-fix cases targeted (the review caught a type-only build break that the
-suite cannot see; the final build is green), P4 1211/109 plus one review-fix case targeted, all
-green in `America/Los_Angeles` and `Asia/Tokyo`; build clean apart from the three known Turbopack
-warnings. P5–P6 are not started; `production` is untouched.
+defaults are collected behind the nodejs guard. P4 adds OpenTelemetry tracing: `registerOTel` with
+the pg instrumentation, nodejs-guarded and opt-in (`TRACING_ENABLED=1`, inert under vitest and
+`next build`), layered on Next's own request/handler spans; a `withSpan` helper (no-op when off,
+ended in `finally`, nested parent/child); a `choretle.tick` → `choretle.household-day` waterfall
+carrying only `run_id`, `unit_id`, the local date and outcome counts; and a pino mixin that stamps
+`traceId`/`spanId` on every line with an active span. The A6 OTel pins and the accepted peer
+conflict are in `.npmrc`/the plan. P5 builds the pressure rig: `scripts/loadseed.mjs` (1000
+households / 3,999 members / 7,499 jobs / 1,000 picker sessions in ~27 s on real Postgres,
+idempotent and non-destructive; the demo seed's `pg` branch was also executed once), the
+`deploy/loadtest/` k6 scenarios plus the pinned Prometheus/Grafana/Jaeger/k6 compose stack, and
+`docs/LOADTEST.md` with the first baseline. Baseline (one replica, two for the storm): 50 rps p95
+72.7 ms PASS, p99 3.59 s FAIL, error 0.01%, two transient container-DNS 5xx; 100/200 rps saturate
+(88/38 actual rps, client timeouts, no 5xx); 30-min soak flat (RSS 128→189 MiB, 0 errors, pool-wait
+p95 0); tick storm on two replicas: 1,000 household-days done exactly once, no duplicates,
+`jobs_created=0`, ~5.45 s per replica. The rig exposed and P5 fixed a production-only bug:
+Turbopack's separate instrumentation/route graphs gave `collectDefaultMetrics` a different `Registry`
+from `/api/metrics`; `renderMetrics()` now collects lazily (regression-tested). The route-label
+table is 125 labels (the P2 admin route and P3 metrics route are the post-P0 additions); the T2
+span policy and tool pins are in `docs/agents/observability-vocabulary.md`. Reviewers' gates: P0
+1124/94, P1 1139/98, P2 1181/104, P3 1198/108 plus review-fix cases, P4 1211/109 plus one
+review-fix case, P5 1213/109, all green in `America/Los_Angeles` and `Asia/Tokyo`; build clean
+apart from the three known Turbopack warnings. P6 (evidence + docs + final whole-branch review) is
+not started; `production` is untouched.
 
 **Notifications (P0–P3) merged to `main`** at `5035c0f` (fast-forward from `feat/notifications`).
 The plan is archived at `/home/fezzik/.opencode/plan/archive/notifications-plan.md`; the session
