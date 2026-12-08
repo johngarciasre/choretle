@@ -239,7 +239,15 @@ export function tickFinished(): void {
 
 let processMetricsCollected = false;
 
-/** Idempotent: `register()` may run again under HMR. */
+/**
+ * Idempotent: `register()` may run again under HMR.
+ *
+ * Turbopack compiles the instrumentation graph and the server/route graph as
+ * **separate module instances**, so this module (and its `registry`) exists
+ * once per graph. `register()` only populates the instrumentation copy; the
+ * `/api/metrics` route renders the route copy. That is why `renderMetrics()`
+ * also calls this lazily — do not remove either call by "simplification".
+ */
 export function collectProcessMetrics(): void {
   if (processMetricsCollected) return;
   processMetricsCollected = true;
@@ -251,8 +259,16 @@ export function resetMetrics(): void {
   registry.resetMetrics();
 }
 
-/** Exposition body + content type for `GET /api/metrics`. */
-export function renderMetrics(): Promise<string> {
+/**
+ * Exposition body + content type for `GET /api/metrics`.
+ *
+ * Collect the process defaults here as well as in `register()`: the
+ * instrumentation and route graphs get different module instances (see
+ * `collectProcessMetrics`), and this is the registry the route actually
+ * renders. Idempotent and cheap.
+ */
+export async function renderMetrics(): Promise<string> {
+  collectProcessMetrics();
   return registry.metrics();
 }
 

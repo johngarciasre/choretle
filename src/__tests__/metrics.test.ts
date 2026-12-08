@@ -14,6 +14,7 @@ import { poisonQuery } from "./helpers/o3Logs";
 import {
   dbQueryDuration,
   registry,
+  renderMetrics,
   resetMetrics,
   tickDuration,
   tickInFlight,
@@ -35,11 +36,25 @@ describe("GET /api/metrics", () => {
     expect(first.headers["content-type"]).toContain("text/plain");
     expect(first.headers["content-type"]).toContain("version=0.0.4");
     expect(first.body).toContain("choretle_http_requests_total");
+    // The serving registry must hold the process defaults itself. register()
+    // runs in a different Turbopack graph/module instance, so its collection
+    // alone leaves this registry empty — `renderMetrics()` collects lazily.
+    expect(first.body).toContain("choretle_process_");
 
     // The route is itself wrapped with `withRoute`, so the *next* scrape sees
     // the labelled series this first call produced.
     const second = await harness.invokeHandler("/api/metrics");
     expect(second.body).toContain('route="GET /api/metrics"');
+  });
+
+  it("renderMetrics lazily collects process defaults on the serving registry", async () => {
+    resetMetrics();
+
+    const body = await renderMetrics();
+    expect(body).toContain("choretle_process_");
+
+    const names = registry.getMetricsAsArray().map((metric) => metric.name);
+    expect(names.some((name) => name.startsWith("choretle_process_"))).toBe(true);
   });
 
   it("resetMetrics isolates series between cases", async () => {

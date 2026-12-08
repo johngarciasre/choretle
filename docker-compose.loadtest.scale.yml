@@ -1,0 +1,12 @@
+# Compose overlay for the two-replica tick storm.
+#
+#   docker compose -f docker-compose.loadtest.yml -f docker-compose.loadtest.scale.yml \
+#     up -d --scale app=2 app prometheus jaeger
+#
+# A fixed host port cannot be published twice, so the scaled app does not bind a
+# host port at all. k6 and Prometheus reach the replicas through the compose
+# service name `app` on port 3000 (DNS round-robin / A records). Use the main
+# file alone for normal single-replica scenarios.
+services:
+  app:
+    ports: !reset []
