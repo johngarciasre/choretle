@@ -211,8 +211,8 @@ attached to a span even though the in-process result needs it.
 | `prom-client` | `15.1.3` | P3 |
 | `@vercel/otel` | `2.3.0` | P4 |
 | `@opentelemetry/api` | `1.10.0` | P4 |
-| `@opentelemetry/instrumentation-pg` | `0.79.1` | P4 |
-| k6 (docker image) | `v2.4.0` | P5 |
+| `@opentelemetry/instrumentation-pg` | `0.76.0` | P4 |
+| k6 (docker image) | `2.4.0` | P5 |
 
 No `package.json` change in P0.
 
