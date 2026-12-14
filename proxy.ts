@@ -177,7 +177,7 @@ function nextWithAuth(request: NextRequest, auth: AuthHeaders): NextResponse {
   });
 }
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const requestUrl = new URL(request.url);
   const pathname = requestUrl.pathname;
 

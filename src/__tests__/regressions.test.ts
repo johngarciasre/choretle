@@ -6,7 +6,7 @@ import { resetDb, getDb } from "@/db";
 import { verifyAuth } from "@/lib/auth";
 import * as dbService from "@/lib/db/service";
 import { getDevUserFromRequest } from "@/lib/dev-auth";
-import { middleware } from "../../middleware";
+import { proxy } from "../../proxy";
 
 /** A request the way Next hands it to a route after middleware forwarding. */
 function headerRequest(userId: string, householdId = ""): NextRequest {
@@ -177,7 +177,7 @@ describe("audit regressions", () => {
       headers: { cookie: `webserversudo-session=${cookie}` },
     });
 
-    const response = await middleware(request);
+    const response = await proxy(request);
     expect(response.status).toBe(307);
     expect(response.headers.get("location")).toContain("/auth/signin");
     // Redirect responses still carry the minted request id for correlation.
