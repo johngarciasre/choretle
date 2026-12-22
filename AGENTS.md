@@ -61,6 +61,7 @@ A **day is a `YYYY-MM-DD` string**, never a `Date` cast to a date:
 npm run dev          # dev server
 npm run build        # production build (expect 3 known Turbopack edge warnings — see STATUS)
 npm run test:run     # the gate; TZ=Asia/Tokyo npm run test:run also
+npx vitest run --coverage  # V8 coverage; report in coverage/ (gitignored)
 npm run db:migrate   # needs DATABASE_URL
 node scripts/seed.mjs  # seed a dev database (PGLITE_PATH=... for a scratch file)
 ```
@@ -78,7 +79,9 @@ cap is the durable fix for that.
 - `src/lib/jobCompletion.ts` is the single implementation of "done" and the only place points are
   awarded.
 - Tests: integration tests drive real route handlers through `TestHarness` (PGlite); unit tests sit
-  beside the module. `resetDb()` between cases. Build dates from `todayIn(zone)` /
+  beside the module (`.test.ts`); component render tests live in `src/__tests__/ui/` (`.test.tsx`)
+  and opt in per file with `// @vitest-environment happy-dom` + Testing Library — the global
+  environment stays `node`. `resetDb()` between cases. Build dates from `todayIn(zone)` /
   `addDaysToLocalDate`, never from the machine clock.
 - **No new code without a test that fails without it.**
 

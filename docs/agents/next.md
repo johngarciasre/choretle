@@ -5,7 +5,8 @@ seams already are.
 
 ## Observability (P0–P6) follow-ups
 
-Shipped on `feat/observability`; none of these blocks the merge. The reasons are in `gaps.md`.
+Shipped on `feat/observability`, merged to `main` at `ae7bf8e`; none of these blocks anything. The
+reasons are in `gaps.md`.
 
 - **Set production sampling.** The rig runs at 100% (`OTEL_TRACES_SAMPLER` unset). At 1000
   households the operator should set `parentbased_traceidratio` + `OTEL_TRACES_SAMPLER_ARG`
@@ -21,8 +22,9 @@ Shipped on `feat/observability`; none of these blocks the merge. The reasons are
   migrate when upstream settles.
 - **`superadmin-session` expiry/rotation.** The cookie is signed but never expires or rotates; a
   leaked one is valid until the secret changes.
-- **The `/admin/requests` page has no render test.** It is JSX-reviewed, the same as every other UI
-  surface; the route and `requestForensics` module under it are integration-tested.
+- **The `/admin/requests` page has no render test.** It is JSX-reviewed; the route and
+  `requestForensics` module under it are integration-tested. The component render harness now exists
+  (`src/__tests__/ui/`, happy-dom + Testing Library) but does not cover this page.
 - **Keep `.env.example` current now that it is tracked.** It is the sanitized template
   (placeholders only) by human decision, 8 Dec 2026; real env files stay ignored.
 - **The load rig is runnable against a cloud target via `BASE_URL`.** Every scenario is
@@ -59,8 +61,9 @@ Open after the merge; none blocks anything. The reasons are in `gaps.md`.
 - **No sample notifications in the seed.** The dev bell is empty until real work runs; the seed
   script's `pg` branch was unexecuted when this shipped, so adding rows there was deliberately
   skipped (P5 has since executed the branch; see `gaps.md`).
-- **The UI has no render test.** The bell and `/notifications` page are JSX-reviewed only, same as
-  the points UI (see `gaps.md`).
+- **The UI has partial render coverage.** `NotificationsBell` has a render test
+  (`src/__tests__/ui/notifications-bell.test.tsx`); the `/notifications` page and the bell's 60s poll
+  still have no render test (see `gaps.md`).
 
 ### Carried out of the merge review (6 Dec 2026)
 
@@ -74,11 +77,12 @@ the first is the one most likely to bite a user.
   specified, but the two surfaces behave differently and it reads as a bug.
 - **`notifications/inbox.ts` and `relativeTime.ts` have no direct tests.** The route is covered
   end-to-end; these two modules are not.
-- **The page/JSX side still has no render test** (see above). The `under_review` button logic was
-  extracted to `completionReviewActions()` in `src/lib/reviewCopy.ts` so it *is* testable, and the job
-  page's load states live in `src/lib/jobLoadState.ts` for the same reason — but the React wiring
-  between those and the DOM is review-by-reading. A component-test harness is the real fix and has
-  not been built.
+- **The `/notifications` page and job-page action wiring still have no render test** (see above).
+  The `under_review` button logic was extracted to `completionReviewActions()` in
+  `src/lib/reviewCopy.ts` so it *is* testable, and the job page's load states live in
+  `src/lib/jobLoadState.ts` for the same reason — but the React wiring between those and the DOM is
+  still review-by-reading. A component-test harness now exists (`src/__tests__/ui/`, per-file
+  `// @vitest-environment happy-dom` + Testing Library); extend it to these surfaces.
 - **`git log` note:** the four demo-session commits were rebased after their first review, so the
   earlier `.reviews/` report for `feat/notifications` describes a superseded version of the
   review-button fix (it recommended Send Back; §6 makes Withdraw correct). Read the code, not that
@@ -106,6 +110,15 @@ independent axes (authority, credential, PII policy) and the PIN-plus-restricted
 - Fold `/api/schedules/generate` into `/api/schedules/tick` and move its tests.
 - Gate `GET /api/jobs?listId=` on `isRestrictedSession` like the detail route.
 - Add the `restricted_board_scope` control to the household settings page.
+
+## 3b. UAT hardening follow-ups (merged at `3293ed3`)
+
+- **Extend the component render harness** (`src/__tests__/ui/`, per-file happy-dom + Testing
+  Library) to the untested UI surfaces: points, seasons/ceremony/wallet, the `/notifications` page
+  and its 60s poll, `/admin/requests`, and the job-page review actions.
+- **Coverage baseline is measured, not enforced.** `npx vitest run --coverage`
+  (`@vitest/coverage-v8`) reports 77.85% statements / 70.70% branches / 80.90% functions / 81.52%
+  lines; add an npm script and thresholds once the team agrees on the floor.
 
 ## 4. Review queue follow-ups (after P5)
 
@@ -154,9 +167,10 @@ the handoff is `docs/agents/archive/seasons-awards/handoff.md`. Nothing below bl
   names standings, the ceremony and the podium, not the certificate; gating it with them is the
   narrow reading used here. Revisit only if a member should see their own certificate while
   competitive surfaces are off.
-- **The UI has no render test** (see `gaps.md`); `/seasons`, the ceremony animation, the wallet,
-  the `/profile` redirect and the certificate links are JSX-reviewed, while the certificate HTML
-  and every data path are asserted by route/unit tests.
+- **The UI has no render tests yet** (see `gaps.md`); `/seasons`, the ceremony animation, the
+  wallet, the `/profile` redirect and the certificate links are JSX-reviewed, while the certificate
+  HTML and every data path are asserted by route/unit tests. The new component render harness does
+  not cover these surfaces yet.
 - **The seed's `pg` branch is now exercised.** P6 ran it against `postgres:17.12-alpine` (see
   `gaps.md`); before that the demo seasons (finished S1 + open S2, frozen results, Unicorn coupon)
   were smoke-tested on PGlite only.

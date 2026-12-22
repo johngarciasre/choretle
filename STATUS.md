@@ -2,6 +2,19 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
+**UAT hardening merged to `main` at `3293ed3` (22 Dec 2026).** It fixes websudo cookie verification
+(split the signed payload at the *last* dot so emails in the JSON do not truncate it; validate the
+payload and 64-hex signature shape; await the membership DB lookup), adds integration tests for auth
+profiles, household invites/photo deletion, member PINs and websudo, and adds the first React
+component render tests (sign-in page, household access panel, notifications bell) using per-file
+`// @vitest-environment happy-dom` + Testing Library while the global environment stays `node`.
+Vitest now discovers `.test.{ts,tsx}`, pins `AUTH_MODE=dev` in `vitest.config.ts` (production-mode
+cases stub it explicitly), and `@vitest/coverage-v8` is installed for `npx vitest run --coverage`
+(report in `coverage/`, gitignored). The suite is **1254 tests across 116 files**, green in
+`America/Los_Angeles` and `Asia/Tokyo`; `npm run build` is clean apart from the three known
+Turbopack warnings. Coverage baseline: **77.85% statements, 70.70% branches, 80.90% functions,
+81.52% lines**. `production` is untouched.
+
 **As of 5 Dec 2026 (UTC):** the points economy **P0–P5 is complete, reviewed and merged to `main`**
 (`95deff9`); `production` is untouched. It ships the
 ledger as the source of truth (`points_total` is a cache rebuilt from it), optional points with
@@ -11,7 +24,7 @@ household settings including the destructive points-off reset, the UI, and trans
 ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
 context, not this change set.
 
-**Observability (complete on `feat/observability`; P0–P6 done and the whole-branch final review cleared 8 Dec 2026, ready for the human to merge):** P0 audited
+**Observability (P0–P6 complete, whole-branch final review cleared 8 Dec 2026, merged to `main` at `ae7bf8e`):** P0 audited
 every server log site against the O3 privacy policy and fixed the violations — no
 user/household/resource ids in log payloads, raw pg errors replaced by the safe
 `{ err: String(err), stack }` shape (never `detail`/`hint`/`where`), the id dropped from the
@@ -66,7 +79,7 @@ in `docs/agents/observability-vocabulary.md`. Reviewers' gates: P0 1124/94, P1 1
 1181/104, P3 1198/108 plus review-fix cases, P4 1211/109 plus one review-fix case, P5 1213/109,
 P6 docs-only (no code, no new tests), all green in `America/Los_Angeles` and `Asia/Tokyo`; build
 clean apart from the three known Turbopack warnings. The final test count on the branch is
-**1213/109**. The branch is ready for the human to merge; `production` is untouched.
+**1213/109** on the branch at merge time. `production` is untouched.
 
 **Notifications (P0–P3) merged to `main`** at `5035c0f` (fast-forward from `feat/notifications`).
 The plan is archived at `/home/fezzik/.opencode/plan/archive/notifications-plan.md`; the session
@@ -107,13 +120,20 @@ live documents are:
 
 ## Test suite
 
-**1106 tests across 90 files on `main`.** Green in the pinned
+**1254 tests across 116 files on `main` (`3293ed3`).** Green in the pinned
 `America/Los_Angeles` and in `Asia/Tokyo`. `npm run build` clean apart from three known Turbopack
 warnings (see gaps). The suite runs capped at **4 workers** (`vitest.config.ts`, see AGENTS.md).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
 rotation, scoring, transitions, streaks, the day boundary, backlog split, season windows/standings,
-certificate rendering).
+certificate rendering); component render tests live in `src/__tests__/ui/` and opt in per file with
+`// @vitest-environment happy-dom` + Testing Library (the global environment stays `node`). The
+three component tests cover the sign-in page, `HouseholdAccessPanel` (add member / set PIN) and
+`NotificationsBell`.
+
+Coverage runs via `npx vitest run --coverage` (`@vitest/coverage-v8`; text/html report in
+`coverage/`, gitignored). Latest baseline: **77.85% statements, 70.70% branches, 80.90% functions,
+81.52% lines**.
 
 ## How chore generation works, in one screen
 
@@ -163,6 +183,12 @@ any slate/rotation edit (reconcile).
 
 ## Recent history worth keeping
 
+- **UAT test hardening** merged to `main` at `3293ed3` (22 Dec 2026): websudo cookie parsing fix
+  (last-dot split, payload/hash validation, awaited DB lookup), auth-profile / household-admin /
+  member-PIN / websudo integration tests, the first three component render tests and the
+  happy-dom + Testing Library setup, `.test.{ts,tsx}` discovery, `AUTH_MODE=dev` pinning, and
+  `@vitest/coverage-v8` with the first coverage baseline (1254 tests / 116 files; see the header).
+- **Observability P0–P6** merged to `main` at `ae7bf8e` (8 Dec 2026); branch gate count 1213/109.
 - **Seasons & awards P0–P5** is complete, final-reviewed and merged to `main` at `defacc2`:
   P0 schema/settings/window, P1 close/rank/awards/coupons + tick roll, P2 notifications, P3
   standings/ceremony, P4 certificates/wallet/redemption, P5 demo-season seed + settings UI + docs.

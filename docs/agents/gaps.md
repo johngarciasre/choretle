@@ -20,8 +20,9 @@ is either unproven, or a decision someone made and wrote down.
 
 ## Unverified — prove or fix these
 
-- **The `/admin/requests` page is JSX-reviewed only.** Its route and the `requestForensics` module
-  under it are integration-tested; the React page, like every other UI surface, has no render test.
+- **The `/admin/requests` page is still JSX-reviewed only.** Its route and the `requestForensics`
+  module under it are integration-tested, but the React page is not covered by the component render
+  harness (`src/__tests__/ui/`, per-file happy-dom + Testing Library).
 - **`superadmin-session` is signed but has no expiry or rotation.** A leaked cookie stays valid
   until `SUPERADMIN_SECRET` changes (or `SUPERADMIN_PASSWORD`, the fallback) — rotation is a manual
   operator action.
@@ -30,12 +31,14 @@ is either unproven, or a decision someone made and wrote down.
   max **76.35 ms** (under), p99 max **454.03 ms** and `max` **503.32 ms** (over). Measurement only.
 - **Pool-wait p95 was 0 everywhere, but a transient `max` of 133 appeared at 25 rps.** Measure at
   sustained higher rates before concluding the pool is not a wall.
-- **The points UI is JSX-reviewed only.** The suite has no React environment; components, dark-mode
-  behaviour, leaderboard hiding and dialog flows were checked by reading JSX, not by rendering.
-- **The seasons pages, profile wallet and ceremony animation are JSX-reviewed only.** `/seasons`,
+- **The points UI has no render tests.** The suite now has a per-file happy-dom + Testing Library
+  harness (`src/__tests__/ui/`), but the points components, dark-mode behaviour, leaderboard hiding
+  and dialog flows are still checked by reading JSX, not by rendering.
+- **The seasons pages, profile wallet and ceremony animation have no render tests.** `/seasons`,
   `/seasons/[id]/ceremony` (podium heights, replay, canvas-confetti, mobile layout), the certificate
   links, the `/profile` redirect and the coupon wallet buttons were checked by reading JSX and by
-  `next build`, not by rendering; the plan says so. Their data paths are covered by
+  `next build`, not by rendering; the new component harness does not cover them yet. Their data paths
+  are covered by
   `standings.test.ts`, `certificate.test.ts`, `coupons.test.ts` and the `TestHarness` route tests,
   which is where a regression would show. The certificate itself is server-rendered HTML and *is*
   asserted end-to-end.
@@ -63,9 +66,10 @@ is either unproven, or a decision someone made and wrote down.
   contradiction was resolved on 1 Dec 2026: `UNTOUCHED` ignores the three non-moving takeover
   history actions. Details in `docs/agents/archive/ownership-reviews/handoff.md`.
 
-- **The notifications UI is JSX-reviewed only.** `NotificationsBell`, the `/notifications` page and
-  the bell's 60s poll have no React environment to render in; the route beneath them is
-  integration-tested, the components are not.
+- **The notifications UI is only partly render-tested.** `NotificationsBell` now has a render test
+  (`src/__tests__/ui/notifications-bell.test.tsx`) covering the unread badge, dropdown, optimistic
+  read-marking and navigation; the `/notifications` page and the bell's 60s poll still have no
+  render test. The route beneath them is integration-tested.
 - **The notifications seed is absent.** `scripts/seed.mjs` writes no sample `notification_events` /
   `notifications`, so a freshly seeded dev bell is empty until the tick auto-approves something.
 - **Plan §4's "a pool job cannot reach `under_review`" is wrong; the code is right.** The legacy
