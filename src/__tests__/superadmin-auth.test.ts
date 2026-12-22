@@ -108,6 +108,23 @@ describe("superadmin route", () => {
     });
   });
 
+  it("POST signout clears the superadmin cookie", async () => {
+    const harness = new TestHarness();
+    const res = await harness.invokeHandler(
+      "/api/auth/superadmin/signout",
+      "POST",
+      {},
+      undefined,
+      { cookie: "superadmin-session=signed-value" },
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+    const setCookie = res.headers["set-cookie"] ?? "";
+    expect(setCookie).toContain("superadmin-session=;");
+    expect(setCookie.toLowerCase()).toContain("httponly");
+  });
+
   it("GET reports unauthenticated for a tampered cookie", async () => {
     const harness = new TestHarness();
     const post = await harness.invokeHandler("/api/auth/superadmin", "POST", {

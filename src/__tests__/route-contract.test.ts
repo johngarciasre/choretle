@@ -18,6 +18,23 @@ describe("client/API contract", () => {
     expect(calls.length).toBeGreaterThan(30);
   });
 
+  it("sees calls made through local helpers and URL variables", () => {
+    // Regression for the scanner's former blind spot: a literal-only fetch
+    // regex missed helper wrappers (`post(url, body, "DELETE")`) and URLs held
+    // in local variables (`const endpoint = ...`). Those routes shipped
+    // untested and unnoticed when they 405'd.
+    const labels = calls.map((call) => {
+      const route = resolveRoute(call, routes);
+      const path = route ? route.segments.join("/") : call.segments.join("/");
+      return `${call.method} /api/${path}`;
+    });
+    expect(labels).toContain("POST /api/auth/signin");
+    expect(labels).toContain("POST /api/auth/signup");
+    expect(labels).toContain("POST /api/household/members/[userId]/pin");
+    expect(labels).toContain("DELETE /api/household/join/[code]");
+    expect(labels).toContain("POST /api/auth/superadmin");
+  });
+
   it("every client call hits an existing route with the right method", () => {
     const broken = calls.flatMap((call) => {
       const route = resolveRoute(call, routes);

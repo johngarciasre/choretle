@@ -38,18 +38,24 @@ function verifyWebsudo(cookieValue?: string): WebsudoPayload | null {
   if (!cookieValue) return null;
 
   try {
-    const [json, hash] = cookieValue.split(".");
-    if (!json || !hash) return null;
+    // Split at the *last* dot: the JSON payload routinely contains dots (an
+    // email address like `parent@example.com`), so `split(".")` truncates the
+    // JSON and every real elevation cookie fails verification.
+    const separator = cookieValue.lastIndexOf(".");
+    if (separator <= 0) return null;
+    const json = cookieValue.slice(0, separator);
+    const hash = cookieValue.slice(separator + 1);
+    if (!json || !/^[0-9a-f]{64}$/i.test(hash)) return null;
 
     const payload: WebsudoPayload = JSON.parse(json);
-    
-    // Check expiration
-    if (Date.now() > payload.exp) return null;
+    if (!payload || typeof payload !== "object") return null;
+    if (typeof payload.userId !== "string" || !payload.userId) return null;
+    if (typeof payload.exp !== "number" || Date.now() > payload.exp) return null;
 
     // Verify signature
     const secret = process.env.WEBSUDO_SECRET;
     if (!secret) {
-    error("[websudo] WEBSUDO_SECRET is not configured. Aborting.");
+      error("[websudo] WEBSUDO_SECRET is not configured. Aborting.");
       throw new Error("WEBSUDO_SECRET environment variable must be set");
     }
     const expectedHash = crypto.createHmac("sha256", secret).update(json).digest("hex");
@@ -114,9 +120,10 @@ async function POST(request: NextRequest) {
   }
 
   // Only a parent/admin may elevate. Role comes from our users table.
-  const rawDb = getDb();
-  const dbUser = rawDb?.prepare(`SELECT role FROM memberships WHERE user_id = ?`).get(session.user.id) as any;
-  if (!dbUser || !["parent", "admin"].includes(dbUser.role)) {
+  const dbUser = (await getDb()
+    .prepare(`SELECT role FROM memberships WHERE user_id = ?`)
+    .get(session.user.id)) as { role?: string } | undefined;
+  if (!dbUser || !["parent", "admin"].includes(dbUser.role ?? "")) {
     return NextResponse.json({ error: "Parent access required" }, { status: 403 });
   }
 

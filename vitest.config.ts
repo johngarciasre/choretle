@@ -10,7 +10,7 @@ export default defineConfig({
     environment: "node",
     globals: true,
     sequence: { concurrent: false },
-    include: ["**/*.test.ts"],
+    include: ["**/*.test.{ts,tsx}"],
     // Four workers, by request. Kept in the config rather than passed as a flag
     // so `npm run test:run`, `test:tz:*` and any bare `npx vitest` all honour it.
     // This host's default worker count also drives PGlite `resetDb` into hook
@@ -28,6 +28,11 @@ export default defineConfig({
     env: {
       TZ: process.env.TZ || "America/Los_Angeles",
       TZ_PIN: process.env.TZ ? "override" : "default",
+      // The route/integration harness signs in through the dev-auth path. Pin
+      // the mode here so a clean checkout can run `npm run test:run` without
+      // relying on a shell export or a developer's `.env.local`; production-
+      // mode cases opt in explicitly with `vi.stubEnv("AUTH_MODE", "production")`.
+      AUTH_MODE: "dev",
     },
     exclude: [
       "**/node_modules/**",
