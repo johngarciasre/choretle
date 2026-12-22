@@ -3,12 +3,38 @@
 Planning notes. `STATUS.md` says where things stand; this file says what to do next and where the
 seams already are.
 
-## 1. Auto-approval digest — absorbed by the notifications plan
+## Observability (P0–P6) follow-ups
 
-**This section is no longer standalone work.** The notifications plan
-(`/home/fezzik/.opencode/plan/notifications-plan.md`) owns it as **P3**, and answers the channel
-question: the **in-app inbox** now, external delivery later (P4, its own design pass). The audience
-resolves to **leaders** for now.
+Shipped on `feat/observability`; none of these blocks the merge. The reasons are in `gaps.md`.
+
+- **Set production sampling.** The rig runs at 100% (`OTEL_TRACES_SAMPLER` unset). At 1000
+  households the operator should set `parentbased_traceidratio` + `OTEL_TRACES_SAMPLER_ARG`
+  (1–10%) per T5 — env only, no code change, documented in `.env.example`.
+- **A committed Grafana dashboard JSON (optional).** P6 added the Helm `prometheus.io/scrape`
+  annotations but shipped no dashboard; a versioned one would make the run reproducible.
+- **Investigate the 50-rps p99 tail (13.86 s during the VU ramp) and the 100/200-rps wall.**
+  Only after evidence, per plan §8 — parallelising units, PgBouncer, etc. are post-evidence
+  decisions; the first baseline is the measured wall, not a regression.
+- **Measure pool-wait at sustained higher rates.** p95 was 0 everywhere, but a transient max of 133
+  appeared at 25 rps; do not conclude the pool is safe until it is measured under a sustained load.
+- **`prom-client` deprecation.** `15.1.3` is pinned per O6 in favour of `@prometheus-io/client`;
+  migrate when upstream settles.
+- **`superadmin-session` expiry/rotation.** The cookie is signed but never expires or rotates; a
+  leaked one is valid until the secret changes.
+- **The `/admin/requests` page has no render test.** It is JSX-reviewed, the same as every other UI
+  surface; the route and `requestForensics` module under it are integration-tested.
+- **Keep `.env.example` current now that it is tracked.** It is the sanitized template
+  (placeholders only) by human decision, 8 Dec 2026; real env files stay ignored.
+- **The load rig is runnable against a cloud target via `BASE_URL`.** Every scenario is
+  `BASE_URL`-parameterized; `docs/LOADTEST.md` has the runbook and the rig variables.
+
+## 1. Notifications — shipped; the follow-ups below
+
+**P0–P3 shipped on `feat/notifications`, merged to `main` at `5035c0f`.** The plan is archived at
+`/home/fezzik/.opencode/plan/archive/notifications-plan.md`; the session handoff is
+`docs/agents/archive/notifications/handoff.md`. It answered the channel question: the **in-app
+inbox** now. **P4 (external delivery) was closed out unbuilt** on 6 Dec 2026 and remains its own
+design pass; its sketch is archived-plan §6. The digest audience resolves to **leaders**.
 
 The delivery mechanism it rides on:
 
@@ -19,24 +45,27 @@ The delivery mechanism it rides on:
 - The bus is P0's `src/lib/notifications/notify.ts` → `publishNotification()`; the digest is one
   publish call at tick end, deduped per local date.
 
-### Notifications follow-ups (P0–P3 shipped on `feat/notifications`)
+### Notifications follow-ups (P0–P3 merged at `5035c0f`)
 
-Open when the human merge happens; none blocks the merge. The reasons are in `gaps.md`.
+Open after the merge; none blocks anything. The reasons are in `gaps.md`.
 
-- **P4 is a separate design pass, not started.** `notification_deliveries` outbox, webpush/chat
-  adapters, and per-user channel preferences. The event/inbox split exists to make that additive.
+- **P4 is a separate design pass, not started, and was closed out with the plan** (6 Dec 2026).
+  `notification_deliveries` outbox, webpush/chat adapters, and per-user channel preferences are
+  sketched in the archived plan §6; none of it is approved work yet. The event/inbox split exists
+  to make it additive.
 - **Later producers are one call each, none promised:** review decided, chore assigned, chore lost,
   takeover requested, un-completion, points forgiveness. Each needs a publish call + a test; the bus
   does not change.
 - **No sample notifications in the seed.** The dev bell is empty until real work runs; the seed
-  script's `pg` branch is already untested, so adding rows there was deliberately skipped.
+  script's `pg` branch was unexecuted when this shipped, so adding rows there was deliberately
+  skipped (P5 has since executed the branch; see `gaps.md`).
 - **The UI has no render test.** The bell and `/notifications` page are JSX-reviewed only, same as
   the points UI (see `gaps.md`).
 
 ### Carried out of the merge review (6 Dec 2026)
 
-Found reviewing `feat/notifications` before the merge to `main`. None blocked it; the first is the
-one most likely to bite a user.
+Found reviewing `feat/notifications` before it merged to `main` (now `5035c0f`). None blocked it;
+the first is the one most likely to bite a user.
 
 - **The bell hides itself for up to 60s on a transient fetch error** (`NotificationsBell`). A blip
   makes the whole bell vanish rather than showing a stale count or a quiet retry. Worth a retry and
@@ -74,7 +103,6 @@ independent axes (authority, credential, PII policy) and the PIN-plus-restricted
 
 ## 3. Cheap correctness wins, if you want a short session
 
-- Prove the tick's `SKIP LOCKED` claim (see `gaps.md`) — a second `pg` connection behind a flag.
 - Fold `/api/schedules/generate` into `/api/schedules/tick` and move its tests.
 - Gate `GET /api/jobs?listId=` on `isRestrictedSession` like the detail route.
 - Add the `restricted_board_scope` control to the household settings page.
@@ -101,8 +129,9 @@ P5 leaves these open; the reasons are in `gaps.md`:
 - **Decide and implement a verification-fee cap.** Per-review fees are uncapped today; loop farming
   is monitored only by the deferred weekly report. Use that report as evidence before choosing a
   rate or cap.
-- **Keep the seed's `pg` branch exercised.** It now seeds the ledger, settings, snapshots and
-  provenance, but only the PGlite path has ever run.
+- **Keep the seed's `pg` branch exercised.** It seeds the ledger, settings, snapshots and
+  provenance; P6 verified it against `postgres:17.12-alpine` (see `gaps.md`), so keep it in the
+  smoke path.
 - **Archive the plan and handoff once merged.** `/home/fezzik/.opencode/plan/points-economy-plan.md`
   is still live; move it to `plan/archive/` and add the phase map to `docs/agents/archive/` after
   the merge, not before.
@@ -128,14 +157,15 @@ the handoff is `docs/agents/archive/seasons-awards/handoff.md`. Nothing below bl
 - **The UI has no render test** (see `gaps.md`); `/seasons`, the ceremony animation, the wallet,
   the `/profile` redirect and the certificate links are JSX-reviewed, while the certificate HTML
   and every data path are asserted by route/unit tests.
-- **The seed's `pg` branch is still unexercised.** The demo seasons (finished S1 + open S2, frozen
-  results, Unicorn coupon) were smoke-tested twice on PGlite only; see §5.
+- **The seed's `pg` branch is now exercised.** P6 ran it against `postgres:17.12-alpine` (see
+  `gaps.md`); before that the demo seasons (finished S1 + open S2, frozen results, Unicorn coupon)
+  were smoke-tested on PGlite only.
 
 ## Out of scope for this codebase, deliberately
 
 Teams, swap meet integration, slate deletion/archival, foreign keys. They each need their own design
 pass; do not fold them into a planning session for the above.
 
-Notifications are **not** in this list any more: the notifications plan owns the in-app inbox
-(P0–P3) and defers external channels to its own P4 design pass. Do not start P4 from a planning
-session for anything above.
+External notification channels are **not** in this list: the in-app inbox shipped (notifications
+P0–P3) and P4 external channels was closed out unbuilt. It needs its own design pass; do not fold
+it into a planning session for the above.

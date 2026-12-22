@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
@@ -126,5 +127,5 @@ async function GET(request: NextRequest) {
 // POST let any adult name anyone as reviewer. There is no POST here on purpose,
 // and the review queue page only reads (GET).
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/reviews", withTenant(GET));
 export { GET_impl as GET };

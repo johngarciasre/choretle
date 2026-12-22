@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseMiddlewareClient } from "@/lib/supabase";
 import { DEV_COOKIE_NAME, setDevSessionCookie, verifyDevSession } from "@/lib/dev-auth";
@@ -111,7 +112,7 @@ async function POST(request: NextRequest) {
         await db.prepare(`update users set updated_at = ? where id = ?`).run(now, userId);
       }
     } catch (dbError) {
-      error({ err: dbError }, "[SIGNIN] Database sync failed");
+      error({ err: String(dbError), stack: (dbError as Error).stack }, "[SIGNIN] Database sync failed");
     }
 
     return NextResponse.json({
@@ -171,7 +172,7 @@ async function GET(request: NextRequest) {
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/auth/signin", withTenant(GET));
 export { GET_impl as GET };
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/auth/signin", withTenant(POST));
 export { POST_impl as POST };

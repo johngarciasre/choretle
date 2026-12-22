@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import crypto from "crypto";
@@ -175,7 +176,7 @@ async function GET(request: NextRequest) {
   });
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/auth/websudo", withTenant(GET));
 export { GET_impl as GET };
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/auth/websudo", withTenant(POST));
 export { POST_impl as POST };

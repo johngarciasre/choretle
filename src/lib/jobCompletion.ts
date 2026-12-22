@@ -19,6 +19,7 @@
  * still only one writer; see the note on that call for why it cannot recurse.
  */
 import { getDb } from "@/db";
+import { currentRequestId } from "@/db/tenant";
 import { awardPoints } from "@/lib/points/award";
 import { assignmentFee } from "@/lib/points/score";
 import { priceForUser } from "@/lib/points/pricing";
@@ -57,6 +58,8 @@ export interface CompleteJobOptions {
    * fall back to `actorId`, or an approver would be paid for someone else's work.
    */
   claimToId?: string | null;
+  /** Correlation id; defaults to the active request/tick scope. */
+  requestId?: string | null;
 }
 
 export async function completeJob(
@@ -73,6 +76,8 @@ export async function completeJob(
 
   const db = getDb();
   if (!db) return { job: null, firstCompletion: false, pointsAwarded: 0 };
+
+  const requestId = options.requestId ?? currentRequestId() ?? null;
 
   const before = await db.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
   if (!before) return { job: null, firstCompletion: false, pointsAwarded: 0 };
@@ -135,7 +140,6 @@ export async function completeJob(
 
     if (!claimTarget) {
       logError(
-        { jobId },
         "[jobCompletion] refusing to complete an unassigned job with nobody to pay",
       );
       return { job: before, firstCompletion: false, pointsAwarded: 0 };
@@ -203,13 +207,13 @@ export async function completeJob(
     await resolvePendingReviewsForCompletedJob(jobId);
   } catch (err) {
     logError(
-      { err: String(err), stack: (err as Error).stack, jobId },
+      { err: String(err), stack: (err as Error).stack },
       "[jobCompletion] O7 cleanup failed; completion still pays, pending reviews remain",
     );
   }
 
   await db.prepare(
-    `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO job_history (id, job_id, action, details, user_id, created_at, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     `jh-${crypto.randomUUID()}`,
     jobId,
@@ -219,6 +223,7 @@ export async function completeJob(
       : `Status changed from ${before.status} to done`),
     options.actorId ?? null,
     now,
+    requestId,
   );
 
   let pointsAwarded = 0;
@@ -235,6 +240,7 @@ export async function completeJob(
         actorId: options.actorId ?? null,
         source: options.auto ? "auto_approval" : "completion",
         note: `Completed ${updated.name ?? jobId}`,
+        requestId,
       });
       pointsAwarded = workAward.pointsAwarded;
 
@@ -257,6 +263,7 @@ export async function completeJob(
             source: "completion",
             note: `Assignment fee for ${updated.name ?? jobId}`,
             previousTransactionId: workAward.ledgerId,
+            requestId,
           });
         }
       }

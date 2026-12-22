@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseMiddlewareClient } from "@/lib/supabase";
 import { verifyDevSession, DEV_COOKIE_NAME } from "@/lib/dev-auth";
@@ -97,7 +98,7 @@ async function POST(request: NextRequest) {
 
     return clearSessionCookies(response);
   } catch (e) {
-    error("Sign out failed", { err: e });
+    error("Sign out failed", { err: String(e), stack: (e as Error).stack });
     
     return NextResponse.json(
       { 
@@ -161,12 +162,12 @@ async function GET(request: NextRequest) {
 
     return NextResponse.json({ authenticated: false });
   } catch (e) {
-    error("Sign out GET failed", { err: e });
+    error("Sign out GET failed", { err: String(e), stack: (e as Error).stack });
     return NextResponse.json({ authenticated: false, error: "Failed to check session" }, { status: 500 });
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/auth/signout", withTenant(GET));
 export { GET_impl as GET };
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/auth/signout", withTenant(POST));
 export { POST_impl as POST };

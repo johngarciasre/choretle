@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, addHouseholdMember, addUserWithoutHousehold } from "./fixtures";
-import { middleware } from "../../../middleware";
+import { proxy } from "../../../proxy";
 import { createDevSession, signDevSession } from "@/lib/dev-auth";
 
 /** Sign in an account that exists but belongs to no household. */
@@ -187,7 +187,7 @@ describe("Identity headers", () => {
       headers: { "x-user-id": "victim", "x-household-id": "victim-household", "x-role": "parent" },
     });
 
-    const response = await middleware(request);
+    const response = await proxy(request);
     const overrides = (response.headers.get("x-middleware-override-headers") || "").toLowerCase();
 
     expect(response.headers.get("x-middleware-test")).toBe("running");
@@ -202,7 +202,7 @@ describe("Identity headers", () => {
       headers: { cookie: `dev-session=${cookie}` },
     });
 
-    const response = await middleware(request);
+    const response = await proxy(request);
     const overrides = (response.headers.get("x-middleware-override-headers") || "").toLowerCase();
 
     expect(overrides).toContain("x-user-id");
@@ -215,12 +215,99 @@ describe("Identity headers", () => {
       headers: { cookie: `dev-session=${cookie}`, "x-user-id": "victim" },
     });
 
-    const response = await middleware(request);
+    const response = await proxy(request);
     const overrides = (response.headers.get("x-middleware-override-headers") || "").toLowerCase();
 
     // Session user wins; the forged header is replaced, not honoured.
     expect(response.headers.get("x-middleware-test")).toBe("running");
     expect(response.headers.get("x-middleware-request-x-user-id")).not.toBe("victim");
     expect(overrides).toContain("x-user-id");
+  });
+});
+
+describe("Request id", () => {
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  it("mints and forwards x-request-id on a public path", async () => {
+    const request = new NextRequest("http://localhost/api/auth/signout", { method: "POST" });
+    const response = await proxy(request);
+
+    const echoed = response.headers.get("x-request-id");
+    const forwarded = response.headers.get("x-middleware-request-x-request-id");
+
+    expect(echoed).toMatch(UUID);
+    expect(forwarded).toBe(echoed);
+  });
+
+  it("mints and forwards x-request-id on a protected path", async () => {
+    const cookie = await signDevSession(createDevSession());
+    const request = new NextRequest("http://localhost/api/tasks", {
+      headers: { cookie: `dev-session=${cookie}` },
+    });
+    const response = await proxy(request);
+
+    const echoed = response.headers.get("x-request-id");
+    const forwarded = response.headers.get("x-middleware-request-x-request-id");
+
+    expect(echoed).toMatch(UUID);
+    expect(forwarded).toBe(echoed);
+  });
+
+  it("replaces a client-supplied x-request-id instead of honouring it", async () => {
+    const request = new NextRequest("http://localhost/api/auth/signout", {
+      method: "POST",
+      headers: { "x-request-id": "client-forged-id" },
+    });
+    const response = await proxy(request);
+
+    expect(response.headers.get("x-request-id")).not.toBe("client-forged-id");
+    expect(response.headers.get("x-request-id")).toMatch(UUID);
+    expect(response.headers.get("x-middleware-request-x-request-id")).not.toBe("client-forged-id");
+  });
+
+  it("gives two calls different ids", async () => {
+    const first = await proxy(new NextRequest("http://localhost/api/auth/signout", { method: "POST" }));
+    const second = await proxy(new NextRequest("http://localhost/api/auth/signout", { method: "POST" }));
+
+    expect(first.headers.get("x-request-id")).not.toBe(second.headers.get("x-request-id"));
+  });
+});
+
+describe("Admin surface middleware", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function productionMode(): void {
+    vi.stubEnv("AUTH_MODE", "production");
+    vi.stubEnv("WEBSUDO_SECRET", "");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "");
+  }
+
+  it("lets the superadmin API and the admin requests API through without a Supabase session", async () => {
+    productionMode();
+    for (const path of ["/api/auth/superadmin", "/api/admin/requests"]) {
+      const response = await proxy(new NextRequest(`http://localhost${path}`, { method: "POST" }));
+      expect(response.headers.get("x-middleware-test"), path).toBe("running");
+      expect(response.status, path).not.toBe(307);
+    }
+  });
+
+  it("lets /admin through for a superadmin-session cookie holder", async () => {
+    productionMode();
+    const request = new NextRequest("http://localhost/admin/requests", {
+      headers: { cookie: "superadmin-session=signed-but-unverified-here" },
+    });
+    const response = await proxy(request);
+    expect(response.headers.get("x-middleware-test")).toBe("running");
+    expect(response.status).not.toBe(307);
+  });
+
+  it("still redirects /admin to signin without any credential", async () => {
+    productionMode();
+    const response = await proxy(new NextRequest("http://localhost/admin/requests"));
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toContain("/auth/signin");
   });
 });

@@ -1,6 +1,8 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
+import { currentRequestId } from "@/db/tenant";
 import { error } from "@/lib/logger.server";
 import { type AuthResult, canApprove, canAuthor, isRestrictedSession, verifyAuth } from "@/lib/auth";
 import { seesHouseholdBoard } from "@/lib/boardScope";
@@ -222,8 +224,8 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
         return NextResponse.json({ error: "This chore has already been grabbed." }, { status: 409 });
       }
       await rawDb.prepare(
-        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, 'claimed', ?, ?, ?)`
-      ).run(`jh-${crypto.randomUUID()}`, jobId, "Grabbed from the open pool", authResult.userId, now);
+        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at, request_id) VALUES (?, ?, 'claimed', ?, ?, ?, ?)`
+      ).run(`jh-${crypto.randomUUID()}`, jobId, "Grabbed from the open pool", authResult.userId, now, currentRequestId());
       const grabbed = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(jobId) as any;
       return NextResponse.json({ success: true, job: await jobPayload(grabbed) });
     }
@@ -346,13 +348,14 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
       const nameOf = (id: string | null) =>
         id ? ((owners.find((row) => row.id === id)?.name as string) ?? id) : "nobody";
       await rawDb.prepare(
-        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, 'reassigned', ?, ?, ?)`
+        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at, request_id) VALUES (?, ?, 'reassigned', ?, ?, ?, ?)`
       ).run(
         `jh-${crypto.randomUUID()}`,
         jobId,
         `Reassigned from ${nameOf(job.assigned_to)} to ${nameOf(assignedTo)}`,
         authResult.userId,
         now,
+        currentRequestId(),
       );
 
       // O7's counterpart on the direct path: a pending takeover would otherwise
@@ -449,8 +452,8 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
 
     if (status !== job.status) {
       await rawDb.prepare(
-        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(`jh-${crypto.randomUUID()}`, jobId, `status_${job.status}_to_${status}`, `Status changed from ${job.status} to ${status}`, authResult.userId, now);
+        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(`jh-${crypto.randomUUID()}`, jobId, `status_${job.status}_to_${status}`, `Status changed from ${job.status} to ${status}`, authResult.userId, now, currentRequestId());
     }
 
     // Submitting work puts one completion review in the queue (P1, §6). The
@@ -463,10 +466,10 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ jobId: 
     // into a 500 — the status UPDATE has no guard of its own.
     if (status === "under_review") {
       await rawDb.prepare(
-        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, status, created_at, updated_at)
-         VALUES (?, ?, ?, 'completion', ?, 'pending', ?, ?)
+        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, status, created_at, updated_at, request_id)
+         VALUES (?, ?, ?, 'completion', ?, 'pending', ?, ?, ?)
          ON CONFLICT DO NOTHING`
-      ).run(`rev-${crypto.randomUUID()}`, jobList.household_id, jobId, authResult.userId, now, now);
+      ).run(`rev-${crypto.randomUUID()}`, jobList.household_id, jobId, authResult.userId, now, now, currentRequestId());
     }
 
     return NextResponse.json({
@@ -517,9 +520,9 @@ async function POST(request: NextRequest, { params }: { params: Promise<{ jobId:
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/jobs/[jobId]", withTenant(GET));
 export { GET_impl as GET };
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/jobs/[jobId]", withTenant(POST));
 export { POST_impl as POST };
-const PUT_impl = withTenant(PUT);
+const PUT_impl = withRoute("PUT /api/jobs/[jobId]", withTenant(PUT));
 export { PUT_impl as PUT };

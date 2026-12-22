@@ -19,6 +19,8 @@ export const APP_DB_ROLE = "choretle_app";
 
 interface Store {
   householdId: string | null;
+  /** The correlation id minted by middleware; null outside a request/tick. */
+  requestId: string | null;
   cache: Map<string, unknown>;
 }
 
@@ -29,16 +31,56 @@ export function currentTenant(): string | null {
 }
 
 /**
- * Run `fn` with every statement scoped to `householdId`. Nested calls keep the
- * outermost household.
+ * The request id for the active request or tick. The only correlation key the
+ * logs carry (O3), so it is what every record-table insert stamps (O15).
  */
-export function runWithTenant<T>(householdId: string, fn: () => Promise<T>): Promise<T> {
+export function currentRequestId(): string | null {
+  return storage.getStore()?.requestId ?? null;
+}
+
+/**
+ * Run `fn` with every statement scoped to `householdId`, optionally carrying
+ * the caller's request id. Nested calls keep the outermost household and, unless
+ * a new id is given, the request id already in the scope.
+ */
+export function runWithTenant<T>(
+  householdId: string,
+  fn: () => Promise<T>,
+  requestId?: string | null,
+): Promise<T> {
   const existing = storage.getStore();
   if (existing) {
-    if (!existing.householdId) existing.householdId = householdId;
-    return fn();
+    // Enter a child scope so a request-id override is restored when `fn`
+    // returns. The household inheritance is unchanged: the outermost household
+    // wins, otherwise the one passed here. The cache is shared, not copied.
+    return storage.run(
+      {
+        householdId: existing.householdId || householdId,
+        requestId: requestId != null ? requestId : existing.requestId,
+        cache: existing.cache,
+      },
+      fn,
+    );
   }
-  return storage.run({ householdId, cache: new Map() }, fn);
+  return storage.run({ householdId, requestId: requestId ?? null, cache: new Map() }, fn);
+}
+
+/**
+ * Enter a request-id-only scope: no household, so statements run as the table
+ * owner exactly as `runTick` runs today. Used by the tick to stamp every write
+ * it makes (`tick:<runId>`) without threading the id through each writer.
+ *
+ * Nested calls inherit the enclosing household and share its cache, but run in a
+ * child scope so the outer request id is restored when `fn` returns.
+ */
+export function runWithRequestId<T>(requestId: string, fn: () => Promise<T>): Promise<T> {
+  const existing = storage.getStore();
+  return storage.run(
+    existing
+      ? { ...existing, requestId }
+      : { householdId: null, requestId, cache: new Map() },
+    fn,
+  );
 }
 
 /**

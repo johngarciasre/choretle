@@ -4,7 +4,7 @@ FROM node:20-alpine AS builder
 WORKDIR /app
 
 # Postgres is the only data layer now, so no native build toolchain is needed.
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 RUN npm ci 2>&1
 
 COPY . .
@@ -21,7 +21,7 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 RUN npm ci --omit=dev 2>&1 && rm -rf /root/.npm /root/.cache
 
 # Built output plus what the runtime needs to read at start-up: SQL migrations

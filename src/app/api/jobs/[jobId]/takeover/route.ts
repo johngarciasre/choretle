@@ -1,6 +1,8 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
+import { currentRequestId } from "@/db/tenant";
 import { error } from "@/lib/logger.server";
 import { isRestrictedSession, verifyAuth } from "@/lib/auth";
 import { seesHouseholdBoard } from "@/lib/boardScope";
@@ -85,8 +87,8 @@ async function POST(request: NextRequest, { params }: { params: Promise<{ jobId:
     // pass the pre-check, and only the one whose INSERT commits returns a row.
     const created = (await rawDb
       .prepare(
-        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, from_assignee, to_assignee, status, expires_at, created_at, updated_at)
-         VALUES (?, ?, ?, 'takeover', ?, ?, ?, 'pending', ?, ?, ?)
+        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, from_assignee, to_assignee, status, expires_at, created_at, updated_at, request_id)
+         VALUES (?, ?, ?, 'takeover', ?, ?, ?, 'pending', ?, ?, ?, ?)
          ON CONFLICT DO NOTHING
          RETURNING *`,
       )
@@ -100,6 +102,7 @@ async function POST(request: NextRequest, { params }: { params: Promise<{ jobId:
         takeoverExpiresAt(now),
         now,
         now,
+        currentRequestId(),
       )) as any;
     if (!created) {
       return NextResponse.json(
@@ -115,5 +118,5 @@ async function POST(request: NextRequest, { params }: { params: Promise<{ jobId:
   }
 }
 
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/jobs/[jobId]/takeover", withTenant(POST));
 export { POST_impl as POST };

@@ -1,6 +1,8 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
+import { currentRequestId } from "@/db/tenant";
 import { error } from "@/lib/logger.server";
 import { verifyAuth, canAuthor, canApprove, isRestrictedSession } from "@/lib/auth";
 import { canTransition } from "@/lib/jobStatus";
@@ -350,7 +352,7 @@ async function PUT(request: NextRequest) {
     // a legacy submission has no completion review.
     if (body.status !== job.status) {
       await rawDb.prepare(
-        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO job_history (id, job_id, action, details, user_id, created_at, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)`
       ).run(
         `jh-${crypto.randomUUID()}`,
         body.id,
@@ -358,6 +360,7 @@ async function PUT(request: NextRequest) {
         `Status changed from ${job.status} to ${body.status}`,
         auth.userId,
         now,
+        currentRequestId(),
       );
     }
 
@@ -366,10 +369,10 @@ async function PUT(request: NextRequest) {
     // `ON CONFLICT DO NOTHING` mirrors the job route's resubmission guard.
     if (body.status === "under_review") {
       await rawDb.prepare(
-        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, status, created_at, updated_at)
-         VALUES (?, ?, ?, 'completion', ?, 'pending', ?, ?)
+        `INSERT INTO reviews (id, household_id, job_id, kind, requested_by, status, created_at, updated_at, request_id)
+         VALUES (?, ?, ?, 'completion', ?, 'pending', ?, ?, ?)
          ON CONFLICT DO NOTHING`,
-      ).run(`rev-${crypto.randomUUID()}`, job.household_id, body.id, auth.userId, now, now);
+      ).run(`rev-${crypto.randomUUID()}`, job.household_id, body.id, auth.userId, now, now, currentRequestId());
     }
 
     const updated = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(body.id) as any;
@@ -411,11 +414,11 @@ async function DELETE(request: NextRequest) {
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/jobs", withTenant(GET));
 export { GET_impl as GET };
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/jobs", withTenant(POST));
 export { POST_impl as POST };
-const PUT_impl = withTenant(PUT);
+const PUT_impl = withRoute("PUT /api/jobs", withTenant(PUT));
 export { PUT_impl as PUT };
-const DELETE_impl = withTenant(DELETE);
+const DELETE_impl = withRoute("DELETE /api/jobs", withTenant(DELETE));
 export { DELETE_impl as DELETE };

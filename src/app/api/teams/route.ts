@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
@@ -118,11 +119,11 @@ async function DELETE(request: NextRequest) {
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/teams", withTenant(GET));
 export { GET_impl as GET };
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/teams", withTenant(POST));
 export { POST_impl as POST };
-const PUT_impl = withTenant(PUT);
+const PUT_impl = withRoute("PUT /api/teams", withTenant(PUT));
 export { PUT_impl as PUT };
-const DELETE_impl = withTenant(DELETE);
+const DELETE_impl = withRoute("DELETE /api/teams", withTenant(DELETE));
 export { DELETE_impl as DELETE };

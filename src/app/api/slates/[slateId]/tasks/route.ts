@@ -1,4 +1,5 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { verifyAuth, canAuthor } from "@/lib/auth";
@@ -232,12 +233,12 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ slateId
       autoIncludeTagIds,
     });
   } catch (err) {
-    error({ err: err }, "Slate tasks GET failed");
+    error({ err: String(err), stack: (err as Error).stack }, "Slate tasks GET failed");
     return NextResponse.json({ error: "Failed to fetch slate tasks" }, { status: 500 });
   }
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/slates/[slateId]/tasks", withTenant(GET));
 export { GET_impl as GET };
-const PUT_impl = withTenant(PUT);
+const PUT_impl = withRoute("PUT /api/slates/[slateId]/tasks", withTenant(PUT));
 export { PUT_impl as PUT };

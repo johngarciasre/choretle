@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { AlertCircle } from "lucide-react";
 import { info, error as logError } from "@/lib/logger";
+import { summarizeAuthResponse } from "./auth-response-summary";
 
 type Mode = "signin" | "signup";
 
@@ -73,7 +74,7 @@ export default function AuthPage() {
 
       info({ status: response.status }, "[AUTH PAGE] Response status");
       const data = await response.json();
-      info({ data }, "[AUTH PAGE] Response data");
+      info(summarizeAuthResponse(response.status, data), "[AUTH PAGE] Response summary");
 
       if (response.ok) {
         // Kids land on their chores; adults on the dashboard, or the household

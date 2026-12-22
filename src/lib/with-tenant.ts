@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { verifyAuth, verifyPicker } from "./auth";
 import { cacheSet, runWithTenant } from "@/db/tenant";
+import { REQUEST_ID_HEADER } from "./requestId";
 
 type Handler<C> = (request: NextRequest, context: C) => Promise<Response> | Response;
 
@@ -25,12 +26,18 @@ export function withTenant<C>(handler: Handler<C>): Handler<C> {
       return handler(request, context);
     }
 
+    // Middleware mints and forwards the id; this is where it enters the tenant
+    // scope so every writer's `currentRequestId()` can read it. The OWNER_ONLY
+    // and unscoped branches below have no tenant scope, so no request id either
+    // (none of them insert a record-table row).
+    const requestId = request.headers.get(REQUEST_ID_HEADER);
+
     const auth = await verifyAuth(request);
     if (auth?.householdId) {
       return runWithTenant(auth.householdId, () => {
         cacheSet("auth", auth);
         return Promise.resolve(handler(request, context));
-      });
+      }, requestId);
     }
 
     const picker = await verifyPicker(request);
@@ -38,7 +45,7 @@ export function withTenant<C>(handler: Handler<C>): Handler<C> {
       return runWithTenant(picker.householdId, () => {
         cacheSet("picker", picker);
         return Promise.resolve(handler(request, context));
-      });
+      }, requestId);
     }
 
     return handler(request, context);

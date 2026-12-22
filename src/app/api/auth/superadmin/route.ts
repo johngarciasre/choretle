@@ -1,9 +1,15 @@
 import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { clientKey, clearAttempts, tooManyAttempts } from "@/lib/rate-limit";
-
-const SUPERADMIN_COOKIE = "superadmin-session";
+import {
+  SUPERADMIN_COOKIE,
+  signSuperadminSession,
+  verifySuperadminSession,
+  type SuperadminSession,
+  type SuperadminUser,
+} from "@/lib/superadmin";
 
 /** Fixed-length comparison: timingSafeEqual throws when input lengths differ. */
 function safeEqual(a: string, b: string): boolean {
@@ -11,50 +17,17 @@ function safeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(digest(a), digest(b));
 }
 
-interface SuperadminUser {
-  id: string;
-  email: string;
-  name: string;
-  role: "superadmin";
-  householdId: null;
-}
-
-interface SuperadminSession {
-  user: SuperadminUser;
-}
-
 /**
- * Parse and validate a superadmin session from a cookie value.
- */
-function parseSuperadminSession(cookieValue?: string): SuperadminUser | null {
-  if (!cookieValue) return null;
-
-  try {
-    const decoded = JSON.parse(decodeURIComponent(cookieValue));
-    const u = decoded.user || decoded;
-    return {
-      id: u.sub ?? u.id,
-      email: u.email,
-      name: u.name,
-      role: u.role,
-      householdId: null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Set a superadmin session cookie on response headers.
+ * Set a signed superadmin session cookie on response headers.
  */
 function setSuperadminSessionCookie(
   responseHeaders: Headers,
   session: SuperadminSession,
 ): void {
-  const encoded = encodeURIComponent(JSON.stringify(session));
+  const signed = signSuperadminSession(session);
   responseHeaders.set(
     "set-cookie",
-    `${SUPERADMIN_COOKIE}=${encoded}; path=/; secure=true; httpOnly=true; sameSite=lax`,
+    `${SUPERADMIN_COOKIE}=${signed}; path=/; secure=true; httpOnly=true; sameSite=lax`,
   );
 }
 
@@ -115,7 +88,7 @@ async function GET(request: NextRequest) {
   }
 
   const value = setCookie.replace(`${SUPERADMIN_COOKIE}=`, "").trim();
-  const user = parseSuperadminSession(value);
+  const user = verifySuperadminSession(value);
 
   if (!user) {
     return NextResponse.json({ authenticated: false });
@@ -132,7 +105,7 @@ async function GET(request: NextRequest) {
   });
 }
 
-const GET_impl = withTenant(GET);
+const GET_impl = withRoute("GET /api/auth/superadmin", withTenant(GET));
 export { GET_impl as GET };
-const POST_impl = withTenant(POST);
+const POST_impl = withRoute("POST /api/auth/superadmin", withTenant(POST));
 export { POST_impl as POST };

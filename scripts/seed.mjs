@@ -32,7 +32,17 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes, randomUUID, pbkdf2Sync } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import {
+  addDaysUtc,
+  hashPin,
+  householdDataStatements,
+  noonUtcOf,
+  pinFor,
+  slugify,
+  todayIn,
+  utcMidnightOf,
+} from "./lib/seedShared.mjs";
 import dotenv from "dotenv";
 
 // Read `.env.local` the way the app and the suite do, but *without* writing it
@@ -61,28 +71,6 @@ if (useEmbedded && !pglitePath) {
 if (env("AUTH_MODE") !== "dev" && !process.argv.includes("--force")) {
   console.error("Refusing to seed outside dev mode. Pass --force if you mean it.");
   process.exit(1);
-}
-
-const PIN_EMOJI_IDS = [
-  "smile", "grin", "wink", "cool", "starstruck", "party", "heart", "rainbow",
-  "star", "sparkle", "sun", "moon", "cloud", "flower", "clover", "tree",
-  "cat", "dog", "panda", "fox", "turtle", "butterfly", "whale", "unicorn",
-  "apple", "watermelon", "cookie", "pizza", "soccer", "basketball", "bike",
-  "kite", "puzzle", "paint", "music", "rocket",
-];
-
-/** Same format `src/lib/pin.ts` produces, so the app can verify seeded PINs. */
-function hashPin(ids) {
-  const salt = randomBytes(16);
-  const hash = pbkdf2Sync(ids.join(":"), salt, 210000, 32, "sha256");
-  return `pbkdf2$sha256$210000$${salt.toString("base64")}$${hash.toString("base64")}`;
-}
-
-/** Deterministic PIN so the demo is repeatable. */
-function pinFor(name) {
-  let seed = 0;
-  for (const ch of name) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
-  return Array.from({ length: 4 }, (_, i) => PIN_EMOJI_IDS[(seed + i * 7) % PIN_EMOJI_IDS.length]);
 }
 
 // ─── Demo data ──────────────────────────────────────────────────────
@@ -357,33 +345,6 @@ async function ensureSchema(db) {
   if (applied === 0) console.log(`[seed] schema up to date (${files.length} migrations)`);
 }
 
-function todayIn(timezone) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const part = (type) => parts.find((p) => p.type === type).value;
-  return `${part("year")}-${part("month")}-${part("day")}`;
-}
-
-/** A list's day is stored as that day's UTC midnight — see `startOfLocalDay(key, "UTC")`. */
-function utcMidnightOf(dayKey) {
-  return `${dayKey}T00:00:00.000Z`;
-}
-
-/** Shift a `YYYY-MM-DD` key by whole days, independent of the host timezone. */
-function addDaysUtc(dayKey, n) {
-  const [year, month, day] = dayKey.split("-").map(Number);
-  return new Date(Date.UTC(year, month - 1, day) + n * 86400000).toISOString().slice(0, 10);
-}
-
-/** Noon UTC of a day key: inside the day for every demo timezone. */
-function noonUtcOf(dayKey) {
-  return `${dayKey}T12:00:00.000Z`;
-}
-
 /** Postgres `order by name` in this ASCII-data world, applied in JS (S3). */
 function byName(a, b) {
   if (a.name < b.name) return -1;
@@ -393,11 +354,6 @@ function byName(a, b) {
 
 const now = () => new Date().toISOString();
 const newId = (prefix) => `${prefix}-${randomUUID()}`;
-const slugify = (value) =>
-  value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
 
 function ageToYear(age) {
   return new Date().getUTCFullYear() - age;
@@ -416,47 +372,7 @@ let q;
  * place and the demo would show two of everything.
  */
 async function deleteHouseholdData(householdId) {
-  const jobScope = "select id from jobs where list_id in (select id from lists where household_id = $1)";
-  const listScope = "select id from lists where household_id = $1";
-  const slateScope = "select id from slates where household_id = $1";
-
-  const statements = [
-    `delete from job_history where job_id in (${jobScope})`,
-    `delete from comments where job_id in (${jobScope})`,
-    `delete from job_subtasks where job_id in (${jobScope})`,
-    `delete from reviews where household_id = $1`,
-    // Links before the ledger they point at. Delete both directions: a link's
-    // `from_id` is the coverer, but `to_id` is a covered debit, and either end
-    // may be the row this household is about to remove.
-    `delete from points_ledger_links
-       where from_id in (select id from points_ledger where household_id = $1)
-          or to_id in (select id from points_ledger where household_id = $1)`,
-    `delete from points_ledger where household_id = $1`,
-    // Award records have no FKs, so the household delete would leave them
-    // behind and a re-run would collide with their unique keys.
-    `delete from coupons where household_id = $1`,
-    `delete from award_results where household_id = $1`,
-    `delete from award_periods where household_id = $1`,
-    `delete from assignment_events where household_id = $1`,
-    `delete from household_points_settings where household_id = $1`,
-    `delete from photos where household_id = $1`,
-    `delete from list_tasks where list_id in (${listScope})`,
-    `delete from jobs where list_id in (${listScope})`,
-    `delete from lists where household_id = $1`,
-    `delete from swap_meet where slate_id in (${slateScope})`,
-    `delete from rotations where slate_id in (${slateScope})`,
-    `delete from slate_tags where slate_id in (${slateScope})`,
-    `delete from slate_task_user_adjustments
-       where slate_task_id in (select id from slate_tasks where slate_id in (${slateScope}))`,
-    `delete from slate_tasks where slate_id in (${slateScope})`,
-    `delete from slates where household_id = $1`,
-    `delete from task_tags where task_id in (select id from tasks where household_id = $1)`,
-    `delete from subtasks where household_id = $1`,
-    `delete from tasks where household_id = $1`,
-    // The scheduler plans one unit per household per local day. A leftover
-    // `done` unit would make the next run report a clean no-op for today.
-    `delete from run_units where household_id = $1`,
-  ];
+  const statements = householdDataStatements();
 
   for (const sql of statements) await q(sql, [householdId]);
 }
