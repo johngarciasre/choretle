@@ -52,6 +52,17 @@ services:
       # token only matters for forcing a tick by hand or from a CronJob.
       SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-0}
       SCHEDULER_TOKEN: ${SCHEDULER_TOKEN:-}
+      # Observability (see .env.example). Metrics are always on at /api/metrics;
+      # traces stay off unless TRACING_ENABLED=1.
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      TRACING_ENABLED: ${TRACING_ENABLED:-0}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-}
+      # Optional superadmin surface for /admin/requests UAT.
+      SUPERADMIN_USERNAME: ${SUPERADMIN_USERNAME:-}
+      SUPERADMIN_PASSWORD: ${SUPERADMIN_PASSWORD:-}
+      SUPERADMIN_SECRET: ${SUPERADMIN_SECRET:-}
       # Migrations run in the `migrate` service, never on request paths.
       AUTO_MIGRATE: "0"
     depends_on:

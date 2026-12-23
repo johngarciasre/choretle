@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Bell } from "lucide-react";
 import {
   PageShell,
@@ -14,7 +14,7 @@ import {
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 import { cn } from "@/lib/utils";
 import { formatRelativeTime } from "@/lib/relativeTime";
-import { normaliseInbox, type InboxResponse } from "@/lib/notifications/inbox";
+import { normaliseInbox, type InboxResponse, type NotificationItem } from "@/lib/notifications/inbox";
 
 async function fetchInbox(): Promise<InboxResponse> {
   const res = await fetch("/api/notifications?limit=50", { credentials: "include" });
@@ -23,6 +23,7 @@ async function fetchInbox(): Promise<InboxResponse> {
 }
 
 export default function NotificationsPage() {
+  const router = useRouter();
   const authChecked = useAuthRedirect();
   const [data, setData] = useState<InboxResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -58,6 +59,35 @@ export default function NotificationsPage() {
     } finally {
       setMarking(false);
     }
+  };
+
+  const openItem = async (item: NotificationItem) => {
+    if (!item.readAt) {
+      // Optimistic, matching NotificationsBell's click behaviour.
+      setData((current) =>
+        current
+          ? {
+              notifications: current.notifications.map((row) =>
+                row.id === item.id ? { ...row, readAt: new Date().toISOString() } : row,
+              ),
+              unreadCount: Math.max(0, current.unreadCount - 1),
+            }
+          : current,
+      );
+      setMarkError(false);
+      try {
+        const res = await fetch("/api/notifications", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: [item.id] }),
+        });
+        if (!res.ok) throw new Error("Failed to mark notification read");
+      } catch {
+        setMarkError(true);
+      }
+    }
+    router.push(item.href);
   };
 
   if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
@@ -96,11 +126,12 @@ export default function NotificationsPage() {
       ) : (
         <div className="space-y-3">
           {notifications.map((item) => (
-            <Link
+            <button
               key={item.id}
-              href={item.href}
+              type="button"
+              onClick={() => void openItem(item)}
               className={cn(
-                "block rounded-2xl border-2 bg-white p-4 shadow-sm transition hover:shadow-md",
+                "block w-full rounded-2xl border-2 bg-white p-4 text-left shadow-sm transition hover:shadow-md",
                 item.readAt ? "border-ink/5" : "border-grape/30 bg-grape/5",
               )}
             >
@@ -116,7 +147,7 @@ export default function NotificationsPage() {
                   {item.body && <p className="mt-1 text-sm text-ink/60">{item.body}</p>}
                 </div>
               </div>
-            </Link>
+            </button>
           ))}
         </div>
       )}

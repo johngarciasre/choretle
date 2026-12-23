@@ -112,6 +112,9 @@ export function householdDataStatements() {
     `delete from task_tags where task_id in (select id from tasks where household_id = $1)`,
     `delete from subtasks where household_id = $1`,
     `delete from tasks where household_id = $1`,
+    // Notifications are record tables with no FK to households, like job_history.
+    `delete from notifications where household_id = $1`,
+    `delete from notification_events where household_id = $1`,
     // The scheduler plans one unit per household per local day. A leftover
     // `done` unit would make the next run report a clean no-op for today.
     `delete from run_units where household_id = $1`,

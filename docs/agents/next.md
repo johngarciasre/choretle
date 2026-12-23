@@ -58,12 +58,11 @@ Open after the merge; none blocks anything. The reasons are in `gaps.md`.
 - **Later producers are one call each, none promised:** review decided, chore assigned, chore lost,
   takeover requested, un-completion, points forgiveness. Each needs a publish call + a test; the bus
   does not change.
-- **No sample notifications in the seed.** The dev bell is empty until real work runs; the seed
-  script's `pg` branch was unexecuted when this shipped, so adding rows there was deliberately
-  skipped (P5 has since executed the branch; see `gaps.md`).
-- **The UI has partial render coverage.** `NotificationsBell` has a render test
-  (`src/__tests__/ui/notifications-bell.test.tsx`); the `/notifications` page and the bell's 60s poll
-  still have no render test (see `gaps.md`).
+- ~~**No sample notifications in the seed.**~~ Done on `uat/readiness`: the seed writes
+  `job_auto_approved` + `auto_approval_digest` rows per demo household and deletes them on re-seed.
+- **The UI has partial render coverage.** The bell and `/notifications` page now have render tests
+  (`src/__tests__/ui/notifications-bell.test.tsx`, `notifications-page.test.tsx`); the bell's 60s
+  poll interval still has none (see `gaps.md`).
 
 ### Carried out of the merge review (6 Dec 2026)
 
@@ -107,29 +106,35 @@ independent axes (authority, credential, PII policy) and the PIN-plus-restricted
 
 ## 3. Cheap correctness wins, if you want a short session
 
+- ~~Gate `GET /api/jobs?listId=` on `isRestrictedSession` like the detail route.~~ Done on
+  `uat/readiness` (both `?listId=` and the household list).
+- ~~Add the `restricted_board_scope` control to the household settings page.~~ Done on
+  `uat/readiness` (`BoardScopeControl`).
 - Fold `/api/schedules/generate` into `/api/schedules/tick` and move its tests.
-- Gate `GET /api/jobs?listId=` on `isRestrictedSession` like the detail route.
-- Add the `restricted_board_scope` control to the household settings page.
 
-## 3b. UAT hardening follow-ups (merged at `3293ed3`)
+## 3b. UAT hardening follow-ups (merged at `3293ed3` → `uat/readiness`)
 
 - **Extend the component render harness** (`src/__tests__/ui/`, per-file happy-dom + Testing
-  Library) to the untested UI surfaces: points, seasons/ceremony/wallet, the `/notifications` page
-  and its 60s poll, `/admin/requests`, and the job-page review actions.
-- **Coverage baseline is measured, not enforced.** `npx vitest run --coverage`
-  (`@vitest/coverage-v8`) reports 77.85% statements / 70.70% branches / 80.90% functions / 81.52%
-  lines; add an npm script and thresholds once the team agrees on the floor.
+  Library) to the untested UI surfaces: points, seasons/ceremony/wallet, `/admin/requests`, the
+  bell's 60s poll, and the job-page review actions. `/notifications` (mark-read on click) and the
+  new `BoardScopeControl` / `TakeoverRequestButton` now have render tests.
+- **Coverage baseline is measured, not enforced.** After `uat/readiness`:
+  `npx vitest run --coverage` reports 77.93% statements / 70.89% branches / 81.17% functions /
+  81.67% lines; add an npm script and thresholds once the team agrees on the floor.
+- **UAT readiness work on `uat/readiness`** — see `docs/UAT.md` for the runbook, scenario pack and
+  known limitations.
 
 ## 4. Review queue follow-ups (after P5)
 
 The queue is now real; these are the seams left open, detailed in `gaps.md`:
 
-- **No UI calls `POST /api/jobs/[jobId]/takeover`.** The endpoint exists and is tested; a person still cannot ask to take a chore from a screen. That is the first thing to add if takeovers are meant to be used.
+- ~~**No UI calls `POST /api/jobs/[jobId]/takeover`.**~~ Done on `uat/readiness`: the job page has
+  an "Ask to take this chore" button; `/reviews` remains the decision queue.
 - **The helper decision label is `decision_role`.** The role label now carries `leader | helper |
   owner | requester | system`; `decision_source` is the decider's user id. Do not read one as the other.
 - **`reviews.approved_by` is always NULL** on `applyReview` approvals; the decider is `reviewer_id`. Decide whether to drop the column or backfill it before anyone reads it.
 - **`reviewed_at` is verify-only.** If approval of any submitted job should stamp it, change `completeJob()`, not the review writer.
-- **`takeoversExpired` has no surface.** It rides the tick result but no page shows it; a Generate-now line or a leader digest is the natural first reader.
+- ~~**`takeoversExpired` has no surface.**~~ Done on `uat/readiness`: the dashboard's Generate-now line includes it when positive.
 - **Open policy questions** (plan §15): cooling-off/digest for auto-approvals, a household takeover-decider setting, owner reject, an owner release a leader disagrees with, and credit correction. None is promised by the current copy.
 
 ## 5. Points economy follow-ups (after P5)

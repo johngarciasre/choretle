@@ -22,6 +22,8 @@
  *     points and the review queue are not empty), a **Tue/Fri** slate, and an
  *     `all`-mode slate that gives every cast member their own copy
  *   - a rotation for each slate
+ *   - sample inbox rows (`job_auto_approved` + `auto_approval_digest`) so the
+ *     dev bell and /notifications page are not empty on a fresh seed
  *
  * The Tue/Fri and `all` slates have no list, which is the point: press
  * "Generate now" (or let the scheduler run) and their chores appear. See
@@ -591,7 +593,7 @@ async function seedTodaysList(householdId, slate, localDay, people) {
       );
     }
 
-    jobs.push({ id: jobId, status, name: task.name, assignedTo });
+    jobs.push({ id: jobId, status, name: task.name, assignedTo, points: task.points });
   }
 
   // Two takeovers so the queue has a live request and an expired one. A request
@@ -652,6 +654,78 @@ async function seedTodaysList(householdId, slate, localDay, people) {
   }
 
   return { listId, jobs };
+}
+
+/**
+ * Seed sample inbox rows so a fresh dev bell and /notifications page are not
+ * empty (the gap recorded in docs/agents/gaps.md).
+ *
+ * One `job_auto_approved` for the owner of the finished chore (unread) and one
+ * `auto_approval_digest` for each leader (the second leader's row is read, so
+ * both states render). Deterministic ids, payloads that pass the registry's
+ * validators, and re-runs stay byte-for-byte equal because the household's
+ * notification rows are deleted first.
+ */
+async function seedSampleNotifications(householdId, config, people, jobs) {
+  const slug = config.slug;
+  const shown = jobs.find((job) => job.status === "done") ?? jobs[0];
+  if (!shown) return;
+  const localDay = todayIn(config.timezone);
+  const leaders = people.filter((person) => person.role === "parent");
+  const nowIso = now();
+
+  const approvedEventId = `seed-${slug}-evt-approved`;
+  await q(
+    `insert into notification_events (id, household_id, type, payload, actor_user_id, dedupe_key, created_at)
+     values ($1, $2, 'job_auto_approved', $3::jsonb, NULL, $4, $5)`,
+    [
+      approvedEventId,
+      householdId,
+      JSON.stringify({
+        jobId: shown.id,
+        jobName: shown.name,
+        points: shown.points,
+        reason: "stale",
+      }),
+      `seed-approved-${householdId}`,
+      nowIso,
+    ],
+  );
+  const recipient = shown.assignedTo ?? leaders[0]?.userId;
+  if (recipient) {
+    await q(
+      `insert into notifications (id, event_id, household_id, recipient_user_id, read_at, created_at)
+       values ($1, $2, $3, $4, NULL, $5)`,
+      [`seed-${slug}-n-approved`, approvedEventId, householdId, recipient, nowIso],
+    );
+  }
+
+  const digestEventId = `seed-${slug}-evt-digest`;
+  await q(
+    `insert into notification_events (id, household_id, type, payload, actor_user_id, dedupe_key, created_at)
+     values ($1, $2, 'auto_approval_digest', $3::jsonb, NULL, $4, $5)`,
+    [
+      digestEventId,
+      householdId,
+      JSON.stringify({ count: 2, localDate: localDay }),
+      `seed-digest-${householdId}`,
+      nowIso,
+    ],
+  );
+  for (const [index, leader] of leaders.entries()) {
+    await q(
+      `insert into notifications (id, event_id, household_id, recipient_user_id, read_at, created_at)
+       values ($1, $2, $3, $4, $5, $6)`,
+      [
+        `seed-${slug}-n-digest-${index}`,
+        digestEventId,
+        householdId,
+        leader.userId,
+        index === leaders.length - 1 ? nowIso : null,
+        nowIso,
+      ],
+    );
+  }
 }
 
 /**
@@ -903,7 +977,8 @@ async function seedHousehold(config) {
     slates.push(await seedSlate(config, slateConfig, householdId, tasksByName, peopleByName));
   }
 
-  await seedTodaysList(householdId, slates[0], localDay, people);
+  const { jobs } = await seedTodaysList(householdId, slates[0], localDay, people);
+  await seedSampleNotifications(householdId, config, people, jobs);
   await seedFinishedSeason(householdId, config, people);
 
   return { people, slates, localDay };

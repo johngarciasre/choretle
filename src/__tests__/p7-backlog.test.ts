@@ -290,6 +290,26 @@ describe("P7 restricted_board_scope (D13)", () => {
     expect(board.body.stats).toMatchObject({ points_total: 0 });
   });
 
+  it("gates GET /api/jobs on the same board scope as the detail route", async () => {
+    const { alice, householdId, aliceJob, bobJob, poolJob } = await boardWithTwoChildren();
+    const listId = (await getDb().prepare(`SELECT list_id FROM jobs WHERE id = ?`).get(bobJob)) as any;
+
+    const ownList = await alice.invokeHandler(`/api/jobs?listId=${listId.list_id}`, "GET");
+    expect(ownList.status).toBe(200);
+    expect(ownList.body.map((j: any) => j.id).sort()).toEqual([aliceJob, poolJob].sort());
+    expect(ownList.body.map((j: any) => j.id)).not.toContain(bobJob);
+
+    const ownAll = await alice.invokeHandler("/api/jobs", "GET");
+    expect(ownAll.status).toBe(200);
+    expect(ownAll.body.map((j: any) => j.id).sort()).toEqual([aliceJob, poolJob].sort());
+
+    await setHousehold(householdId, { scope: "household" });
+    const sharedList = await alice.invokeHandler(`/api/jobs?listId=${listId.list_id}`, "GET");
+    expect(sharedList.body.map((j: any) => j.id).sort()).toEqual([aliceJob, bobJob, poolJob].sort());
+    const sharedAll = await alice.invokeHandler("/api/jobs", "GET");
+    expect(sharedAll.body.map((j: any) => j.id).sort()).toEqual([aliceJob, bobJob, poolJob].sort());
+  });
+
   it("widens the restricted dashboard block too", async () => {
     const { alice, householdId, aliceJob, bobJob } = await boardWithTwoChildren();
 

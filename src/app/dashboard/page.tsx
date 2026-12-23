@@ -14,6 +14,7 @@ import { STATUS_STYLES } from "@/lib/statusColor";
 import { BacklogSection, type BacklogBlockShape } from "@/components/BacklogSection";
 import { pointsVisibility, type PointsVisibility } from "@/lib/points/visibility";
 import { formatPoints, shouldShowPointsBadge } from "@/lib/points/display";
+import { formatGenerateNowMessage } from "@/lib/generateNowCopy";
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -291,11 +292,7 @@ function GenerateNow() {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Could not generate today's chores");
 
-      const created: number = json.jobsCreated ?? 0;
-      const parts = [`${created === 1 ? "1 chore" : `${created} chores`} created`];
-      if (json.jobsLost) parts.push(`${json.jobsLost} retired`);
-      if (json.jobsAutoDone) parts.push(`${json.jobsAutoDone} auto-approved`);
-      setMessage(parts.join(" · "));
+      setMessage(formatGenerateNowMessage(json));
       setTimeout(() => window.location.reload(), 900);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "Could not generate today's chores");

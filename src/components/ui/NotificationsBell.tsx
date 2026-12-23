@@ -11,14 +11,17 @@ const POLL_MS = 60_000;
 
 /**
  * The inbox bell (notifications plan §5). Fetching mirrors NavBar's identity
- * fetch — on mount and on pathname change — plus a 60s poll. A non-OK response
- * (a picker tablet, signed out) renders nothing at all.
+ * fetch — on mount and on pathname change — plus a 60s poll. An initial non-OK
+ * response (a picker tablet, signed out) renders nothing at all; a later
+ * transient failure keeps the stale count and shows a quiet retry affordance
+ * instead of hiding the bell for a minute.
  */
 export function NotificationsBell() {
   const pathname = usePathname();
   const router = useRouter();
   const [items, setItems] = useState<NotificationItem[] | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [loadError, setLoadError] = useState(false);
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -26,14 +29,15 @@ export function NotificationsBell() {
     try {
       const res = await fetch("/api/notifications?limit=5", { credentials: "include" });
       if (!res.ok) {
-        setItems(null);
+        setLoadError(true);
         return;
       }
       const data = normaliseInbox(await res.json());
+      setLoadError(false);
       setItems(data.notifications);
       setUnreadCount(data.unreadCount);
     } catch {
-      setItems(null);
+      setLoadError(true);
     }
   }, []);
 
@@ -108,6 +112,12 @@ export function NotificationsBell() {
         )}
       </button>
 
+      {loadError && !open && (
+        <span className="absolute right-0 top-full z-40 mt-1 whitespace-nowrap rounded bg-white px-2 py-0.5 text-[10px] font-bold text-coral shadow">
+          Couldn&apos;t load notifications.
+        </span>
+      )}
+
       {open && (
         <div className="absolute right-0 top-full z-50 mt-2 w-[340px] rounded-lg border-2 border-ink/10 bg-white shadow-md">
           <div className="flex items-center justify-between border-b-2 border-b-ink/10 px-4 py-3">
@@ -118,6 +128,11 @@ export function NotificationsBell() {
               </span>
             )}
           </div>
+          {loadError && (
+            <p className="border-b border-ink/10 px-4 py-2 text-xs font-bold text-coral">
+              Couldn&apos;t load notifications. Retrying shortly.
+            </p>
+          )}
 
           {items.length === 0 ? (
             <p className="px-4 py-6 text-center text-sm text-ink/50">

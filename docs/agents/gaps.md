@@ -66,12 +66,16 @@ is either unproven, or a decision someone made and wrote down.
   contradiction was resolved on 1 Dec 2026: `UNTOUCHED` ignores the three non-moving takeover
   history actions. Details in `docs/agents/archive/ownership-reviews/handoff.md`.
 
-- **The notifications UI is only partly render-tested.** `NotificationsBell` now has a render test
+- **The notifications UI is only partly render-tested.** `NotificationsBell` now has render tests
   (`src/__tests__/ui/notifications-bell.test.tsx`) covering the unread badge, dropdown, optimistic
-  read-marking and navigation; the `/notifications` page and the bell's 60s poll still have no
-  render test. The route beneath them is integration-tested.
-- **The notifications seed is absent.** `scripts/seed.mjs` writes no sample `notification_events` /
-  `notifications`, so a freshly seeded dev bell is empty until the tick auto-approves something.
+  read-marking, navigation, and the stale-badge retry on a transient failure; `/notifications`
+  now has `src/__tests__/ui/notifications-page.test.tsx` covering mark-read-on-click + navigation.
+  The bell's 60s poll interval itself still has no render test. The route beneath them is
+  integration-tested.
+- **The notifications seed is present (UAT readiness).** `scripts/seed.mjs` writes one
+  `job_auto_approved` and one `auto_approval_digest` event per demo household plus inbox rows (one
+  leader row read so both states render), and `householdDataStatements()` deletes notifications /
+  notification_events on re-seed. Re-runs stay byte-for-byte equal.
 - **Plan §4's "a pool job cannot reach `under_review`" is wrong; the code is right.** The legacy
   collection path can submit an unassigned job, and `completeJob` then claims it to the requester
   (or history submitter, or refuses when nobody is identifiable) before P1 reads `assigned_to`. So
@@ -108,9 +112,13 @@ is either unproven, or a decision someone made and wrote down.
 - **`registry.defaultAudience` is not read.** The publisher always takes an explicit audience, so the
   field is plan §3 config with no consumer today. Kept because the plan names it; wire it up if a
   producer ever omits its audience.
-- **No leader-facing UI for `restricted_board_scope`.** `PUT /api/household/[householdId]` accepts
-  `restrictedBoardScope` (leader-only, validated, 400 on a bad value), but there is no control in
-  `HouseholdPage.tsx`. A household cannot switch to a shared board from the UI.
+- **`restricted_board_scope` has a leader UI now (UAT readiness).** `BoardScopeControl` sits in
+  `HouseholdPage.tsx` (`src/__tests__/ui/board-scope-control.test.tsx`) and saves through the
+  existing leader-only `PUT /api/household/[householdId]`.
+- **`GET /api/jobs` applies the `isRestrictedSession` / board-scope read gate (UAT readiness).**
+  Both `?listId=` and the household-wide list hide other members' work for a restricted session on
+  `'own'` and widen on `'household'`, matching `GET /api/jobs/[jobId]`
+  (`src/__tests__/p7-backlog.test.ts`).
 - **`/api/schedules/generate` duplicates `/api/schedules/tick`.** No UI calls it; several tests do.
   It also accepts an arbitrary body `date`, which the tick deliberately refuses — so the two mean
   subtly different things. Pick one and move the tests.
@@ -140,8 +148,8 @@ is either unproven, or a decision someone made and wrote down.
   (`leader | helper | owner | requester | system`), so the earlier "helper labelled `leader`"
   concern no longer applies. Nothing should read `decision_source` as a role.
 - **`reviewed_at` is stamped only for `verify_required` jobs.** The plan's §12 wording ("reviewed_at set" on approval) is verify-only in practice; a review approval of a non-verify job leaves the column alone.
-- **The takeover request has no UI caller.** `POST /api/jobs/[jobId]/takeover` is implemented and tested, but no page posts to it — §10 did not list an "ask to take this" button. The queue can render a takeover row; nothing in the app can create one in real use yet.
-- **`takeoversExpired` is not rendered.** P4 put the count on `TickResult`/`UnitResult`/`HouseholdDay` and `POST /api/schedules/tick` returns it, but the dashboard's Generate-now message ignores it; `scheduler_runs` has no column for it either.
+- **The takeover request has a UI caller now (UAT readiness).** The job page renders `TakeoverRequestButton` ("Ask to take this chore") for an open chore assigned to someone else with no pending takeover; it posts `POST /api/jobs/[jobId]/takeover` and refetches (`src/__tests__/ui/takeover-request-button.test.tsx`). `/reviews` remains the decision queue.
+- **`takeoversExpired` is rendered in the Generate-now line (UAT readiness).** `formatGenerateNowMessage()` (`src/lib/generateNowCopy.ts`, unit-tested) includes it when positive; `scheduler_runs` still has no column for it.
 - **The queue is gated to `canApprove`; the reports completion rate to `canAuthor`.** The queue is for adult parents/helpers, the percentage for leaders only. Both are deliberate; a future surface must not reuse one predicate for the other.
 - **An `under_review` job with no pending completion row has no job-page decision button.** The P5 page is row-driven: Approve/Send Back need the review id and go through `applyReview` (O2), so a pre-P1 `under_review` job — or a submit whose review insert failed after the status write — shows only "Waiting…". A leader can still move it with `PUT /api/jobs/[jobId] {status:'doing'}` or complete it directly. A pre-merge data check should create the missing pending row or send the job back once.
 - **Open questions from the plan's §15 remain open.** Auto-approved completion cooling-off/digest; a household setting for who decides takeovers (owner/helper vs `canAuthor`); owner reject is deliberately absent; an owner release a leader disagrees with is not expressible; a completion decided mid-review pays the *current* `assigned_to`; credit correction needs a ledger and `done` stays terminal. Do not promise any of these in copy.

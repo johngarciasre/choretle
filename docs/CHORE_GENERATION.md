@@ -86,8 +86,10 @@ immediately as one job per cast member; the Tue/Fri slate waits for its day.
 
 ## What deliberately does not happen
 
-- **No notifications.** Auto-approvals are recorded in `job_history` and counted
-  on the run, but nothing is delivered anywhere yet.
+- **No external notifications.** Auto-approvals are recorded in `job_history`,
+  counted on the run, and published to the in-app inbox; nothing is pushed by
+  email, chat or web push. A fresh seed also writes sample inbox rows so the
+  bell and `/notifications` page have something to show before the first tick.
 - **The tick never tops up a list that already exists.** Otherwise a deleted chore
   would reappear within fifteen minutes and "delete" would stop meaning anything.
   Reconcile on edit is the only top-up path; a failed reconcile is reported to the

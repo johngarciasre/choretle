@@ -7,10 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NotificationsBell } from "@/components/ui/NotificationsBell";
 
-const { mockPush } = vi.hoisted(() => ({ mockPush: vi.fn() }));
+const { mockPush, mockPathname } = vi.hoisted(() => ({
+  mockPush: vi.fn(),
+  mockPathname: { value: "/dashboard" },
+}));
 
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/dashboard",
+  usePathname: () => mockPathname.value,
   useRouter: () => ({ push: mockPush }),
 }));
 
@@ -34,6 +37,7 @@ describe("NotificationsBell", () => {
 
   beforeEach(() => {
     mockPush.mockReset();
+    mockPathname.value = "/dashboard";
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith("/api/notifications") && (!init?.method || init.method === "GET")) {
@@ -88,6 +92,20 @@ describe("NotificationsBell", () => {
       ([url, init]) => String(url) === "/api/notifications" && (init as RequestInit | undefined)?.method === "POST",
     );
     expect(JSON.parse(String((post![1] as RequestInit).body))).toEqual({ ids: ["n1"] });
+  });
+
+  it("keeps the stale badge on a transient fetch failure instead of vanishing", async () => {
+    const { rerender } = render(<NotificationsBell />);
+    const bell = await screen.findByRole("button", { name: "Notifications" });
+    await waitFor(() => expect(bell.textContent).toContain("2"));
+
+    // A later load (poll or pathname change) hits a transient 503.
+    fetchMock.mockResolvedValueOnce(new Response("Service unavailable", { status: 503 }));
+    mockPathname.value = "/jobs";
+    rerender(<NotificationsBell />);
+
+    await waitFor(() => expect(screen.getByText("Couldn't load notifications.")).toBeTruthy());
+    expect(bell.textContent).toContain("2");
   });
 
   it("renders nothing when the inbox request is not authorized", async () => {

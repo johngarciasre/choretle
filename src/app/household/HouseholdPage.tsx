@@ -7,6 +7,7 @@ import { error } from "@/lib/logger";
 import { HouseholdAccessPanel } from "@/components/HouseholdAccessPanel";
 import { PointsSettingsSection } from "@/components/PointsSettingsSection";
 import { MemberBoostInput } from "@/components/MemberBoostInput";
+import { BoardScopeControl } from "@/components/BoardScopeControl";
 
 interface Household {
   id: string;
@@ -15,6 +16,7 @@ interface Household {
   logoUrl?: string;
   timezone: string;
   weekStartDay: number;
+  restricted_board_scope?: "own" | "household";
   createdAt: string;
 }
 
@@ -582,6 +584,19 @@ export default function HouseholdPage() {
               </div>
 
             </div>
+
+            {viewingHousehold && householdId && (
+              <div className="pt-4 border-t border-ink/10">
+                <BoardScopeControl
+                  householdId={householdId}
+                  canAuthor={canAuthor}
+                  value={household?.restricted_board_scope === "household" ? "household" : "own"}
+                  onSaved={(scope) =>
+                    setHousehold((prev) => (prev ? { ...prev, restricted_board_scope: scope } : prev))
+                  }
+                />
+              </div>
+            )}
 
             {!viewingHousehold && (
               <div className="pt-4 border-t border-ink/10">

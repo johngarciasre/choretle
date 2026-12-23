@@ -6,6 +6,7 @@ import { PageShell, Card, Badge, EmptyState, PageLoader } from "@/components/ui"
 import { Button } from "@/components/ui";
 import PhotoCarousel from "@/components/PhotoCarousel";
 import PhotoUploadModal from "@/components/PhotoUploadModal";
+import { TakeoverRequestButton } from "@/components/TakeoverRequestButton";
 import { error } from "@/lib/logger";
 import { statusStyle } from "@/lib/statusColor";
 import {
@@ -266,6 +267,15 @@ export default function JobPage() {
     setLoading(true);
     setLoadOutcome(null);
     setReloadKey((k) => k + 1);
+  };
+
+  /** Refresh after an action without replacing a working page on a fetch error. */
+  const refreshJob = async () => {
+    const freshResult = await fetchJob();
+    if (!freshResult.ok) return;
+    setJob(freshResult.data);
+    setComments(freshResult.data.comments || []);
+    setHistory(freshResult.data.jobHistory || []);
   };
 
   const handleStatusChange = async (newStatus: string) => {
@@ -734,6 +744,13 @@ export default function JobPage() {
               </>
             )}
           </div>
+
+          {job.assignedTo && job.assignedTo !== userId &&
+            (job.status === "todo" || job.status === "doing") && !pendingTakeover && (
+              <div className="pt-2 border-t border-ink/10">
+                <TakeoverRequestButton jobId={job.id} onRequested={refreshJob} />
+              </div>
+            )}
 
           {pendingTakeover && (
             <div className="space-y-2">

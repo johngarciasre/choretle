@@ -5,6 +5,8 @@ import { getDb } from "@/db";
 import { currentRequestId } from "@/db/tenant";
 import { error } from "@/lib/logger.server";
 import { verifyAuth, canAuthor, canApprove, isRestrictedSession } from "@/lib/auth";
+import { seesHouseholdBoard } from "@/lib/boardScope";
+import { getHouseholdBoardSettings } from "@/lib/db/service";
 import { canTransition } from "@/lib/jobStatus";
 import { completeJob } from "@/lib/jobCompletion";
 import { advanceJobStatus } from "@/lib/jobAssignment";
@@ -59,12 +61,22 @@ async function GET(request: NextRequest) {
       return NextResponse.json([]);
     }
 
+    // D13: a restricted session sees only its own work and the open pool,
+    // unless the household shares its board. The detail route uses the same gate.
+    const settings = await getHouseholdBoardSettings(householdId);
+    const householdWide =
+      !isRestrictedSession(auth) || seesHouseholdBoard(auth, settings.restrictedBoardScope);
+    const scopeSql = householdWide ? "" : " AND (assigned_to IS NULL OR assigned_to = ?)";
+    const scopeParams = householdWide ? [] : [auth.userId];
+
     // If listId is provided, fetch jobs for that specific list — but only ours.
     if (listId) {
       if (!(await listBelongsToHousehold(rawDb, listId, householdId))) {
         return NextResponse.json({ error: "List not found" }, { status: 404 });
       }
-      const jobs = await rawDb.prepare(`SELECT * FROM jobs WHERE list_id = ?`).all(listId) as any[];
+      const jobs = await rawDb
+        .prepare(`SELECT * FROM jobs WHERE list_id = ?${scopeSql}`)
+        .all(listId, ...scopeParams) as any[];
       return NextResponse.json(jobs);
     }
 
@@ -77,9 +89,10 @@ async function GET(request: NextRequest) {
          LEFT JOIN slates s ON st.slate_id = s.id
          LEFT JOIN tasks t ON st.task_id = t.id
          LEFT JOIN users u ON j.assigned_to = u.id
-         WHERE j.list_id IN (SELECT id FROM lists WHERE household_id = ?)
-         ORDER BY j.created_at DESC`
-    ).all(householdId);
+         WHERE j.list_id IN (SELECT id FROM lists WHERE household_id = ?)`
+        + (householdWide ? "" : " AND (j.assigned_to IS NULL OR j.assigned_to = ?)")
+        + ` ORDER BY j.created_at DESC`
+    ).all(householdId, ...scopeParams);
 
     return NextResponse.json(jobsRaw);
   } catch (err) {

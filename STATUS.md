@@ -2,6 +2,19 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
+**UAT readiness is on branch `uat/readiness` (23 Dec 2026, off `main` at `7dca4f6`).** It closes
+the UAT-blocking gaps and adds the runbook: the leader-only `restricted_board_scope` control in
+household settings, the same restricted-session read gate on `GET /api/jobs` (list and
+household-wide), the job page's "Ask to take this chore" button, `takeoversExpired` in the
+Generate-now line, `/notifications` marking items read on click, the bell keeping its stale badge
+on a transient fetch failure, and sample seed inbox rows. New tests: `board-scope-control`,
+`takeover-request-button`, `notifications-page`, a bell retry case, a `GET /api/jobs` scope case and
+`generateNowCopy`; the suite is **1266 tests across 120 files**, green in all four timezones,
+coverage 77.93% / 70.89% / 81.17% / 81.67%, build clean, lint 0 errors. The runbook, scenario pack
+and known-limitations list are in `docs/UAT.md`; `docker-compose.yml` now passes observability and
+superadmin env through. Not yet merged to `main`; `production` untouched; `7dca4f6` itself is also
+still unpushed.
+
 **UAT hardening merged to `main` at `3293ed3` (22 Dec 2026).** It fixes websudo cookie verification
 (split the signed payload at the *last* dot so emails in the JSON do not truncate it; validate the
 payload and 64-hex signature shape; await the membership DB lookup), adds integration tests for auth
@@ -120,9 +133,10 @@ live documents are:
 
 ## Test suite
 
-**1254 tests across 116 files on `main` (`3293ed3`).** Green in the pinned
-`America/Los_Angeles` and in `Asia/Tokyo`. `npm run build` clean apart from three known Turbopack
-warnings (see gaps). The suite runs capped at **4 workers** (`vitest.config.ts`, see AGENTS.md).
+**1266 tests across 120 files on `uat/readiness` (1254/116 on `main` at `3293ed3`).** Green in
+`America/Los_Angeles`, `Asia/Tokyo`, UTC and `Australia/Sydney`. `npm run build` clean apart from
+three known Turbopack warnings (see gaps). The suite runs capped at **4 workers**
+(`vitest.config.ts`, see AGENTS.md).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
 rotation, scoring, transitions, streaks, the day boundary, backlog split, season windows/standings,
