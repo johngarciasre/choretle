@@ -50,6 +50,19 @@ describe("BoardScopeControl", () => {
     expect(JSON.parse(String(init.body))).toEqual({ restrictedBoardScope: "household" });
   });
 
+  it("follows the household value when it changes after mount", () => {
+    const { rerender } = render(
+      <BoardScopeControl householdId="h1" canAuthor value="own" />,
+    );
+    const select = screen.getByLabelText("Restricted board scope") as HTMLSelectElement;
+    expect(select.value).toBe("own");
+
+    // HouseholdPage renders this control before the household fetch resolves,
+    // then supplies the stored scope once it loads.
+    rerender(<BoardScopeControl householdId="h1" canAuthor value="household" />);
+    expect(select.value).toBe("household");
+  });
+
   it("reports a failed save without claiming the new scope", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: "Parent access required" }, 403));
     render(<BoardScopeControl householdId="h1" canAuthor value="own" />);

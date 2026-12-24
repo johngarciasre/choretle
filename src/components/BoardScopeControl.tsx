@@ -22,8 +22,17 @@ interface Props {
 
 export function BoardScopeControl({ householdId, canAuthor, value, onSaved }: Props) {
   const [scope, setScope] = useState<BoardScope>(value);
+  const [knownValue, setKnownValue] = useState<BoardScope>(value);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+
+  // HouseholdPage mounts this control while the household fetch is still in
+  // flight, so `value` can arrive after mount (e.g. "household" after "own").
+  // Adopt the prop whenever it changes, without waiting for a user action.
+  if (value !== knownValue) {
+    setKnownValue(value);
+    setScope(value);
+  }
 
   if (!canAuthor) return null;
 
