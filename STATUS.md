@@ -2,18 +2,18 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
-**UAT readiness is on branch `uat/readiness` (23 Dec 2026, off `main` at `7dca4f6`).** It closes
+**UAT readiness merged to `main` (24 Dec 2026, on top of `7dca4f6`; fix at `421fbbb`).** It closes
 the UAT-blocking gaps and adds the runbook: the leader-only `restricted_board_scope` control in
 household settings, the same restricted-session read gate on `GET /api/jobs` (list and
 household-wide), the job page's "Ask to take this chore" button, `takeoversExpired` in the
 Generate-now line, `/notifications` marking items read on click, the bell keeping its stale badge
 on a transient fetch failure, and sample seed inbox rows. New tests: `board-scope-control`,
-`takeover-request-button`, `notifications-page`, a bell retry case, a `GET /api/jobs` scope case and
-`generateNowCopy`; the suite is **1266 tests across 120 files**, green in all four timezones,
-coverage 77.93% / 70.89% / 81.17% / 81.67%, build clean, lint 0 errors. The runbook, scenario pack
+`takeover-request-button`, `notifications-page`, a bell retry case, a `GET /api/jobs` scope case,
+`generateNowCopy` and a board-scope prop-sync regression case; the suite is **1267 tests across 120 files**, green in all four timezones,
+coverage 77.96% / 70.92% / 81.17% / 81.71%, build clean, lint 0 errors. The runbook, scenario pack
 and known-limitations list are in `docs/UAT.md`; `docker-compose.yml` now passes observability and
-superadmin env through. Not yet merged to `main`; `production` untouched; `7dca4f6` itself is also
-still unpushed.
+superadmin env through. `production` untouched; `main` (with `7dca4f6` and this merge) is pushed to
+`origin/main`.
 
 **UAT hardening merged to `main` at `3293ed3` (22 Dec 2026).** It fixes websudo cookie verification
 (split the signed payload at the *last* dot so emails in the JSON do not truncate it; validate the
@@ -133,7 +133,7 @@ live documents are:
 
 ## Test suite
 
-**1266 tests across 120 files on `uat/readiness` (1254/116 on `main` at `3293ed3`).** Green in
+**1267 tests across 120 files on `main` (1254/116 at `3293ed3`).** Green in
 `America/Los_Angeles`, `Asia/Tokyo`, UTC and `Australia/Sydney`. `npm run build` clean apart from
 three known Turbopack warnings (see gaps). The suite runs capped at **4 workers**
 (`vitest.config.ts`, see AGENTS.md).
@@ -146,8 +146,8 @@ three component tests cover the sign-in page, `HouseholdAccessPanel` (add member
 `NotificationsBell`.
 
 Coverage runs via `npx vitest run --coverage` (`@vitest/coverage-v8`; text/html report in
-`coverage/`, gitignored). Latest baseline: **77.85% statements, 70.70% branches, 80.90% functions,
-81.52% lines**.
+`coverage/`, gitignored). Latest baseline: **77.96% statements, 70.92% branches, 81.17% functions,
+81.71% lines**.
 
 ## How chore generation works, in one screen
 

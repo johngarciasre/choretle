@@ -112,17 +112,17 @@ independent axes (authority, credential, PII policy) and the PIN-plus-restricted
   `uat/readiness` (`BoardScopeControl`).
 - Fold `/api/schedules/generate` into `/api/schedules/tick` and move its tests.
 
-## 3b. UAT hardening follow-ups (merged at `3293ed3` → `uat/readiness`)
+## 3b. UAT hardening follow-ups (merged at `3293ed3` → `uat/readiness` → `main`)
 
 - **Extend the component render harness** (`src/__tests__/ui/`, per-file happy-dom + Testing
   Library) to the untested UI surfaces: points, seasons/ceremony/wallet, `/admin/requests`, the
   bell's 60s poll, and the job-page review actions. `/notifications` (mark-read on click) and the
   new `BoardScopeControl` / `TakeoverRequestButton` now have render tests.
-- **Coverage baseline is measured, not enforced.** After `uat/readiness`:
-  `npx vitest run --coverage` reports 77.93% statements / 70.89% branches / 81.17% functions /
-  81.67% lines; add an npm script and thresholds once the team agrees on the floor.
-- **UAT readiness work on `uat/readiness`** — see `docs/UAT.md` for the runbook, scenario pack and
-  known limitations.
+- **Coverage baseline is measured, not enforced.** After `uat/readiness` merged to `main`:
+  `npx vitest run --coverage` reports 77.96% statements / 70.92% branches / 81.17% functions /
+  81.71% lines; add an npm script and thresholds once the team agrees on the floor.
+- **UAT readiness shipped** — merged to `main` (fix at `421fbbb`); see `docs/UAT.md` for the
+  runbook, scenario pack and known limitations.
 
 ## 4. Review queue follow-ups (after P5)
 
