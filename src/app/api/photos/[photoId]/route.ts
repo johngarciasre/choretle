@@ -1,23 +1,27 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
-import { initDb } from "@/db/drizzle";
-import * as schema from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { getDb } from "@/db";
+import { error } from "@/lib/logger.server";
+import { verifyAuth } from "@/lib/auth";
 
-export async function DELETE(request: NextRequest, { params }: { params: Promise<{ photoId: string }> }) {
+async function DELETE(request: NextRequest, { params }: { params: Promise<{ photoId: string }> }) {
   try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
-    }
+    const auth = await verifyAuth(request);
+    if (!auth) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+
+    const rawDb = getDb();
+    if (!rawDb) return NextResponse.json({ error: "Database not available" }, { status: 503 });
 
     const photoId = (await params).photoId;
-    const familyId = request.headers.get("x-family-id");
-
-    await db.delete(schema.photos).where(eq(schema.photos.id, photoId));
-
+    const result = await rawDb.prepare(`DELETE FROM photos WHERE id = ? AND household_id = ?`).run(photoId, auth.householdId);
+    if (result.changes === 0) return NextResponse.json({ error: "Photo not found" }, { status: 404 });
     return NextResponse.json({ success: true });
-  } catch (error) {
-    console.error("Delete photo failed:", error);
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Delete photo failed");
     return NextResponse.json({ error: "Failed to delete photo" }, { status: 500 });
   }
 }
+
+const DELETE_impl = withRoute("DELETE /api/photos/[photoId]", withTenant(DELETE));
+export { DELETE_impl as DELETE };

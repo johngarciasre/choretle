@@ -1,8 +1,10 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 
 const WEBSUDO_COOKIE = "webserversudo-session";
 
-export async function POST(request: NextRequest) {
+async function POST(_request: NextRequest) {
   const response = NextResponse.json({ ok: true });
   
   // Clear websudo cookie
@@ -13,3 +15,6 @@ export async function POST(request: NextRequest) {
   
   return response;
 }
+
+const POST_impl = withRoute("POST /api/auth/websudo/signout", withTenant(POST));
+export { POST_impl as POST };

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { error } from "@/lib/logger";
 
 interface PhotoUploadModalProps {
   isOpen: boolean;
@@ -22,18 +23,18 @@ export default function PhotoUploadModal({ isOpen, onClose, objectType, objectId
     setUploading(true);
 
     try {
-      const familyId = localStorage.getItem("familyId") || "";
+      const householdId = localStorage.getItem("householdId") || "";
       await fetch("/api/photos", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(familyId ? { "x-family-id": familyId } : {}) },
+        headers: { "Content-Type": "application/json", ...(householdId ? { "x-household-id": householdId } : {}) },
         body: JSON.stringify({ objectType, objectId, url, title, isProbative }),
       });
       setUrl("");
       setTitle("");
       setIsProbative(true);
       window.location.reload();
-    } catch (error) {
-      console.error("Upload failed:", error);
+    } catch (err) {
+      error({ err: err }, "Upload failed");
       alert("Failed to upload photo");
     } finally {
       setUploading(false);

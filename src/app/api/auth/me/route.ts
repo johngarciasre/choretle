@@ -1,41 +1,98 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
-import { createServerClient } from "@supabase/ssr";
+import { verifyAuth, verifyPicker, canApprove, canAuthor } from "@/lib/auth";
+import { getDb } from "@/db";
+import { error } from "@/lib/logger.server";
+import { noCache } from "@/lib/http";
+import { suspendTenant } from "@/db/tenant";
+import { getMembershipFor } from "@/lib/membership";
+import { getHouseholdPointsSettings } from "@/lib/points/settings";
 
-export async function GET(request: NextRequest) {
-  const cookieHeader = request.headers.get("cookie") || "";
-  
-  console.log("[AUTH_ME] Cookie header:", cookieHeader ? `${cookieHeader.substring(0, 100)}...` : "EMPTY");
+/**
+ * Identity for the current request. Resolves adults (Supabase / dev cookie),
+ * PIN sessions (kid, tablet adult) and picker tablets, which only ever learn the
+ * household name so the lobby screen has something to render.
+ */
+async function GET(request: NextRequest) {
+  try {
+    const auth = await verifyAuth(request);
 
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          for (const cookie of cookiesToSet) {
-            request.cookies.set(cookie.name, cookie.value);
-          }
-        },
+    if (!auth) {
+      const picker = await verifyPicker(request);
+      if (picker) {
+        const household = (await getDb()
+          .prepare(`select name from households where id = ?`)
+          .get(picker.householdId)) as { name?: string } | undefined;
+        return noCache(
+          NextResponse.json({
+            authenticated: false,
+            picker: { householdId: picker.householdId, householdName: household?.name ?? null },
+          }),
+        );
       }
+      return noCache(NextResponse.json({ authenticated: false }));
     }
-  );
-  
-  const { data: { session } } = await supabase.auth.getSession();
 
-  if (session) {
-    return NextResponse.json({
-      authenticated: true,
-      user: {
-        id: session.user.id,
-        email: session.user.email,
-        role: session.user.user_metadata?.role || "child",
-        name: session.user.user_metadata?.name || "",
-      },
-    });
+    const db = getDb();
+    const user = (await db
+      .prepare(`select id, email, name from users where id = ?`)
+      .get(auth.userId)) as { id: string; email: string | null; name: string } | undefined;
+    const household = (await db
+      .prepare(`select id, name from households where id = ?`)
+      .get(auth.householdId)) as { id: string; name: string } | undefined;
+    const membership = await getMembershipFor(auth.userId, auth.householdId);
+    // Effective flags for the household: `leaderboardEnabled` is already false
+    // while points are off. Every page reads these instead of re-deriving them.
+    const pointsSettings = await getHouseholdPointsSettings(auth.householdId);
+
+    // Every household this person can act in, so the UI can offer a switcher.
+    // Cross-household by definition, and scoped to the caller's own memberships.
+    const households = (await suspendTenant(() =>
+      db
+        .prepare(
+          `select m.household_id, m.role, h.name
+             from memberships m
+             join households h on h.id = m.household_id
+            where m.user_id = ?
+            order by m.joined_at asc`,
+        )
+        .all(auth.userId),
+    )) as { household_id: string; role: string; name: string }[];
+
+    return noCache(
+      NextResponse.json({
+        authenticated: true,
+        user: {
+          id: auth.userId,
+          email: user?.email ?? null,
+          name: user?.name ?? "",
+          role: auth.role,
+        },
+        householdId: auth.householdId,
+        householdName: household?.name ?? null,
+        role: auth.role,
+        membershipId: auth.membershipId,
+        kind: auth.kind,
+        // Authority, resolved by the same predicate the routes use (D26), so a
+        // client never has to re-derive "may I configure this household?" from
+        // the role string.
+        canAuthor: canAuthor(auth),
+        canApprove: canApprove(auth),
+        // P4b-iii: one place for the household's points/leaderboard visibility.
+        pointsEnabled: pointsSettings.pointsEnabled,
+        leaderboardEnabled: pointsSettings.leaderboardEnabled,
+        // The un-complete dialog defaults its Waive box to this leader's last
+        // choice (points-economy plan §2.5).
+        lastWaiveUncompletionPenalty: membership?.lastWaiveUncompletionPenalty ?? 0,
+        households: households.map((row) => ({ id: row.household_id, name: row.name, role: row.role })),
+      }),
+    );
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Auth/me GET failed");
+    return NextResponse.json({ error: "Failed to get auth status" }, { status: 500 });
   }
-
-  return NextResponse.json({ authenticated: false });
 }
+
+const GET_impl = withRoute("GET /api/auth/me", withTenant(GET));
+export { GET_impl as GET };

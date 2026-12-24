@@ -32,6 +32,9 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# The sanitized template is intentionally tracked (human decision, 8 Dec 2026);
+# real env files (`.env.local`, etc.) stay ignored by the rule above.
+!.env.example
 
 # vercel
 .vercel
@@ -43,3 +46,30 @@ src/db/drizzle/
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# agent workspace artifacts
+.qwen/
+.plans/
+.opencode/
+opencode.json
+.choretle*.sqlite
+# QWEN.md is tracked on purpose: it is a one-line @AGENTS.md include, the same
+# pattern as CLAUDE.md, so every agent-facing entry point resolves to one source.
+.choretle-dev.sqlite*
+
+# supabase CLI (local dev state, not actively used)
+supabase/
+
+# local SQLite databases (dev fallback)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
+# Agent workspace (dispatcher plans + review notes)
+.reviews/
+
+# Embedded Postgres used for a local demo (PGLITE_PATH=./.demo-pgdata)
+.demo-pgdata/
+
+# Pressure-rig manifest: plaintext PINs and picker tokens by design
+deploy/loadtest/users.json

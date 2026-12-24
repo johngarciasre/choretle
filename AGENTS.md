@@ -1,60 +1,96 @@
-# Choretle - Project Status (Updated Aug 23, 2026)
+# Choretle
 
-## Objective
-Complete Choretle's core workflow, auto-generation, and scoring logic while enabling a seamless local SQLite fallback for development without requiring PostgreSQL/Supabase setup.
+Choretle is a multi-household SaaS: Postgres is the only data layer, the **household** is the
+tenant, and children sign in with a PIN rather than an email.
 
-## Important Details
-- Next.js 16.3.1 with App Router, Turbopack (default), TypeScript, Tailwind CSS, Drizzle ORM, and Vitest.
-- Hybrid database strategy: uses `POSTGRES_URL` env var for PostgreSQL (`postgres-js`) or falls back to SQLite via `better-sqlite3`.
-- Native addon resolution issue resolved: `better-sqlite3` native bindings are now properly excluded from client-side bundling by using dynamic imports and API-only server code paths.
-- All database initialization logic moved into `src/db/drizzle.ts` with lazy `initDb()` export to prevent top-level module evaluation in client components.
-- **Supabase Auth** is now the primary authentication system (migrated from custom JWT).
+**Start with `STATUS.md`.** This file holds what stays true; the live work state, known gaps and next
+steps live in `docs/agents/`, so a session that only needs to write code does not read a status
+report on every turn.
 
-## Work State
+## CRITICAL RULES
 
-### Completed ✅
-- **Unit Testing Suite**: 456 passing tests across 17 files covering API routes (rotations, tasks, tags, reports, swap-meet), database service layer, dev auth module, middleware, scoring logic, and job completion workflows.
-- **Slate-to-List Auto-Generation**: `slateAutoGen.ts`, `rotation.ts`, `points.ts` with interval-based list generation.
-- **Task Workflow Enforcement**: `jobStatus.ts` and `subtask.ts` enforce state transitions (`todo → doing → done`), history tracking, and point awarding.
-- **Rotation UI**: Drag-and-drop assignment board (`RotationBoard.tsx`, `AssignmentCard.tsx`) with HTML5 drag API, responsive layout, and removal support (X button + drop zone).
-- **Scoring Display**: `Leaderboard.tsx`, dashboard cards, and user profile views with streaks/progress bars.
-- **Hybrid DB Architecture**: `src/db/drizzle.ts` now uses lazy initialization pattern; `next.config.ts` simplified (removed invalid experimental options).
-- **Build Success**: `npm run build` completes successfully with Turbopack after moving all server-side DB logic to API routes and using dynamic imports in client components.
-- **Database Service Layer**: `src/lib/db/service.ts` rewritten with consistent lazy initialization pattern for all database operations.
-- **Repository Setup**: Both `main` and `production` branches pushed to GitHub (https://github.com/johngarciasre/choretle.git).
-- **Reports API**: Implemented 5 report types (daily, done, task, member, wallboard) with real data queries via Drizzle ORM.
-- **Swap Meet Marketplace**: GET returns rotation schedule; POST allows families to share slates via `swap_meet` table entries.
-- **User Profile View**: Fetches user's assigned slates, active lists, current score, completed jobs with category info and streaks.
-- **Task/Job View Details**: Task view shows name/details/status change affordance/comments/history; Job view shows truncated task info with workflow controls and auto-point awarding on completion.
-- **Auth Middleware Enforcement**: Supabase Auth middleware properly enforces JWT/session tokens on `/api/*` routes (returns 401 for unauthenticated requests).
-- **Swap UI Completion**: Rotation dropdowns wired to real API data; share slate functionality added with modal; POST creates `swap_meet` entries.
-- **Team Management UI/API**: Teams can be created/assigned users/toggled; API endpoints for team creation, member assignment, and family settings updates.
-- **Auth Migration (Custom JWT → Supabase Auth)**: Custom HMAC-based JWT system (`src/lib/auth.ts`) removed. Created `src/lib/supabase.ts` with Edge-compatible middleware client using `@supabase/ssr`. Updated signin/signup routes to use Supabase Auth API. Added signout route. Middleware verifies Supabase sessions and sets `x-user-id` header.
-- **Consistent Header**: All pages now use `PageShell` with `NavBar` for consistent navigation across the app.
-- **CRUD for Slates**: Slates list view has delete capability (hover to reveal trash icon); API routes use middleware headers (`x-family-id`).
-- **CRUD for Tasks**: Task page has create/edit/delete modal UI with tag selection; POST/PUT/DELETE operations wired through API routes.
-- **CRUD for Rotations**: New `/api/rotations` endpoint (GET/list, POST/upsert, DELETE); RotationBoard supports drag-and-drop between slates and removal via X button + drop zone.
-- **Tags API**: Added PUT and DELETE methods to tags route; tasks API routes updated to use middleware headers.
+- **NEVER** write to `production` — not the remote branch, not the local branch. No merge, no reset,
+  no `branch -f`, no fast-forward, no push, no promotion of any kind, and **no permission prompt
+  changes this**. Promotion is a human action performed on GitHub. `production` is read-only: inspect
+  it if you must, change nothing.
+- **NEVER** use `--force` or `-f` on any git push — ever.
+- Check which branches exist and what is ahead/behind before pushing anywhere except `main`.
+- Work on a branch, never commit directly to `main` while a phase is in flight.
 
-### Active 🚧
-- None at this time — all HANDOFF.md next steps are complete.
+## Stack
 
-### Blocked ❌
-- "(none)"
+- Next.js 16.3 with App Router, Turbopack, React 19, TypeScript (strict), Tailwind CSS v4, Vitest.
+- **Postgres only** — `pg` via `DATABASE_URL`, PGlite in tests. **No ORM**: `src/db/index.ts` is a
+  small async `prepare()` shim (`get`/`all`/`run`) over the driver, which is imported dynamically so
+  nothing server-only reaches a client bundle. Drizzle was removed; do not reintroduce it.
+- Migrations are numbered SQL in `db/migrations`, applied by `npm run db:migrate` (or automatically
+  outside production) — never on a request path.
+- Supabase Auth for adults; PIN sessions (`kind = 'kid'` / `'tablet_adult'`) for everyone else.
 
-## Next Steps (Active)
-- None at this time — all previous HANDOFF.md next steps are complete.
+## The two axes that decide permissions
 
-## Next Steps (Future)
-1. **Integration tests**: Add more integration tests for new API routes (rotations, tags CRUD).
-2. **Supabase Deployment**: Set up Supabase project with real PostgreSQL database and configure `.env.local` credentials.
-3. **Email Verification & Magic Links**: Enable email confirmation flows in Supabase dashboard as desired.
-4. **Feature Expansion**: Add more views/reports or integrations based on user feedback.
+Do not collapse these (see the plan's D26/D27):
 
-## Relevant Files
-- `src/db/drizzle.ts`: Lazy DB initialization with PostgreSQL/SQLite drivers and schema creation
-- `next.config.ts`: Minimal config ensuring native modules are not bundled for client components
-- `src/lib/db/service.ts`: Server-only service layer (only used via API routes)
-- `src/lib/supabase.ts`: Supabase Auth setup with Edge-compatible middleware client
-- `src/middleware.ts`: Supabase session verification, sets x-user-id/x-family-id headers
-- `src/app/api/*/*/route.ts`: All database operations now go through these server-only endpoints
+| Question | Ask |
+|---|---|
+| May this session **author** (configure slates, edit chores, change settings)? | `canAuthor(auth)` — leader only, adult session only |
+| May this session see or touch **another person's work**? | `isRestrictedSession(auth)`, widened by `households.restricted_board_scope` (D13) |
+
+A PIN session can belong to a membership whose role is `parent`; it is still restricted. New code
+never branches on `role === "child"` / `"parent"`.
+
+## Time
+
+A **day is a `YYYY-MM-DD` string**, never a `Date` cast to a date:
+
+- `todayIn(householdTz)` / `localDateOf(instant, tz)` / `startOfLocalDay(key, tz)` /
+  `addDaysToLocalDate(key, n)` from `src/lib/schedule.ts`.
+- **Schedule predicates take `calendarDateOf(key)`** (local midnight). Handing `shouldGenerateOnDate`
+  the day's UTC midnight asks about the previous weekday on any host west of UTC — that bug shipped
+  once.
+- A list's day is stored as that day's **UTC midnight**, because `idx_lists_slate_start` folds
+  `(start_date at time zone 'UTC')::date`. Keep it that way.
+- No `+24h` arithmetic near a boundary, and no `::date` in a scheduling query.
+- **The suite pins `TZ=America/Los_Angeles`** (`vitest.config.ts`). Day-key bugs are invisible on a
+  UTC host. `TZ=Asia/Tokyo npx vitest run` must also be green; `npm run test:tz:utc` /
+  `test:tz:tokyo` / `test:tz:east` check the rest.
+
+## Commands
+
+```bash
+npm run dev          # dev server
+npm run build        # production build (expect 3 known Turbopack edge warnings — see STATUS)
+npm run test:run     # the gate; TZ=Asia/Tokyo npm run test:run also
+npx vitest run --coverage  # V8 coverage; report in coverage/ (gitignored)
+npm run db:migrate   # needs DATABASE_URL
+node scripts/seed.mjs  # seed a dev database (PGLITE_PATH=... for a scratch file)
+```
+
+**Tests run with 4 workers.** `vitest.config.ts` sets `maxWorkers: 4`, so every `npm`/`npx` test
+command honours it with no flag; override with `--maxWorkers=N` for a one-off. Do not remove it as
+"config noise": this host's default worker count drives PGlite `resetDb` into hook timeouts, and the
+cap is the durable fix for that.
+
+## Conventions
+
+- API routes are the only place that touches the database; never in a client component.
+- DB rows are snake_case; normalise to camelCase at the boundary.
+- Statuses become colours **only** through `src/lib/statusColor.ts` (D12).
+- `src/lib/jobCompletion.ts` is the single implementation of "done" and the only place points are
+  awarded.
+- Tests: integration tests drive real route handlers through `TestHarness` (PGlite); unit tests sit
+  beside the module (`.test.ts`); component render tests live in `src/__tests__/ui/` (`.test.tsx`)
+  and opt in per file with `// @vitest-environment happy-dom` + Testing Library — the global
+  environment stays `node`. `resetDb()` between cases. Build dates from `todayIn(zone)` /
+  `addDaysToLocalDate`, never from the machine clock.
+- **No new code without a test that fails without it.**
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+# This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

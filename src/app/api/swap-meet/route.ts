@@ -1,281 +1,135 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
-import { initDb } from "@/db/drizzle";
-import * as schema from "@/db/schema";
-import { eq, and, desc, sql, or } from "drizzle-orm";
+import { getDb } from "@/db";
+import { error } from "@/lib/logger.server";
+import { verifyAuth } from "@/lib/auth";
+import { suspendTenant } from "@/db/tenant";
+import { getRotationSchedule, upcomingOccurrenceDates } from "@/lib/rotation";
+import { countListsBefore, getHouseholdTimezone } from "@/lib/db/service";
+import { calendarDateOf, todayIn } from "@/lib/schedule";
 
-// ─── Middleware: Verify Auth Token ──────────────────────────────────
-async function verifyAuth(request: NextRequest): Promise<{ userId: string; familyId?: string } | { error: string }> {
-  const cookie = request.cookies.get("auth-token")?.value;
-  if (!cookie) {
-    return { error: "No token provided" };
-  }
-
+async function GET(request: NextRequest) {
   try {
-    const parts = cookie.split(".");
-    if (parts.length !== 3) {
-      return { error: "Invalid token format" };
-    }
+    const auth = await verifyAuth(request);
+    if (!auth) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
 
-    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString());
-    const now = Math.floor(Date.now() / 1000);
-    
-    if (payload.exp && payload.exp < now) {
-      return { error: "Token expired" };
-    }
-
-    // Ensure DB is initialized to validate user exists
-    const db = await initDb();
-    if (!db) {
-      return { error: "Database not initialized" };
-    }
-
-    const user = await db.select().from(schema.users).where(eq(schema.users.id, payload.userId)).first();
-    if (!user) {
-      return { error: "User not found" };
-    }
-
-    return { userId: payload.userId, familyId: payload.familyId || undefined };
-  } catch (error) {
-    console.error("Token verification failed:", error);
-    return { error: "Invalid token" };
-  }
-}
-
-// ─── Helper Functions ───────────────────────────────────────────────
-async function createDb(): Promise<any> {
-  const db = await initDb();
-  if (!db) throw new Error("Database not initialized");
-  return db;
-}
-
-function getValidStatuses(): string[] {
-  return ["pending", "accepted", "rejected"];
-}
-
-// ─── GET: Fetch rotation schedule for swap UI ────────────────────────
-export async function GET(request: NextRequest) {
-  try {
     const url = new URL(request.url);
-    const familyId = url.searchParams.get("familyId");
-    const slateId = url.searchParams.get("slateId");
     const daysAhead = parseInt(url.searchParams.get("daysAhead") || "30", 10);
 
-    if (!familyId) {
-      return NextResponse.json({ error: "familyId is required" }, { status: 400 });
+    const rawDb = getDb();
+    if (!rawDb) return NextResponse.json({ error: "Database not available" }, { status: 503 });
+
+    // Only this household's schedule — the household id comes from the session, never the query.
+    const slates = await rawDb.prepare(`SELECT * FROM slates WHERE household_id = ?`).all(auth.householdId) as any[];
+    if (!slates || slates.length === 0) return NextResponse.json({ assignments: [] });
+
+    const schedule: any[] = [];
+    const householdTimezone = await getHouseholdTimezone(auth.householdId);
+    for (const slate of slates) {
+      const rotations = await rawDb.prepare(`SELECT * FROM rotations WHERE slate_id = ?`).all(slate.id) as any[];
+      if (!rotations || rotations.length === 0) continue;
+
+      const normalized = rotations.map((r: any) => ({
+        id: r.id,
+        slateId: r.slate_id,
+        userId: r.user_id,
+        order: r.order,
+        holdsFor: r.holds_for,
+        isActive: Boolean(r.is_active),
+      }));
+
+      // The same occurrence-anchored counter the generator uses, so this
+      // preview cannot disagree with the rotation board. It is a forecast, not
+      // a commitment: a skipped generation would shift everything after it.
+      // The household's local day, not UTC: the counter is counted from that
+      // day key and the projection is built from the same one.
+      const thisDay = todayIn(householdTimezone);
+      const occurrences = upcomingOccurrenceDates(
+        { ...slate, createdAt: slate.created_at },
+        calendarDateOf(thisDay),
+        Math.max(1, Math.ceil(daysAhead / 7)),
+      );
+      const prior = await countListsBefore(slate.id, thisDay);
+      const assignments = getRotationSchedule(normalized, slate.id, occurrences, prior).map((entry) => ({
+        date: entry.date.getFullYear() + "-" +
+          String(entry.date.getMonth() + 1).padStart(2, "0") + "-" +
+          String(entry.date.getDate()).padStart(2, "0"),
+        userId: entry.userId,
+      }));
+
+      schedule.push({ slateId: slate.id, slateName: slate.name, frequency: slate.frequency,
+        interval: slate.interval || 1, assignments });
     }
-
-    const db = await createDb();
-
-    // Fetch upcoming assignments for all slates in the family
-    const assignments = await getUpcomingAssignments(db, familyId, daysAhead);
-
-    return NextResponse.json({ assignments });
-  } catch (error) {
-    console.error("Failed to fetch rotation schedule:", error);
-    if (error instanceof Error && error.message.includes("Database not initialized")) {
-      return NextResponse.json({ error: "Database not available" }, { status: 503 });
-    }
+    schedule.sort((a: any, b: any) => b.assignments.length - a.assignments.length);
+    return NextResponse.json({ assignments: schedule });
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Failed to fetch rotation schedule");
     return NextResponse.json({ error: "Failed to fetch rotation schedule" }, { status: 500 });
   }
 }
 
-// ─── POST: Share Slates with Another Family (Swap Meet) ─────────────
-export async function POST(request: NextRequest) {
+async function POST(request: NextRequest) {
   try {
-    const authResult = await verifyAuth(request);
-    if ("error" in authResult) {
-      return NextResponse.json({ error: authResult.error }, { status: 401 });
-    }
+    const auth = await verifyAuth(request);
+    if (!auth) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
 
-    const { userId, familyId } = authResult;
     const body = await request.json();
+    const rawDb = getDb();
+    if (!rawDb) return NextResponse.json({ error: "Database not available" }, { status: 503 });
 
-    const {
-      sharingFamilyId,
-      requestingFamilyId,
-      slateIds,
-      messages,
-    } = body;
+    // ─── Swap two rotation entries (the "swap" control on the page) ─────
+    if (body?.rotationId1 && body?.rotationId2) {
+      const { slateId, rotationId1, rotationId2 } = body;
+      const slate = await rawDb.prepare(`SELECT id FROM slates WHERE id = ? AND household_id = ?`).get(slateId, auth.householdId) as any;
+      if (!slate) return NextResponse.json({ error: "Slate not found" }, { status: 404 });
 
-    // Validate required fields
-    if (!sharingFamilyId || !requestingFamilyId) {
-      return NextResponse.json({ error: "sharingFamilyId and requestingFamilyId are required" }, { status: 400 });
+      const first = await rawDb.prepare(`SELECT id, user_id FROM rotations WHERE id = ? AND slate_id = ?`).get(rotationId1, slateId) as any;
+      const second = await rawDb.prepare(`SELECT id, user_id FROM rotations WHERE id = ? AND slate_id = ?`).get(rotationId2, slateId) as any;
+      if (!first || !second) return NextResponse.json({ error: "Rotation not found" }, { status: 404 });
+
+      await rawDb.prepare(`UPDATE rotations SET user_id = ? WHERE id = ?`).run(second.user_id, first.id);
+      await rawDb.prepare(`UPDATE rotations SET user_id = ? WHERE id = ?`).run(first.user_id, second.id);
+
+      return NextResponse.json({ success: true, message: "Rotations swapped successfully" });
     }
 
-    const db = await createDb();
+    // ─── Share slates with another household ───────────────────────────────
+    const { sharingHouseholdId, requestingHouseholdId, slateIds, messages } = body;
 
-    // Verify the sharing family exists and belongs to the authenticated user
-    const sharingFamily = await db.select().from(schema.families).where(eq(schema.families.id, sharingFamilyId)).first();
-    if (!sharingFamily) {
-      return NextResponse.json({ error: "Sharing family not found" }, { status: 404 });
+    if (!sharingHouseholdId || !requestingHouseholdId || !Array.isArray(slateIds)) {
+      return NextResponse.json({ error: "sharingHouseholdId, requestingHouseholdId, and slateIds (array) are required" }, { status: 400 });
+    }
+    if (sharingHouseholdId !== auth.householdId) {
+      return NextResponse.json({ error: "You can only share your own household's slates" }, { status: 403 });
     }
 
-    // Verify requesting family exists
-    const requestingFamily = await db.select().from(schema.families).where(eq(schema.families.id, requestingFamilyId)).first();
-    if (!requestingFamily) {
-      return NextResponse.json({ error: "Requesting family not found" }, { status: 404 });
-    }
+    const requestingHousehold = await suspendTenant(() =>
+      rawDb.prepare(`SELECT id FROM households WHERE id = ?`).get(requestingHouseholdId),
+    ) as any;
+    if (!requestingHousehold) return NextResponse.json({ error: "Requesting household not found" }, { status: 404 });
 
-    // Check that the user is part of the sharing family
-    const isMember = await db.select().from(schema.users).where(
-      and(eq(schema.users.id, userId), eq(schema.users.familyId, sharingFamilyId))
-    ).first();
-
-    if (!isMember) {
-      return NextResponse.json({ error: "You are not a member of the sharing family" }, { status: 403 });
-    }
-
-    // Check for existing swap meet entry between these families (avoid duplicates)
-    const existingSwap = await db.select().from(schema.swapMeet).where(
-      and(
-        eq(schema.swapMeet.sharingFamilyId, sharingFamilyId),
-        or(eq(schema.swapMeet.requestedBy, requestingFamilyId))
-      )
-    ).first();
-
-    if (existingSwap) {
-      return NextResponse.json({ 
-        error: "Swap meet request already exists between these families",
-        existingEntry: { id: existingSwap.id, status: existingSwap.status }
-      }, { status: 409 });
-    }
-
-    // Validate slateIds if provided (must belong to sharing family)
-    const validSlateIds: string[] = [];
-    if (slateIds && Array.isArray(slateIds)) {
-      for (const slateId of slateIds) {
-        const slate = await db.select().from(schema.slates).where(
-          and(eq(schema.slates.id, slateId), eq(schema.slates.familyId, sharingFamilyId))
-        ).first();
-
-        if (slate) {
-          validSlateIds.push(slate.id);
-        } else {
-          console.warn(`Slate ${slateId} not found or doesn't belong to sharing family`);
-        }
-      }
-    }
-
-    // Create swap meet entry for each valid slate
     const createdEntries: any[] = [];
-    const status = "pending";
+    for (const slateId of slateIds) {
+      const slate = await rawDb.prepare(`SELECT id FROM slates WHERE id = ? AND household_id = ?`).get(slateId, sharingHouseholdId) as any;
+      if (!slate) return NextResponse.json({ error: `Slate ${slateId} not found in your household` }, { status: 404 });
 
-    for (const slateId of validSlateIds) {
-      const entry = await db.insert(schema.swapMeet).values({
-        slateId,
-        sharingFamilyId,
-        requestedBy: requestingFamilyId,
-        status,
-        createdAt: new Date(),
-      }).returning("*");
+      const swapMeetId = `sm-${crypto.randomUUID()}`;
+      await rawDb.prepare(
+        `INSERT INTO swap_meet (id, sharing_household_id, requesting_household_id, slate_id, message, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)`
+      ).run(swapMeetId, sharingHouseholdId, requestingHouseholdId, slateId, messages?.[slateId] || null, new Date().toISOString());
 
-      createdEntries.push(entry[0]);
-
-      // Create history entry if needed (requires user ID)
-      try {
-        await db.insert(schema.jobHistory).values({
-          jobId: "swap",
-          action: "swap_meet_request",
-          details: `Shared slate ${slateId} with family ${requestingFamilyId}`,
-          userId,
-        });
-      } catch (historyErr) {
-        console.error("Failed to create swap meet history:", historyErr);
-      }
+      createdEntries.push({ id: swapMeetId, slateId });
     }
 
-    return NextResponse.json({
-      success: true,
-      message: "Swap meet entry created successfully",
-      entries: createdEntries,
-    });
-  } catch (error) {
-    console.error("Swap meet POST failed:", error);
-    if (error instanceof Error && error.message.includes("Database not initialized")) {
-      return NextResponse.json({ error: "Database not available" }, { status: 503 });
-    }
-    return NextResponse.json(
-      { error: "Failed to create swap meet entry", details: String(error) },
-      { status: 500 }
-    );
+    return NextResponse.json({ success: true, message: "Swap meet entry created successfully", entries: createdEntries });
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Swap meet POST failed");
+    return NextResponse.json({ error: "Failed to create swap meet entry" }, { status: 500 });
   }
 }
 
-// ─── Helper: Get Upcoming Assignments ──────────────────────────────
-async function getUpcomingAssignments(db: any, familyId: string, daysAhead: number): Promise<any[]> {
-  const slates = await db.select().from(schema.slates).where(eq(schema.slates.familyId, familyId));
-
-  if (!slates || (slates as any[]).length === 0) {
-    return [];
-  }
-
-  const schedule: any[] = [];
-  const today = new Date();
-
-  for (const slate of slates as any[]) {
-    const rotations = await db.select().from(schema.rotations).where(eq(schema.rotations.slateId, slate.id));
-
-    if (!rotations || (rotations as any[]).length === 0) continue;
-
-    // Calculate upcoming assignments using rotation logic
-    const assignments = calculateUpcomingAssignments(rotations as any[], today, daysAhead);
-
-    schedule.push({
-      slateId: slate.id,
-      slateName: slate.name,
-      frequency: slate.frequency,
-      interval: slate.interval || 1,
-      assignments,
-    });
-  }
-
-  return schedule.sort((a, b) => {
-    // Sort by number of assignments (most active first)
-    return b.assignments.length - a.assignments.length;
-  });
-}
-
-// ─── Helper: Calculate Upcoming Assignments ────────────────────────
-function calculateUpcomingAssignments(
-  rotations: any[],
-  startDate: Date,
-  daysAhead: number
-): any[] {
-  if (!rotations || rotations.length === 0) return [];
-
-  const assignments: any[] = [];
-  
-  // For each rotation, calculate assignment dates
-  for (const rotation of rotations) {
-    let currentDate = new Date(startDate);
-    let dateStr = currentDate.toISOString().split("T")[0];
-
-    while (dateStr <= getDateOffset(new Date(), daysAhead)) {
-      assignments.push({
-        date: dateStr,
-        userId: rotation.userId,
-        isCurrent: false,
-        rotationId: rotation.id,
-        order: rotation.order,
-      });
-
-      // Move to next assignment based on interval
-      currentDate = getNextDate(currentDate, rotation.intervalDays || 7);
-      dateStr = currentDate.toISOString().split("T")[0];
-    }
-  }
-
-  return assignments.sort((a, b) => a.date.localeCompare(b.date));
-}
-
-function getDateOffset(date: Date, days: number): string {
-  const newDate = new Date(date);
-  newDate.setDate(newDate.getDate() + days);
-  return newDate.toISOString().split("T")[0];
-}
-
-function getNextDate(currentDate: Date, intervalDays: number): Date {
-  const next = new Date(currentDate);
-  next.setDate(next.getDate() + intervalDays);
-  return next;
-}
+const GET_impl = withRoute("GET /api/swap-meet", withTenant(GET));
+export { GET_impl as GET };
+const POST_impl = withRoute("POST /api/swap-meet", withTenant(POST));
+export { POST_impl as POST };

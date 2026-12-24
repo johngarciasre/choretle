@@ -1,6 +1,11 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import crypto from "crypto";
+import { error } from "@/lib/logger.server";
+import { getDb } from "@/db";
+import { clientKey, clearAttempts, tooManyAttempts } from "@/lib/rate-limit";
 
 const WEBSUDO_COOKIE = "webserversudo-session";
 const ELEVATION_TTL_MS = 15 * 60 * 1000; // 15 minutes
@@ -18,7 +23,7 @@ interface WebsudoPayload {
 function signWebsudo(payload: WebsudoPayload): string {
   const secret = process.env.WEBSUDO_SECRET;
   if (!secret) {
-    console.error("[websudo] WEBSUDO_SECRET is not configured. Aborting.");
+    error("[websudo] WEBSUDO_SECRET is not configured. Aborting.");
     throw new Error("WEBSUDO_SECRET environment variable must be set");
   }
   const json = JSON.stringify(payload);
@@ -33,18 +38,24 @@ function verifyWebsudo(cookieValue?: string): WebsudoPayload | null {
   if (!cookieValue) return null;
 
   try {
-    const [json, hash] = cookieValue.split(".");
-    if (!json || !hash) return null;
+    // Split at the *last* dot: the JSON payload routinely contains dots (an
+    // email address like `parent@example.com`), so `split(".")` truncates the
+    // JSON and every real elevation cookie fails verification.
+    const separator = cookieValue.lastIndexOf(".");
+    if (separator <= 0) return null;
+    const json = cookieValue.slice(0, separator);
+    const hash = cookieValue.slice(separator + 1);
+    if (!json || !/^[0-9a-f]{64}$/i.test(hash)) return null;
 
     const payload: WebsudoPayload = JSON.parse(json);
-    
-    // Check expiration
-    if (Date.now() > payload.exp) return null;
+    if (!payload || typeof payload !== "object") return null;
+    if (typeof payload.userId !== "string" || !payload.userId) return null;
+    if (typeof payload.exp !== "number" || Date.now() > payload.exp) return null;
 
     // Verify signature
     const secret = process.env.WEBSUDO_SECRET;
     if (!secret) {
-      console.error("[websudo] WEBSUDO_SECRET is not configured. Aborting.");
+      error("[websudo] WEBSUDO_SECRET is not configured. Aborting.");
       throw new Error("WEBSUDO_SECRET environment variable must be set");
     }
     const expectedHash = crypto.createHmac("sha256", secret).update(json).digest("hex");
@@ -67,17 +78,7 @@ function setWebsudoCookie(responseHeaders: Headers, payload: WebsudoPayload): vo
   );
 }
 
-/**
- * Clear websudo cookie.
- */
-function clearWebsudoCookie(responseHeaders: Headers): void {
-  responseHeaders.set(
-    "set-cookie",
-    `${WEBSUDO_COOKIE}=; path=/; secure=true; httponly=true`,
-  );
-}
-
-export async function POST(request: NextRequest) {
+async function POST(request: NextRequest) {
   const body = await request.json();
   const password = (body?.password ?? "").toString();
 
@@ -97,17 +98,8 @@ export async function POST(request: NextRequest) {
         getAll() {
           return request.cookies.getAll();
         },
-        setAll(cookiesToSet) {
-          for (const cookie of cookiesToSet) {
-            const { name, value, options } = cookie;
-            let cookieStr = `${name}=${value}`;
-            if (options) {
-              for (const [key, val] of Object.entries(options)) {
-                cookieStr += `; ${key}=${val}`;
-              }
-            }
-          }
-        },
+        // Cookies are returned on the response below, so nothing to stage here.
+        setAll(_cookiesToSet) {},
       },
     },
   );
@@ -122,6 +114,19 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const attemptKey = clientKey(request, "websudo");
+  if (tooManyAttempts(attemptKey)) {
+    return NextResponse.json({ error: "Too many attempts. Try again later." }, { status: 429 });
+  }
+
+  // Only a parent/admin may elevate. Role comes from our users table.
+  const dbUser = (await getDb()
+    .prepare(`SELECT role FROM memberships WHERE user_id = ?`)
+    .get(session.user.id)) as { role?: string } | undefined;
+  if (!dbUser || !["parent", "admin"].includes(dbUser.role ?? "")) {
+    return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+  }
+
   // Verify the password by attempting to sign in
   const signInResult = await supabase.auth.signInWithPassword({
     email: session.user.email ?? "",
@@ -134,6 +139,7 @@ export async function POST(request: NextRequest) {
       { status: 401 },
     );
   }
+  clearAttempts(attemptKey);
 
   // Set elevated session cookie
   const payload: WebsudoPayload = {
@@ -152,7 +158,7 @@ export async function POST(request: NextRequest) {
   return response;
 }
 
-export async function GET(request: NextRequest) {
+async function GET(request: NextRequest) {
   const cookieHeader = request.headers.get("cookie") || "";
   const setCookie = cookieHeader.split(";").find((c) => c.includes(WEBSUDO_COOKIE));
 
@@ -176,3 +182,8 @@ export async function GET(request: NextRequest) {
     },
   });
 }
+
+const GET_impl = withRoute("GET /api/auth/websudo", withTenant(GET));
+export { GET_impl as GET };
+const POST_impl = withRoute("POST /api/auth/websudo", withTenant(POST));
+export { POST_impl as POST };

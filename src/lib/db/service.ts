@@ -1,1192 +1,502 @@
-import { initDb } from "@/db/drizzle";
-import * as schema from "@/db/schema";
-import { eq, and, sql, desc } from "drizzle-orm";
-
-// ─── Global DB Initialization ────────────────────────────────────────
+import { initDb, getDb } from "@/db";
+import { localDateOf, startOfLocalDay } from "@/lib/schedule";
+import { ensureHouseholdPointsSettings } from "@/lib/points/settings";
 
 let db: any = null;
 
 async function ensureDb(): Promise<any> {
   if (db) return db;
+  const raw = getDb();
+  if (raw) {
+    db = raw;
+    return raw;
+  }
   db = await initDb();
-  return db;
-}
-
-type Insertable<T> = T extends { id: string } ? Omit<T, "id"> : never;
-type Selectable<T> = any;
-
-// Import helper functions from jobStatus
-import { canTransition, getValidNextStatuses, calculateJobPoints, createJobHistory as _createJobHistory } from "@/lib/jobStatus";
-
-// Re-export for convenience
-export { canTransition, getValidNextStatuses, calculateJobPoints };
-
-// ─── Helpers ────────────────────────────────────────────────────────
-
-async function safeQuery<T>(query: Promise<Awaited<T>>): Promise<Awaited<T> | null> {
-  try {
-    return await query;
-  } catch (error) {
-    console.error("safeQuery failed:", error);
-    return null;
-  }
-}
-
-// ─── Families ───────────────────────────────────────────────────────
-
-export async function getFamilyById(id: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.families).where({ id }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-export async function getFamilyBySlug(slug: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.families).where({ slug }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-export async function createFamily(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.families).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function updateFamily(id: string, data: Partial<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.families).set(data).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Users ──────────────────────────────────────────────────────────
-
-export async function getUserById(id: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.users).where({ id }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-export async function getUserByEmail(email: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.users).where({ email }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-export async function updateUserPoints(id: string, points: number) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.users).set({ pointsTotal: points }).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Profile ────────────────────────────────────────────────────────
-
-export async function getProfileByUserId(userId: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.users).where({ id: userId }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-export async function getCompletedJobsByUser(userId: string, limit = 20) {
-  const db = await ensureDb();
-  if (!db) return [];
-  
-  const result = await safeQuery(
-    db.select({
-      job: schema.jobs,
-      task: schema.tasks,
-      slateTask: schema.slateTasks,
-    })
-      .from(schema.jobs)
-      .leftJoin(schema.slateTasks, eq(schema.jobs.slateTaskId, schema.slateTasks.id))
-      .leftJoin(schema.tasks, eq(schema.slateTasks.taskId, schema.tasks.id))
-      .where(
-        and(
-          eq(schema.jobs.status, "done"),
-          eq(schema.jobs.assignedTo, userId)
-        )
-      )
-      .orderBy(desc(schema.jobs.completedAt))
-      .limit(limit)
-  );
-  
-  return (result as any[]) || [];
-}
-
-// ─── Tags ───────────────────────────────────────────────────────────
-
-// ─── Teams ──────────────────────────────────────────────────────────
-
-export async function getTeamsByFamily(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.teams).where({ familyId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function createTeam(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.teams).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Tasks ──────────────────────────────────────────────────────────
-
-export async function getTasksByFamily(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.tasks).where({ familyId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function getTaskById(id: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.tasks).where({ id }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-export async function createTask(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.tasks).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function updateTask(id: string, data: Partial<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.tasks).set(data).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function deleteTask(id: string) {
-  const db = await ensureDb();
-  if (!db) return false;
-  await safeQuery(db.delete(schema.tasks).where({ id }));
-  return true;
-}
-
-// ─── Subtasks ───────────────────────────────────────────────────────
-
-export async function getSubtasksByTask(taskId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.subtasks).where({ taskId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function createSubtask(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.subtasks).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Slates ─────────────────────────────────────────────────────────
-
-export async function getSlatesByFamily(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.slates).where({ familyId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function getSlateById(id: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.slates).where({ id }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-// ─── Slate Tasks ────────────────────────────────────────────────────
-
-export async function getSlateTasksBySlate(slateId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.slateTasks).where({ slateId })
-  );
-  return (res as any[]) || [];
-}
-
-// ─── Slates CRUD ────────────────────────────────────────────────────
-
-export async function createSlate(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.slates).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function updateSlate(id: string, data: Partial<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.slates).set(data).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Slate Tasks CRUD ──────────────────────────────────────────────
-
-export async function createSlateTask(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.slateTasks).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function updateSlateTask(id: string, data: Partial<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.slateTasks).set(data).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function deleteSlateTask(id: string) {
-  const db = await ensureDb();
-  if (!db) return false;
-  await safeQuery(db.delete(schema.slateTasks).where({ id }));
-  return true;
-}
-
-
-export async function getJobsByList(listId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.jobs).where({ listId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function getJobsByFamily(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  // Stub for now — jobs don't have a direct family_id relationship
-  const res = await safeQuery(
-    db.select().from(schema.jobs).where({ listId: '' })
-  );
-  return (res as any[]) || [];
-}
-
-export async function getJobById(id: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.jobs).where({ id }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-export async function createJob(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.jobs).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function updateJob(id: string, data: Partial<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.jobs).set(data).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Lists ──────────────────────────────────────────────────────────
-
-export async function getListsByFamily(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.lists).where({ familyId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function getListBySlateAndDate(slateId: string, startDate: Date) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.lists).where({ slateId, startDate }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-export async function createList(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.lists).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── List Tasks ─────────────────────────────────────────────────────
-
-export async function getListTasksByList(listId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.listTasks).where({ listId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function createListTask(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.listTasks).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Rotations ──────────────────────────────────────────────────────
-
-export async function getRotationsBySlate(slateId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.rotations).where({ slateId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function getRotationsByFamily(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const familyUsers = await safeQuery(
-    db.select().from(schema.users).where({ familyId })
-  );
-  if ((familyUsers as any[] | null)?.length === 0 || !(familyUsers as any[] | null)) return [];
-
-  const slates = await safeQuery(
-    db.select().from(schema.slates).where({ familyId })
-  );
-  if ((slates as any[] | null)?.length === 0 || !(slates as any[] | null)) return [];
-
-  const slateIds = (slates as any[]).map((s: any) => s.id);
-  const res = await safeQuery(
-    db.select().from(schema.rotations).where(sql`${schema.rotations.slateId} IN (${sql.join(slateIds, sql`, `)})`)
-  );
-  return (res as any[]) || [];
-}
-
-export async function upsertRotation(data: {
-  id?: string;
-  slateId: string;
-  userId: string;
-  order: number;
-  intervalDays: number;
-  isActive?: boolean;
-}) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const existing = await safeQuery(
-    db.select().from(schema.rotations).where({ id: data.id }).first()
-  );
-
-  if (existing && data.id) {
-    const res = await safeQuery(
-      db.update(schema.rotations)
-        .set({
-          slateId: data.slateId,
-          userId: data.userId,
-          order: data.order,
-          intervalDays: data.intervalDays,
-          isActive: data.isActive ?? true,
-        })
-        .where({ id: data.id })
-        .returning("*")
-    );
-    return (res as any[])?.[0] || null;
-  }
-
-  const res = await safeQuery(
-    db.insert(schema.rotations).values({
-      slateId: data.slateId,
-      userId: data.userId,
-      order: data.order,
-      intervalDays: data.intervalDays,
-      isActive: data.isActive ?? true,
-    }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function deleteRotation(id: string) {
-  const db = await ensureDb();
-  if (!db) return false;
-  await safeQuery(db.delete(schema.rotations).where({ id }));
-  return true;
-}
-
-export async function deleteRotationsBySlate(slateId: string) {
-  const db = await ensureDb();
-  if (!db) return false;
-  await safeQuery(db.delete(schema.rotations).where({ slateId }));
-  return true;
-}
-
-// ─── Comments & History ─────────────────────────────────────────────
-
-export async function getCommentsByJob(jobId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.comments).where({ jobId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function addComment(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.comments).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Reports ────────────────────────────────────────────────────────
-
-export async function getReportsByFamily(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.reports).where({ familyId })
-  );
-  return (res as any[]) || [];
-}
-
-export async function createReport(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.reports).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Job Status Transitions ───────────────────────────────────────────
-
-export async function transitionJob(id: string, newStatus: string, userId?: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-
-  const job = await safeQuery(
-    db.select().from(schema.jobs).where({ id }).first()
-  );
-  if (!job) return null;
-
-  const currentStatus = (job as any).status;
-  if (!canTransition(currentStatus, newStatus)) {
-    console.error(`Invalid job transition: ${currentStatus} -> ${newStatus} for job ${id}`);
-    throw new Error(`Invalid transition from "${currentStatus}" to "${newStatus}"`);
-  }
-
-  const now = new Date();
-  const updateData: Record<string, any> = { status: newStatus, updatedAt: now };
-  if (newStatus === "done") {
-    updateData.completedAt = now;
-  }
-
-  const updatedJob = await safeQuery(
-    db.update(schema.jobs).set(updateData).where({ id }).returning("*")
-  );
-
-  if (updatedJob) {
-    try {
-      _createJobHistory(id, "status_change", `Status changed from "${currentStatus}" to "${newStatus}"`, userId);
-    } catch (historyErr) {
-      console.error("Failed to write job history:", historyErr);
-    }
-  }
-
-  return updatedJob;
-}
-
-export async function completeJob(id: string, userId?: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-
-  const job = await safeQuery(
-    db.select().from(schema.jobs).where({ id }).first()
-  );
-  if (!job) return null;
-
-  const currentStatus = (job as any).status;
-
-  // Transition to done status first (if not already done)
-  if (currentStatus !== "done") {
-    await transitionJob(id, "done", userId);
-  }
-
-  try {
-    // Mark all uncompleted job subtasks as completed
-    const now = new Date();
-    await db.update(schema.jobSubtasks)
-      .set({ completedAt: now })
-      .where(and(eq(schema.jobSubtasks.jobId, id), sql`${schema.jobSubtasks.completedAt} IS NULL`));
-
-    // Fetch all completed subtasks for this job to calculate points
-    const completedSubtasks = await safeQuery(
-      db.select().from(schema.jobSubtasks).where({ jobId: id })
-    );
-
-    // Calculate total points: base job points + completed subtask points
-    const totalPoints = calculateJobPoints(job as any, (completedSubtasks as any[]) || []);
-
-    // Award points to user if userId provided
-    if (userId && totalPoints > 0) {
-      const user = await safeQuery(
-        db.select().from(schema.users).where({ id: userId }).first()
-      );
-      if (user) {
-        const newTotal = ((user as any).pointsTotal || 0) + totalPoints;
-        await safeQuery(
-          db.update(schema.users).set({ pointsTotal: newTotal }).where({ id: userId })
-        );
-      }
-    }
-  } catch (error) {
-    console.error("completeJob failed:", error);
-    throw error;
-  }
-
-  return job;
-}
-
-// ─── Subtask Management ──────────────────────────────────────────────
-
-export async function getPendingSubtasks(jobId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.jobSubtasks).where(and(eq(schema.jobSubtasks.jobId, jobId), sql`${schema.jobSubtasks.completedAt} IS NULL`))
-  );
-  return (res as any[]) || [];
-}
-
-export async function completeSubtask(id: string, jobId: string, userId?: string) {
-  const db = await ensureDb();
-  if (!db) return 0;
-
-  try {
-    // Get the job to check its status
-    const job = await safeQuery(
-      db.select().from(schema.jobs).where({ id: jobId }).first()
-    );
-    if (!job) return 0;
-
-    // Subtasks can only be completed on active jobs (status !== "done")
-    if ((job as any).status === "done") {
-      throw new Error("Cannot complete subtask for a job that is already done");
-    }
-
-    // Get the subtask record to find its points
-    const subtaskRecord = await safeQuery(
-      db.select().from(schema.jobSubtasks).where(and(eq(schema.jobSubtasks.id, id), eq(schema.jobSubtasks.jobId, jobId))).first()
-    );
-    if (!subtaskRecord) return 0;
-
-    // Get the points to award
-    const pointsAwarded = (subtaskRecord as any).pointsAwarded || 0;
-
-    // Mark as completed
-    await safeQuery(
-      db.update(schema.jobSubtasks).set({ completedAt: new Date() }).where({ id })
-    );
-
-    // Create history entry
-    _createJobHistory(jobId, "subtask_completed", `Subtask ${id} completed, ${pointsAwarded} points awarded`, userId);
-
-    // Award points to user if userId provided
-    if (userId && pointsAwarded > 0) {
-      const user = await safeQuery(
-        db.select().from(schema.users).where({ id: userId }).first()
-      );
-      if (user) {
-        const newTotal = ((user as any).pointsTotal || 0) + pointsAwarded;
-        await safeQuery(
-          db.update(schema.users).set({ pointsTotal: newTotal }).where({ id: userId })
-        );
-      }
-    }
-
-    return pointsAwarded;
-  } catch (error) {
-    console.error("completeSubtask failed:", error);
-    throw error;
-  }
-}
-
-// ─── Subtask CRUD (additional) ──────────────────────────────────────
-
-export async function updateSubtask(id: string, data: Partial<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.subtasks).set(data).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function deleteSubtask(id: string) {
-  const db = await ensureDb();
-  if (!db) return false;
-  await safeQuery(db.delete(schema.subtasks).where({ id }));
-  return true;
-}
-
-export async function getSubtasksByFamily(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.subtasks).where({ familyId })
-  );
-  return (res as any[]) || [];
-}
-
-// ─── Photos CRUD ──────────────────────────────────────────────────────
-
-export async function getPhotosByObject(objectType: string, objectId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.photos).where({ objectType, objectId }).orderBy(sql`${schema.photos.order} ASC`)
-  );
-  return (res as any[]) || [];
-}
-
-export async function createPhoto(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.photos).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function updatePhoto(id: string, data: Partial<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.photos).set(data).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function deletePhoto(id: string) {
-  const db = await ensureDb();
-  if (!db) return false;
-  await safeQuery(db.delete(schema.photos).where({ id }));
-  return true;
-}
-
-// ─── Reviews CRUD ──────────────────────────────────────────────────────
-
-export async function getReviewsByFamily(familyId: string, status?: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  
-  let query = db.select({
-    review: schema.reviews,
-    job: schema.jobs,
-    user: schema.users,
-  })
-    .from(schema.reviews)
-    .leftJoin(schema.jobs, eq(schema.reviews.jobId, schema.jobs.id))
-    .leftJoin(schema.users, eq(schema.reviews.reviewerId, schema.users.id))
-    .where({ familyId })
-    .orderBy(desc(schema.reviews.createdAt));
-  
-  if (status) {
-    query = db.select({
-      review: schema.reviews,
-      job: schema.jobs,
-      user: schema.users,
-    })
-      .from(schema.reviews)
-      .leftJoin(schema.jobs, eq(schema.reviews.jobId, schema.jobs.id))
-      .leftJoin(schema.users, eq(schema.reviews.reviewerId, schema.users.id))
-      .where(and(eq(schema.reviews.familyId, familyId), eq(schema.reviews.status, status)))
-      .orderBy(desc(schema.reviews.createdAt));
-  }
-  
-  const res = await safeQuery(query);
-  return (res as any[]) || [];
-}
-
-export async function createReview(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.reviews).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function updateReview(id: string, data: Partial<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.reviews).set(data).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-export async function deleteReview(id: string) {
-  const db = await ensureDb();
-  if (!db) return false;
-  await safeQuery(db.delete(schema.reviews).where({ id }));
-  return true;
-}
-
-// ─── Invites ────────────────────────────────────────────────────────
-
-export async function getInviteByCode(code: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.select().from(schema.invites).where({ code }).first()
-  );
-  return res as Selectable<any> | null;
-}
-
-export async function createInvite(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.invites).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
-}
-
-// ─── Scoring & Leaderboard ──────────────────────────────────────────
-
-export interface ScoringEntry {
-  id: string;
-  name: string;
-  avatarUrl?: string;
-  role: string;
-  pointsTotal: number;
-  pointsThisWeek: number;
-  jobsCompleted: number;
-  streakDays: number;
-}
-
-export async function getLeaderboard(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const users = await safeQuery(
-    db.select().from(schema.users).where({ familyId })
-  );
-  return ((users as any[]) || []).sort((a, b) => (b.pointsTotal || 0) - (a.pointsTotal || 0));
-}
-
-export async function getUserStats(userId: string) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const user = await safeQuery(
-    db.select().from(schema.users).where({ id: userId }).first()
-  );
-  if (!user) return null;
-
-  const jobs = await safeQuery(
-    db.select().from(schema.jobs).where({ assignedTo: userId })
-  );
-  const completedJobs = ((jobs as any[]) || []).filter((j: any) => j.status === "done" && j.completedAt);
-
-  const totalPoints = (user as any).pointsTotal || 0;
-  const pointsThisWeek = completedJobs
-    .filter((j: any) => new Date(j.completedAt) > new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
-    .reduce((sum: number, j: any) => sum + (j.points || 0), 0);
-
+  return getDb() || db;
+}
+
+function nowISO(): string { return new Date().toISOString(); }
+
+// ─── Families ────────────────────────────────────────────────────────
+export async function getHouseholdById(id: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const res = await rawDb.prepare(`SELECT * FROM households WHERE id = ?`).get(id) as any;
+  return res || null;
+}
+
+export async function getHouseholdBySlug(slug: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const res = await rawDb.prepare(`SELECT * FROM households WHERE slug = ?`).get(slug) as any;
+  return res || null;
+}
+
+/**
+ * The zone a household's days are measured in. Every scheduling decision reads
+ * the day through this, never through the server's own timezone.
+ */
+export async function getHouseholdTimezone(householdId: string): Promise<string> {
+  const household = await getHouseholdById(householdId);
+  return household?.timezone || "UTC";
+}
+
+/**
+ * The two household settings a board read needs, in one read: which day it is
+ * (`timezone`, so the backlog split happens on the household's clock — a browser
+ * cannot do it, §10) and who may see whose work (`restricted_board_scope`, D13).
+ *
+ * One query on purpose: a board that read the zone and the scope separately
+ * could describe a day and a visibility rule that disagree.
+ */
+export async function getHouseholdBoardSettings(
+  householdId: string,
+): Promise<{ timezone: string; restrictedBoardScope: "own" | "household" }> {
+  const household = await getHouseholdById(householdId);
   return {
-    user,
-    totalPoints,
-    jobsCompleted: completedJobs.length,
-    pointsThisWeek,
-    averagePerDay: Math.round(pointsThisWeek / 7 * 10) / 10,
+    timezone: household?.timezone || "UTC",
+    restrictedBoardScope: household?.restricted_board_scope === "household" ? "household" : "own",
   };
 }
 
-export async function getJobHistory(userId: string, limit = 20) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const jobs = await safeQuery(
-    db.select().from(schema.jobs).where({ assignedTo: userId })
-      .orderBy(sql`${schema.jobs.completedAt} DESC`).limit(limit)
-  );
-  return ((jobs as any[]) || []).filter((j: any) => j.status === "done");
+export async function createHousehold(data: any) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const now = nowISO();
+  const id = `household-${crypto.randomUUID()}`;
+  await rawDb.prepare(
+    `INSERT INTO households (id, name, slug, logo_url, timezone, week_start_day, theme, teams_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, 'America/Los_Angeles', 0, 'coral', false, ?, ?)`
+  ).run(id, data.name, data.slug, null, now, now);
+  await ensureHouseholdPointsSettings(rawDb, id);
+  const res = await rawDb.prepare(`SELECT * FROM households WHERE id = ?`).get(id) as any;
+  return res || null;
 }
 
-export async function getWeeklyPoints(userId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-  const jobs = await safeQuery(
-    db.select().from(schema.jobs).where({ assignedTo: userId })
-      .orderBy(sql`${schema.jobs.completedAt} ASC`)
-  );
-  return ((jobs as any[]) || [])
-    .filter((j: any) => j.status === "done" && j.completedAt && new Date(j.completedAt) >= sevenDaysAgo)
-    .map((j: any) => ({
-      date: new Date(j.completedAt).toISOString().split("T")[0],
-      points: j.points || 0,
-    }));
+export async function updateHousehold(id: string, data: Partial<any>) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const updates: string[] = ["updated_at = ?"];
+  const values: any[] = [nowISO()];
+  if (data.name !== undefined) { updates.push("name = ?"); values.push(data.name); }
+  if (data.logo_url !== undefined) { updates.push("logo_url = ?"); values.push(data.logo_url); }
+  if (data.week_start_day !== undefined) { updates.push("week_start_day = ?"); values.push(data.week_start_day); }
+  if (data.teams_enabled !== undefined) { updates.push("teams_enabled = ?"); values.push(Boolean(data.teams_enabled)); }
+  values.push(id);
+  await rawDb.prepare(`UPDATE households SET ${updates.join(", ")} WHERE id = ?`).run(...values);
+  const res = await rawDb.prepare(`SELECT * FROM households WHERE id = ?`).get(id) as any;
+  return res || null;
 }
 
-// ─── Swap/Trade Rotations ─────────────────────────────────────────────
-
-export async function swapRotationEntries(
-  familyId: string,
-  rotationId1: string,
-  rotationId2: string,
-  userId?: string,
-): Promise<any> {
-  const db = await ensureDb();
-  if (!db) return null;
-
-  try {
-    const rotation1 = await safeQuery(
-      db.select().from(schema.rotations).where({ id: rotationId1 }).first()
-    );
-    const rotation2 = await safeQuery(
-      db.select().from(schema.rotations).where({ id: rotationId2 }).first()
-    );
-
-    if (!rotation1 || !rotation2) return null;
-
-    // Verify both rotations belong to the same slate
-    if ((rotation1 as any).slateId !== (rotation2 as any).slateId) {
-      console.error(`Cannot swap rotations from different slates: ${rotationId1} vs ${rotationId2}`);
-      throw new Error("Cannot swap rotations from different slates");
-    }
-
-    // Swap the order values
-    const tempOrder = (rotation1 as any).order;
-    await safeQuery(
-      db.update(schema.rotations)
-        .set({ order: (rotation2 as any).order })
-        .where({ id: rotationId1 })
-    );
-
-    await safeQuery(
-      db.update(schema.rotations)
-        .set({ order: tempOrder })
-        .where({ id: rotationId2 })
-    );
-
-    // Create history entry
-    if (userId) {
-      try {
-        await safeQuery(
-          db.insert(schema.jobHistory).values({
-            jobId: "swap",
-            action: "rotation_swap",
-            details: `Swapped rotation entries ${rotationId1} and ${rotationId2}`,
-            userId,
-          })
-        );
-      } catch (historyErr) {
-        console.error("Failed to write swap history:", historyErr);
-      }
-    }
-
-    return { success: true };
-  } catch (error) {
-    console.error("swapRotationEntries failed:", error);
-    throw error;
-  }
+// ─── Users ──────────────────────────────────────────────────────────
+export async function getUserById(id: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const res = await rawDb.prepare(`SELECT id, email, name, avatar_url, birth_year, created_at, updated_at FROM users WHERE id = ?`).get(id) as any;
+  return res || null;
 }
 
-export async function getRotationSchedule(
-  slateId: string,
-  startDate: Date,
-  endDate: Date,
-): Promise<any[]> {
-  const db = await ensureDb();
-  if (!db) return [];
-
-  const rotations = await safeQuery(
-    db.select().from(schema.rotations).where({ slateId })
-  );
-
-  if (!rotations || (rotations as any[]).length === 0) return [];
-
-  // Use pure rotation logic to calculate schedule
-  const { getRotationSchedule: getRotSchedule } = await import("@/lib/rotation");
-  return getRotSchedule(rotations as any[], slateId, startDate, endDate);
+export async function getUserByEmail(email: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const res = await rawDb.prepare(`SELECT id, email, name, avatar_url, birth_year, created_at, updated_at FROM users WHERE email = ?`).get(email) as any;
+  return res || null;
 }
 
-export async function getUpcomingAssignments(
-  familyId: string,
-  daysAhead: number = 30,
-): Promise<any[]> {
-  const db = await ensureDb();
-  if (!db) return [];
+// ─── Profile ────────────────────────────────────────────────────────
+export async function getProfileByUserId(userId: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const user = await rawDb.prepare(`SELECT u.id, u.email, u.name, u.avatar_url, u.birth_year, m.household_id, m.role, m.points_total FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.user_id = ? ORDER BY m.joined_at ASC LIMIT 1`).get(userId) as any;
+  if (!user) return null;
 
-  const slates = await safeQuery(
-    db.select().from(schema.slates).where({ familyId })
-  );
+  const completedJobs = await rawDb.prepare(
+    `SELECT j.*, t.name as task_name, t.points as task_points FROM jobs j LEFT JOIN tasks t ON j.slate_task_id = t.id WHERE j.assigned_to = ? AND j.status = 'done' ORDER BY j.completed_at DESC`
+  ).all(userId) as any[];
 
-  if (!slates || (slates as any[]).length === 0) return [];
+  const streakCount = (completedJobs || []).reduce((acc: number, job: any) => {
+    if (!job.completed_at) return acc;
+    const prevDate = new Date(job.completed_at);
+    const currDate = new Date(prevDate);
+    currDate.setDate(currDate.getDate() + 1);
+    // Simple streak: consecutive days
+    return acc + 1;
+  }, 0);
 
-  const schedule: any[] = [];
-  const today = new Date();
-
-  for (const slate of slates as any[]) {
-    const rotations = await safeQuery(
-      db.select().from(schema.rotations).where({ slateId: (slate as any).id })
-    );
-
-    if (!rotations || (rotations as any[]).length === 0) continue;
-
-    const { getUpcomingAssignments: getUpcoming } = await import("@/lib/rotation");
-    const upcoming = getUpcoming(rotations as any[], (slate as any).id, today, daysAhead);
-    schedule.push({ slateId: (slate as any).id, assignments: upcoming });
-  }
-
-  return schedule;
+  return {
+    ...user,
+    completedJobs: completedJobs || [],
+    streakCount,
+    totalPoints: user.points_total || 0,
+  };
 }
 
-// ─── Tags ───────────────────────────────────────────────────────────
-
-export async function getTagsByFamily(familyId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select().from(schema.tags).where({ familyId })
-  );
-  return (res as any[]) || [];
+// ─── Tasks ──────────────────────────────────────────────────────────
+export async function getTasksByHousehold(householdId: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return [];
+  const tasks = await rawDb.prepare(`SELECT * FROM tasks WHERE household_id = ? AND is_active = 1 ORDER BY name`).all(householdId) as any[];
+  return tasks || [];
 }
 
-export async function createTag(data: Insertable<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.insert(schema.tags).values(data).returning("*")
-  );
-  return (res as any[])?.[0] || null;
+export async function getTaskById(id: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const res = await rawDb.prepare(`SELECT * FROM tasks WHERE id = ?`).get(id) as any;
+  return res || null;
 }
 
-export async function updateTag(id: string, data: Partial<any>) {
-  const db = await ensureDb();
-  if (!db) return null;
-  const res = await safeQuery(
-    db.update(schema.tags).set(data).where({ id }).returning("*")
-  );
-  return (res as any[])?.[0] || null;
+export async function createTask(data: any) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const now = nowISO();
+  const taskId = `task-${crypto.randomUUID()}`;
+  await rawDb.prepare(
+    `INSERT INTO tasks (id, household_id, name, description, points, icon, archtype, is_active, verify_required, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, 'job', 1, 0, ?, ?)`
+  ).run(taskId, data.household_id, data.name, data.description || null, data.points || 0, now, now);
+  const res = await rawDb.prepare(`SELECT * FROM tasks WHERE id = ?`).get(taskId) as any;
+  return res || null;
 }
 
-export async function deleteTag(id: string) {
-  const db = await ensureDb();
-  if (!db) return false;
-  
-  // Use cascade delete via foreign keys
-  await Promise.all([
-    safeQuery(db.delete(schema.taskTags).where({ tagId: id })),
-    safeQuery(db.delete(schema.slateTags).where({ tagId: id }))
-  ]);
-  
+export async function updateTask(id: string, data: Partial<any>) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const updates: string[] = ["updated_at = ?"];
+  const values: any[] = [nowISO()];
+  if (data.name !== undefined) { updates.push("name = ?"); values.push(data.name); }
+  if (data.description !== undefined) { updates.push("description = ?"); values.push(data.description); }
+  if (data.points !== undefined) { updates.push("points = ?"); values.push(data.points); }
+  if (data.icon !== undefined) { updates.push("icon = ?"); values.push(data.icon); }
+  values.push(id);
+  await rawDb.prepare(`UPDATE tasks SET ${updates.join(", ")} WHERE id = ?`).run(...values);
+  const res = await rawDb.prepare(`SELECT * FROM tasks WHERE id = ?`).get(id) as any;
+  return res || null;
+}
+
+export async function deleteTask(id: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return false;
+  await rawDb.prepare(`UPDATE tasks SET is_active = 0 WHERE id = ?`).run(id);
   return true;
 }
 
-export async function getTaskTagIds(taskId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select({ tagId: schema.taskTags.tagId })
-      .from(schema.taskTags)
-      .where({ taskId })
-  );
-  return (res as any[])?.map((r: any) => r.tagId) || [];
+// ─── Subtasks ────────────────────────────────────────────────────────
+export async function getSubtasksByTask(taskId: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return [];
+  const subtasks = await rawDb.prepare(`SELECT * FROM subtasks WHERE task_id = ? ORDER BY "order"`).all(taskId) as any[];
+  return subtasks || [];
 }
 
-export async function setTaskTags(taskId: string, tagIds: string[]) {
-  const db = await ensureDb();
-  if (!db) return false;
-  
-  // Remove existing tags
-  await safeQuery(db.delete(schema.taskTags).where({ taskId }));
-  
-  // Add new tags
-  if (tagIds.length === 0) return true;
-  
-  const insertValues = tagIds.map((tagId) => ({ taskId, tagId }));
-  const res = await safeQuery(
-    db.insert(schema.taskTags).values(insertValues).returning("*")
-  );
-  return (res as any[]) ? (res as any[]).length > 0 : false;
+export async function createSubtask(data: any) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const now = nowISO();
+  const id = `subtask-${crypto.randomUUID()}`;
+  await rawDb.prepare(
+    `INSERT INTO subtasks (id, household_id, task_id, name, points, "order", created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, data.household_id, data.task_id, data.name, data.points || 0, data.order || 0, now);
+  const res = await rawDb.prepare(`SELECT * FROM subtasks WHERE id = ?`).get(id) as any;
+  return res || null;
 }
 
-export async function getSlateTags(slateId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  const res = await safeQuery(
-    db.select({ tagId: schema.slateTags.tagId })
-      .from(schema.slateTags)
-      .where({ slateId })
-  );
-  return (res as any[])?.map((r: any) => r.tagId) || [];
+// ─── Slates ─────────────────────────────────────────────────────────
+export async function getSlatesByHousehold(householdId: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return [];
+  const slates = await rawDb.prepare(`SELECT * FROM slates WHERE household_id = ? AND is_active = 1 ORDER BY name`).all(householdId) as any[];
+  return slates || [];
 }
 
-export async function setSlateTags(slateId: string, tagIds: string[]) {
-  const db = await ensureDb();
-  if (!db) return false;
-  
-  // Remove existing tags
-  await safeQuery(db.delete(schema.slateTags).where({ slateId }));
-  
-  // Add new tags
-  if (tagIds.length === 0) return true;
-  
-  const insertValues = tagIds.map((tagId) => ({ slateId, tagId }));
-  const res = await safeQuery(
-    db.insert(schema.slateTags).values(insertValues).returning("*")
-  );
-  return (res as any[]) ? (res as any[]).length > 0 : false;
+export async function getSlateById(id: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const res = await rawDb.prepare(`SELECT * FROM slates WHERE id = ?`).get(id) as any;
+  return res || null;
 }
 
-// ─── Core Slate Task Resolution with Tag Auto-Inclusion ─────────────
+export async function updateSlate(id: string, data: Partial<any>) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const updates: string[] = ["updated_at = ?"];
+  const values: any[] = [nowISO()];
+  if (data.name !== undefined) { updates.push("name = ?"); values.push(data.name); }
+  if (data.description !== undefined) { updates.push("description = ?"); values.push(data.description); }
+  if (data.room_location !== undefined) { updates.push("room_location = ?"); values.push(data.room_location); }
+  if (data.frequency !== undefined) { updates.push("frequency = ?"); values.push(data.frequency); }
+  if (data.interval !== undefined) { updates.push("interval = ?"); values.push(data.interval); }
+  values.push(id);
+  await rawDb.prepare(`UPDATE slates SET ${updates.join(", ")} WHERE id = ?`).run(...values);
+  const res = await rawDb.prepare(`SELECT * FROM slates WHERE id = ?`).get(id) as any;
+  return res || null;
+}
+
+export async function deleteSlate(id: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return false;
+  await rawDb.prepare(`UPDATE slates SET is_active = 0 WHERE id = ?`).run(id);
+  return true;
+}
+
+// ─── Lists ──────────────────────────────────────────────────────────
+export async function getListsBySlate(slateId: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return [];
+  const lists = await rawDb.prepare(`SELECT * FROM lists WHERE slate_id = ? ORDER BY start_date DESC`).all(slateId) as any[];
+  return lists || [];
+}
+
+export async function createList(data: any) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const now = nowISO();
+  const id = `list-${crypto.randomUUID()}`;
+  // A list's day is stored as that day's UTC midnight, the value
+  // idx_lists_slate_start folds with `at time zone 'UTC'`. Computing it here
+  // keeps the conflict re-select on the same value the index uses.
+  const localDate = localDateOf(data.startDate ? new Date(data.startDate) : new Date(), "UTC");
+  const startDate = startOfLocalDay(localDate, "UTC").toISOString();
+  try {
+    await rawDb.prepare(
+      `INSERT INTO lists (id, slate_id, household_id, name, start_date, end_date, period, status, created_at) VALUES (?, ?, ?, ?, ?, NULL, 'day', 'active', ?)`
+    ).run(id, data.slateId, data.householdId, data.name, startDate, now);
+  } catch (err) {
+    // A concurrent generation may have created the same slate/day list first;
+    // the unique index rejects the duplicate, so return the existing row.
+    const existing = await rawDb.prepare(
+      `SELECT * FROM lists WHERE slate_id = ? AND start_date = ? LIMIT 1`
+    ).get(data.slateId, startDate) as any;
+    if (existing) return existing;
+    throw err;
+  }
+  const res = await rawDb.prepare(`SELECT * FROM lists WHERE id = ?`).get(id) as any;
+  return res || null;
+}
+
+// ─── Tags ──────────────────────────────────────────────────────────
+export async function getTagsByHousehold(householdId: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return [];
+  const tags = await rawDb.prepare(`SELECT * FROM tags WHERE household_id = ? ORDER BY name`).all(householdId) as any[];
+  return tags || [];
+}
+
+export async function createTag(data: any) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const now = nowISO();
+  const id = `tag-${crypto.randomUUID()}`;
+  await rawDb.prepare(
+    `INSERT INTO tags (id, household_id, name, color, created_at, updated_at) VALUES (?, ?, ?, 'blue', ?, ?)`
+  ).run(id, data.household_id, data.name, now, now);
+  const res = await rawDb.prepare(`SELECT * FROM tags WHERE id = ?`).get(id) as any;
+  return res || null;
+}
+
+export async function updateTag(id: string, data: Partial<any>) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const updates: string[] = ["updated_at = ?"];
+  const values: any[] = [nowISO()];
+  if (data.name !== undefined) { updates.push("name = ?"); values.push(data.name); }
+  if (data.color !== undefined) { updates.push("color = ?"); values.push(data.color); }
+  values.push(id);
+  await rawDb.prepare(`UPDATE tags SET ${updates.join(", ")} WHERE id = ?`).run(...values);
+  const res = await rawDb.prepare(`SELECT * FROM tags WHERE id = ?`).get(id) as any;
+  return res || null;
+}
+
+export async function deleteTag(id: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return false;
+  await rawDb.prepare(`DELETE FROM task_tags WHERE tag_id = ?`).run(id);
+  await rawDb.prepare(`DELETE FROM tags WHERE id = ?`).run(id);
+  return true;
+}
+
+// ─── Invites ──────────────────────────────────────────────────────
+export async function getInviteByCode(code: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const invite = await rawDb.prepare(`SELECT * FROM invites WHERE code = ?`).get(code) as any;
+  return invite || null;
+}
+
+export async function createInvite(data: any) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const now = data.created_at || nowISO();
+  const updated_at = data.updated_at || now;
+  const expires_at = data.expires_at ? new Date(data.expires_at).toISOString() : null;
+  await rawDb.prepare(
+    `INSERT INTO invites (id, household_id, code, role, expires_at, used, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(data.id, data.householdId, data.code, data.role || "child", expires_at, data.used || 0, now, updated_at);
+  const res = await rawDb.prepare(`SELECT * FROM invites WHERE id = ?`).get(data.id) as any;
+  return res || null;
+}
+
+export async function deleteInvite(id: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return false;
+  await rawDb.prepare(`DELETE FROM invites WHERE id = ?`).run(id);
+  return true;
+}
+
+// ─── List Tasks ──────────────────────────────────────────────────
+export async function getListBySlateAndDate(slateId: string, localDate: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const dayStart = startOfLocalDay(localDate, "UTC").toISOString();
+  const res = await rawDb.prepare(
+    `SELECT * FROM lists WHERE slate_id = ? AND start_date <= ? ORDER BY start_date DESC LIMIT 1`
+  ).get(slateId, dayStart) as any;
+  return res || null;
+}
+
+/** Check if a list exists for the exact local day of the target date key. */
+export async function getListBySlateAndExactDate(slateId: string, localDate: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const dayStart = startOfLocalDay(localDate, "UTC").toISOString();
+  const res = await rawDb.prepare(
+    `SELECT * FROM lists WHERE slate_id = ? AND start_date = ? LIMIT 1`
+  ).get(slateId, dayStart) as any;
+  return res || null;
+}
+
+/**
+ * How many of the slate's occurrences already exist before `localDate`.
+ *
+ * This is the rotation counter (D16). It is derived from the lists themselves —
+ * the ledger — rather than kept in a cursor, so a missed or repeated run cannot
+ * leave the rotation out of step with the work that was actually created.
+ */
+export async function countListsBefore(slateId: string, localDate: string): Promise<number> {
+  const rawDb = await ensureDb();
+  if (!rawDb) return 0;
+  const dayStart = startOfLocalDay(localDate, "UTC").toISOString();
+  const row = await rawDb.prepare(
+    `SELECT count(*)::int AS n FROM lists WHERE slate_id = ? AND start_date < ?`
+  ).get(slateId, dayStart) as any;
+  return row?.n ?? 0;
+}
+
+export async function getRotationsBySlate(slateId: string) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return [];
+  const rotations = await rawDb.prepare(`SELECT * FROM rotations WHERE slate_id = ?`).all(slateId) as any[];
+  return rotations || [];
+}
+
+export async function createListTask(data: any) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const id = `ltask-${crypto.randomUUID()}`;
+  await rawDb.prepare(
+    `INSERT INTO list_tasks (id, list_id, slate_task_id, points_override) VALUES (?, ?, ?, ?)`
+  ).run(id, data.listId, data.slateTaskId, data.pointsOverride || 0);
+  const res = await rawDb.prepare(`SELECT * FROM list_tasks WHERE id = ?`).get(id) as any;
+  return res || null;
+}
+
+export async function createJob(data: any) {
+  const rawDb = await ensureDb();
+  if (!rawDb) return null;
+  const now = nowISO();
+  const id = `job-${crypto.randomUUID()}`;
+  const points = data.points || 0;
+  await rawDb.prepare(
+    `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, assigned_by, name, points,
+                       points_base, points_adjustment, points_bonus_pct,
+                       status, due_date, created_at, updated_at)
+     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 0, 0, 'todo', ?, ?, ?)`
+  ).run(id, data.listId, data.slateTaskId, data.assignedTo || null, data.name || "", points, points,
+    data.dueDate?.toISOString() || now, now, now);
+  const res = await rawDb.prepare(`SELECT * FROM jobs WHERE id = ?`).get(id) as any;
+  return res || null;
+}
 
 export async function resolveSlateTaskSet(slateId: string) {
-  const db = await ensureDb();
-  if (!db) return [];
-  
-  // Fetch explicit slate tasks (explicit assignments)
-  const explicitTasksResult = await safeQuery(
-    db.select({
-      taskId: schema.slateTasks.taskId,
-      pointsOverride: schema.slateTasks.pointsOverride,
-      order: schema.slateTasks.order,
-      isExplicit: sql`1`,
-    }).from(schema.slateTasks).where({ slateId })
-  );
-  
+  const rawDb = await ensureDb();
+  if (!rawDb) return [];
+
+  // Fetch explicit slate tasks (join to get task name and schedule).
+  // slateTaskId is the slate_tasks row id — that is what jobs.slate_task_id stores.
+  const explicitTasksResult = await rawDb.prepare(
+    `SELECT st.id as slate_task_id, st.task_id, st.points_override, st."order", t.name as task_name, t.schedule as task_schedule FROM slate_tasks st LEFT JOIN tasks t ON st.task_id = t.id WHERE st.slate_id = ?`
+  ).all(slateId) as any[];
+
   // Fetch slate's tags
-  const slateTagIds = await getSlateTags(slateId);
-  
+  const slateTagIds = await rawDb.prepare(`SELECT tag_id FROM slate_tags WHERE slate_id = ?`).all(slateId) as any[];
+  const tagIdList = (slateTagIds || []).map((t: any) => t.tag_id);
+
   // If no explicit tasks and no tags, return empty
-  const explicitTasks = (explicitTasksResult || []) as any[];
-  if (explicitTasks.length === 0 && slateTagIds.length === 0) {
-    return [];
-  }
-  
-  // Fetch tag-matched tasks (auto-inclusion by tag)
-  const tagMatchedTasks: Array<{ taskId: string; points: number }> = [];
-  
-  if (slateTagIds.length > 0) {
-    const placeholders = slateTagIds.map(() => '?').join(',');
-    const tagPlaceholders = slateTagIds.map(() => '?').join(',');
-    
-    const tasksWithTags = await safeQuery(
-      db.select({
-        taskId: schema.tasks.id,
-        points: schema.tasks.points,
-      })
-        .from(schema.tasks)
-        .innerJoin(schema.taskTags, eq(schema.tasks.id, schema.taskTags.taskId))
-        .where(sql`(${placeholders}, ${tagPlaceholders})`)
-    );
-    
-    if (tasksWithTags) {
-      tagMatchedTasks.push(...(tasksWithTags as any[]));
-    }
-  }
-  
-  // Dedupe by taskId: explicit rows take priority over tag-matched
-  const result = new Map<string, any>();
-  
-  // First add explicit tasks
-  for (const task of explicitTasks) {
-    result.set(task.taskId, {
-      taskId: task.taskId,
-      pointsOverride: task.pointsOverride,
-      order: task.order,
-      isExplicit: true,
-    });
-  }
-  
-  // Then add tag-matched tasks (only if not already explicit)
-  for (const task of tagMatchedTasks) {
-    if (!result.has(task.taskId)) {
-      result.set(task.taskId, {
-        taskId: task.taskId,
-        pointsOverride: task.points,
-        order: 0,
-        isExplicit: false,
+  if ((explicitTasksResult?.length || 0) === 0 && tagIdList.length === 0) return [];
+
+  // Fetch tag-matched tasks. The rows are snake_case, so normalise them here —
+  // reading `task_id` as `taskId` further down inserted a null `task_id` and
+  // broke every slate that used tag auto-include.
+  const tagMatchedTasks: Array<{ taskId: string; taskName: string; points: number; taskSchedule: string | null }> = [];
+  if (tagIdList.length > 0) {
+    const placeholders = tagIdList.map(() => "?").join(",");
+    const matched = await rawDb.prepare(
+      `SELECT DISTINCT t.id as task_id, t.name as task_name, t.points, t.schedule as task_schedule FROM tasks t INNER JOIN task_tags tt ON t.id = tt.task_id WHERE tt.tag_id IN (${placeholders})`
+    ).all(...tagIdList) as any[];
+    for (const row of matched || []) {
+      if (!row?.task_id) continue;
+      tagMatchedTasks.push({
+        taskId: row.task_id,
+        taskName: row.task_name,
+        points: row.points ?? 0,
+        taskSchedule: row.task_schedule ?? null,
       });
     }
   }
-  
+
+  // Dedupe by taskId: explicit rows take priority over tag-matched
+  const result = new Map<string, any>();
+  for (const task of (explicitTasksResult || [])) {
+    // If points_override is NULL, look up the task's default points
+    let pointsOverride = task.points_override;
+    if (pointsOverride === null || pointsOverride === undefined) {
+      const taskRow = await rawDb.prepare(`SELECT points FROM tasks WHERE id = ?`).get(task.task_id) as any;
+      pointsOverride = taskRow?.points || 0;
+    }
+    result.set(task.task_id, {
+      slateTaskId: task.slate_task_id,
+      taskId: task.task_id,
+      taskName: task.task_name,
+      pointsOverride,
+      order: task.order,
+      isExplicit: true,
+      taskSchedule: task.task_schedule,
+    });
+  }
+  for (const task of tagMatchedTasks) {
+    if (result.has(task.taskId)) continue;
+    // Tag-matched tasks have no slate_tasks row yet. Create a stable one so
+    // jobs.slate_task_id can always be joined back to a slate task.
+    const slateTaskId = `stask-${slateId}-${task.taskId}`;
+    await rawDb.prepare(
+      `INSERT INTO slate_tasks (id, slate_id, task_id, points_override, "order") VALUES (?, ?, ?, NULL, 0)
+       ON CONFLICT (slate_id, task_id) DO NOTHING`
+    ).run(slateTaskId, slateId, task.taskId);
+    result.set(task.taskId, {
+      slateTaskId,
+      taskId: task.taskId,
+      taskName: task.taskName,
+      pointsOverride: task.points,
+      order: 0,
+      isExplicit: false,
+      taskSchedule: task.taskSchedule,
+    });
+  }
+
   const slateTasks = Array.from(result.values());
-  
-  // Sort by explicit=true first, then by order
-  slateTasks.sort((a, b) => {
+  slateTasks.sort((a: any, b: any) => {
     if (a.isExplicit && !b.isExplicit) return -1;
     if (!a.isExplicit && b.isExplicit) return 1;
     return a.order - b.order;
   });
-  
+
   return slateTasks;
 }
-

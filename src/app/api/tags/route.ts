@@ -1,76 +1,108 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
-import { initDb } from "@/db/drizzle";
-import * as schema from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { getDb } from "@/db";
+import { error } from "@/lib/logger.server";
+import { verifyAuth, canAuthor } from "@/lib/auth";
 
-export async function GET(request: NextRequest) {
+async function GET(request: NextRequest) {
   try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
+    const auth = await verifyAuth(request);
+    if (!auth) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
-    const familyId = request.headers.get("x-family-id");
-
-    if (!familyId) {
-      return NextResponse.json([]);
+    const householdId = auth.householdId;
+    if (!householdId) {
+      return NextResponse.json({ error: "Household ID required" }, { status: 400 });
     }
 
-    // Get tags with task counts
-    const tagsWithCounts = await db.select({
-      tag: schema.tags,
-      taskCount: sql<number>`COUNT(DISTINCT ${schema.taskTags.taskId})`,
-    })
-      .from(schema.tags)
-      .leftJoin(schema.taskTags, eq(schema.tags.id, schema.taskTags.tagId))
-      .where(eq(schema.tags.familyId, familyId))
-      .groupBy(schema.tags.id);
+    const rawDb = getDb();
+    if (!rawDb) {
+      return NextResponse.json({ error: "Database not available" }, { status: 503 });
+    }
 
-    const result = tagsWithCounts.map((row: any) => ({
-      ...row.tag,
-      taskCount: row.taskCount || 0,
-    }));
+    // Get tags with task counts using raw SQL (Drizzle ORM fails on SQLite joins+groupBy)
+    const tagsWithCounts = await rawDb.prepare(`
+      SELECT t.*, COUNT(DISTINCT tt.id) as "taskCount"
+      FROM tags t
+      LEFT JOIN task_tags tt ON t.id = tt.tag_id
+      WHERE t.household_id = ?
+      GROUP BY t.id
+    `).all(householdId) as any[];
 
-    return NextResponse.json(result);
-  } catch (error) {
-    console.error("Tags GET failed:", error);
+    return NextResponse.json(tagsWithCounts);
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Tags GET failed");
     return NextResponse.json({ error: "Failed to fetch tags" }, { status: 500 });
   }
 }
 
-export async function POST(request: NextRequest) {
+async function POST(request: NextRequest) {
   try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
+    const auth = await verifyAuth(request);
+    if (!auth) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
+    if (!canAuthor(auth)) {
+      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
     }
 
     const body = await request.json();
     const { name, color } = body;
 
-    const familyId = request.headers.get("x-family-id");
-    if (!name || !familyId) {
-      return NextResponse.json({ error: "name and familyId are required" }, { status: 400 });
+    const householdId = auth.householdId;
+    if (!householdId) {
+      return NextResponse.json({ error: "Household ID required" }, { status: 400 });
     }
 
-    const tag = await db.insert(schema.tags).values({
-      name,
-      familyId,
-      color,
-    }).returning("*");
+    if (!name) {
+      return NextResponse.json({ error: "name is required" }, { status: 400 });
+    }
 
-    return NextResponse.json(tag[0], { status: 201 });
-  } catch (error) {
-    console.error("Tags POST failed:", error);
+    const rawDb = getDb();
+    if (!rawDb) {
+      return NextResponse.json({ error: "Database not available" }, { status: 503 });
+    }
+
+    // Check for duplicate tag name within the same household
+    const existing = await rawDb.prepare(
+      `SELECT * FROM tags WHERE household_id = ? AND name = ? LIMIT 1`
+    ).get(householdId, name) as any;
+
+    if (existing) {
+      return NextResponse.json({ error: `Tag name "${name}" already exists in this household` }, { status: 409 });
+    }
+
+    const tagId = `tag-${crypto.randomUUID()}`;
+    await rawDb.prepare(
+      `INSERT INTO tags (id, name, household_id, color, created_at) VALUES (?, ?, ?, ?, ?)`
+    ).run(tagId, name, householdId, color || null, new Date().toISOString());
+
+    const tag = await rawDb.prepare(`SELECT * FROM tags WHERE id = ?`).get(tagId) as any;
+
+    return NextResponse.json(tag, { status: 201 });
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Tags POST failed");
     return NextResponse.json({ error: "Failed to create tag" }, { status: 500 });
   }
 }
 
-export async function PUT(request: NextRequest) {
+async function PUT(request: NextRequest) {
   try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
+    const auth = await verifyAuth(request);
+    if (!auth) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
+    if (!canAuthor(auth)) {
+      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+    }
+
+    const householdId = auth.householdId;
+    if (!householdId) {
+      return NextResponse.json({ error: "Household ID required" }, { status: 400 });
     }
 
     const body = await request.json();
@@ -80,27 +112,58 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "id is required" }, { status: 400 });
     }
 
-    const result = await db.update(schema.tags)
-      .set({ name, color })
-      .where(eq(schema.tags.id, id))
-      .returning("*");
+    const rawDb = getDb();
+    if (!rawDb) {
+      return NextResponse.json({ error: "Database not available" }, { status: 503 });
+    }
 
-    if (!result || !result[0]) {
+    // Get existing tag to check household and new name
+    const existingTag = await rawDb.prepare(
+      `SELECT * FROM tags WHERE id = ? AND household_id = ?`
+    ).get(id, householdId) as any;
+
+    if (!existingTag) {
       return NextResponse.json({ error: "Tag not found" }, { status: 404 });
     }
 
-    return NextResponse.json(result[0]);
-  } catch (error) {
-    console.error("Tags PUT failed:", error);
+    // Check for duplicate name (only if name is changing)
+    if (name && name !== existingTag.name) {
+      const duplicate = await rawDb.prepare(
+        `SELECT * FROM tags WHERE household_id = ? AND name = ? AND id != ? LIMIT 1`
+      ).get(householdId, name, id) as any;
+
+      if (duplicate) {
+        return NextResponse.json({ error: `Tag name "${name}" already exists in this household` }, { status: 409 });
+      }
+    }
+
+    await rawDb.prepare(
+      `UPDATE tags SET name = ?, color = ? WHERE id = ? AND household_id = ?`
+    ).run(name, color || null, id, householdId);
+
+    const updated = await rawDb.prepare(`SELECT * FROM tags WHERE id = ? AND household_id = ?`).get(id, householdId) as any;
+
+    return NextResponse.json(updated);
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Tags PUT failed");
     return NextResponse.json({ error: "Failed to update tag" }, { status: 500 });
   }
 }
 
-export async function DELETE(request: NextRequest) {
+async function DELETE(request: NextRequest) {
   try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
+    const auth = await verifyAuth(request);
+    if (!auth) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
+    if (!canAuthor(auth)) {
+      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+    }
+
+    const householdId = auth.householdId;
+    if (!householdId) {
+      return NextResponse.json({ error: "Household ID required" }, { status: 400 });
     }
 
     const body = await request.json();
@@ -110,14 +173,31 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "id is required" }, { status: 400 });
     }
 
-    // Delete tag from junction tables first (cascade via FK constraints in PostgreSQL)
-    await db.delete(schema.taskTags).where(eq(schema.taskTags.tagId, id));
-    await db.delete(schema.slateTags).where(eq(schema.slateTags.tagId, id));
-    await db.delete(schema.tags).where(eq(schema.tags.id, id));
+    const rawDb = getDb();
+    if (!rawDb) {
+      return NextResponse.json({ error: "Database not available" }, { status: 503 });
+    }
+
+    const owned = await rawDb.prepare(`SELECT id FROM tags WHERE id = ? AND household_id = ?`).get(id, householdId);
+    if (!owned) return NextResponse.json({ error: "Tag not found" }, { status: 404 });
+
+    // Delete tag from junction tables first (no FK cascades in the SQLite schema)
+    await rawDb.prepare(`DELETE FROM task_tags WHERE tag_id = ?`).run(id);
+    await rawDb.prepare(`DELETE FROM slate_tags WHERE tag_id = ?`).run(id);
+    await rawDb.prepare(`DELETE FROM tags WHERE id = ? AND household_id = ?`).run(id, householdId);
 
     return NextResponse.json({ success: true });
-  } catch (error) {
-    console.error("Tags DELETE failed:", error);
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Tags DELETE failed");
     return NextResponse.json({ error: "Failed to delete tag" }, { status: 500 });
   }
 }
+
+const GET_impl = withRoute("GET /api/tags", withTenant(GET));
+export { GET_impl as GET };
+const POST_impl = withRoute("POST /api/tags", withTenant(POST));
+export { POST_impl as POST };
+const PUT_impl = withRoute("PUT /api/tags", withTenant(PUT));
+export { PUT_impl as PUT };
+const DELETE_impl = withRoute("DELETE /api/tags", withTenant(DELETE));
+export { DELETE_impl as DELETE };

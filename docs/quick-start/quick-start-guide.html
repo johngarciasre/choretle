@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Choretle Quick Start for Parents</title>
+<style>
+  :root{
+    --ink:#3b2f63;
+    --muted:#6b6480;
+    --cream:#fdf7ef;
+    --coral:#f97362;
+    --teal:#3fc9b0;
+    --grape:#8b6bd1;
+    --rule:#e7dfd3;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;
+    background:var(--cream);
+    color:var(--ink);
+    font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  .page{max-width:52rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
+
+  header.masthead{border-bottom:3px solid var(--ink);padding-bottom:1.25rem;margin-bottom:2rem}
+  .kicker{font-size:.78rem;letter-spacing:.14em;text-transform:uppercase;color:var(--coral);font-weight:700;margin:0 0 .4rem}
+  h1{font-size:2.4rem;line-height:1.1;margin:0 0 .6rem;letter-spacing:-.01em}
+  .lede{font-size:1.05rem;color:var(--muted);margin:0;max-width:38rem}
+
+  .todo{background:#fff;border:2px solid var(--rule);border-radius:14px;padding:1rem 1.25rem;margin:1.75rem 0 2.5rem}
+  .todo h2{margin:0 0 .5rem;font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .todo ol{margin:0;padding-left:1.25rem}
+  .todo li{margin:.2rem 0}
+
+  section.step{margin:0 0 2.75rem;break-inside:avoid-page}
+  .step-head{display:flex;align-items:baseline;gap:.7rem;margin:0 0 .7rem}
+  .step-no{
+    flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;
+    width:2rem;height:2rem;border-radius:999px;background:var(--ink);color:#fff;
+    font-weight:700;font-size:.95rem;
+  }
+  h2{font-size:1.45rem;line-height:1.2;margin:0}
+  h3{font-size:1.02rem;margin:1.4rem 0 .4rem}
+  p{margin:.55rem 0}
+  ul,ol{margin:.5rem 0;padding-left:1.2rem}
+  li{margin:.25rem 0}
+  code{
+    background:#fff;border:1px solid var(--rule);border-radius:6px;
+    padding:.05rem .3rem;font-size:.88em;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  }
+  .note{
+    border-left:4px solid var(--teal);background:#fff;border-radius:0 12px 12px 0;
+    padding:.7rem .9rem;margin:.9rem 0;font-size:.95rem;
+  }
+  .note strong{color:var(--ink)}
+
+  figure.shot{margin:1rem 0 1.4rem;break-inside:avoid}
+  .shot-frame{position:relative;border:2px solid var(--rule);border-radius:14px;overflow:hidden;background:#fff}
+  .shot-frame img{display:block;width:100%;height:auto}
+
+  .pin{
+    position:absolute;transform:translate(-50%,-50%);
+    display:flex;align-items:center;justify-content:center;
+    width:1.6rem;height:1.6rem;border-radius:999px;
+    background:var(--coral);color:#fff;font-weight:800;font-size:.8rem;
+    border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.28);
+    font-variant-numeric:tabular-nums;
+  }
+  figcaption{margin-top:.55rem;font-size:.9rem;color:var(--muted)}
+  figcaption ol{margin:.35rem 0 0;padding-left:1.3rem}
+  figcaption li{margin:.1rem 0}
+
+  table{border-collapse:collapse;width:100%;margin:.8rem 0;font-size:.94rem;background:#fff}
+  th,td{border:1px solid var(--rule);padding:.45rem .6rem;text-align:left;vertical-align:top}
+  th{background:#f2ebdf;font-size:.85rem;letter-spacing:.02em}
+
+  .checklist{background:#fff;border:2px solid var(--rule);border-radius:14px;padding:1rem 1.25rem}
+  .checklist li{list-style:none;margin:.35rem 0}
+  .checklist li::before{content:"☐";margin-right:.55rem;color:var(--grape)}
+
+  footer{margin-top:3rem;border-top:2px solid var(--rule);padding-top:1rem;font-size:.85rem;color:var(--muted)}
+
+  @page{size:letter;margin:.55in .6in}
+  @media print{
+    body{background:#fff;font-size:10.5pt}
+    .page{max-width:none;padding:0}
+    .todo,.note,figure.shot,.checklist{break-inside:avoid}
+    section.step{break-inside:auto}
+    .step-head{break-after:avoid}
+    h2{break-after:avoid}
+    a{color:inherit;text-decoration:none}
+    .pin{box-shadow:none;border-width:1.5px}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="masthead">
+  <p class="kicker">Choretle · Parent setup</p>
+  <h1>Quick start for parents</h1>
+  <p class="lede">Sign in, set up your household, and get one real chore in front of your child — about 15 minutes. Every screenshot below is the live app.</p>
+</header>
+
+<div class="todo">
+  <h2>What you will do</h2>
+  <ol>
+    <li>Create the parent account and household.</li>
+    <li>Name the household and add your children.</li>
+    <li>Set a four-picture code for each child and enrol a tablet.</li>
+    <li>Create your first chore.</li>
+    <li>Group chores into a slate and rotate it between children.</li>
+    <li>Hand the tablet to your child.</li>
+  </ol>
+  <p style="margin:.6rem 0 0;font-size:.9rem;color:var(--muted)">You need one adult email per household and a tablet or phone for the children. Children under 13 never need an email address.</p>
+</div>
+
+<!-- ─────────────────────────────────────────────────────────────── 1 -->
+<section class="step">
+  <div class="step-head"><span class="step-no">1</span><h2>Create your parent account</h2></div>
+  <p>Open Choretle and choose <strong>Get Started</strong>. On the sign-in card, switch to <strong>Sign up</strong>.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/02-signup.png" alt="Choretle sign-up card with name, email, password, household code and a Sign Up button">
+      <span class="pin" style="left:31.5%;top:25.6%">1</span>
+      <span class="pin" style="left:31.5%;top:32.4%">2</span>
+      <span class="pin" style="left:31.5%;top:39.1%">3</span>
+      <span class="pin" style="left:31.5%;top:45.8%">4</span>
+      <span class="pin" style="left:64%;top:56.8%">5</span>
+    </div>
+    <figcaption>
+      <ol>
+        <li>Your name — this is what the household sees on scores and reviews.</li>
+        <li>Email — your sign-in and where household mail goes.</li>
+        <li>Password.</li>
+        <li><strong>Household code — leave this blank.</strong> Blank creates a new household and makes you its parent. A code is only for joining a household that already exists.</li>
+        <li>Sign Up, then you land on the parent dashboard.</li>
+      </ol>
+    </figcaption>
+  </figure>
+  <div class="note"><strong>Second parent?</strong> Ask the first parent for a join code from <em>Household Settings → Join Codes</em>, then sign up with that code filled in.</div>
+</section>
+
+<!-- ─────────────────────────────────────────────────────────────── 2 -->
+<section class="step">
+  <div class="step-head"><span class="step-no">2</span><h2>Name the household</h2></div>
+  <p>Open the initials bubble in the top-right corner and choose <strong>Household Settings</strong>.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/03-household.png" alt="Household Settings page showing household name, timezone, week start day, tags and join codes">
+      <span class="pin" style="left:9.5%;top:36.4%">1</span>
+      <span class="pin" style="left:9.5%;top:41.4%">2</span>
+      <span class="pin" style="left:9.5%;top:53.2%">3</span>
+      <span class="pin" style="left:9.5%;top:93.2%">4</span>
+    </div>
+    <figcaption>
+      <ol>
+        <li>Click the pencil beside the name to rename it. Your household name shows on the child picker and on reports.</li>
+        <li>Timezone and Week Starts On are used for streaks and weekly reports.</li>
+        <li><strong>Tags</strong> label chores by room or type, and let a slate pull in every chore with that tag.</li>
+        <li><strong>Join Codes</strong> let a second parent or an older child join the household.</li>
+      </ol>
+    </figcaption>
+  </figure>
+</section>
+
+<!-- ─────────────────────────────────────────────────────────────── 3 -->
+<section class="step">
+  <div class="step-head"><span class="step-no">3</span><h2>Add your children</h2></div>
+  <p>Scroll down the same page to <strong>Add someone</strong> and add each child once.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/05-add-someone.png" alt="Add someone panel with name, role, email fields and chips for each member">
+      <span class="pin" style="left:9.5%;top:54.5%">1</span>
+      <span class="pin" style="left:90%;top:54.8%">2</span>
+      <span class="pin" style="left:9.5%;top:62.7%">3</span>
+    </div>
+    <figcaption>
+      <ol>
+        <li>First name only is enough. Email is optional and only for people 13 and over — leave it blank for younger children.</li>
+        <li><strong>Add</strong> — repeat for each child.</li>
+        <li>Each member then appears as a chip. Tapping a chip sets that person's picture code.</li>
+      </ol>
+    </figcaption>
+  </figure>
+  <h3>Set a picture code</h3>
+  <p>Tap a child's chip to open their picture code, then tap four pictures. The code saves on the fourth tap — there is no save button.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/06-picture-code.png" alt="Picture code dialog with four empty slots above a grid of pictures">
+    </div>
+    <figcaption>The four slots at the top fill as you tap. Tap them in the same order next time, and the same picture can be used twice.</figcaption>
+  </figure>
+  <div class="note">A child with no picture code cannot sign in yet — their name will not appear on the picker. If a child is missing from the picker later, this is the reason.</div>
+</section>
+
+<!-- ─────────────────────────────────────────────────────────────── 4 -->
+<section class="step">
+  <div class="step-head"><span class="step-no">4</span><h2>Enrol a tablet</h2></div>
+  <p>Still on Household Settings, find <strong>Enrol this tablet</strong>. Leave the dropdown on <strong>A shared tablet</strong> and choose <strong>Create code</strong>.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/07-enroll-qr.png" alt="Enrol this tablet card showing a QR code and a setup link">
+    </div>
+    <figcaption>Scan the QR code with the tablet's camera, or copy the setup link and open it there. The tablet stays signed in as a picker, so the children only ever see faces and pictures.</figcaption>
+  </figure>
+  <ul>
+    <li>Codes are single-use and expire after five minutes. Create a new one if it lapses.</li>
+    <li>Choose <strong>&lt;name&gt;'s own device</strong> in the dropdown instead if a child keeps a personal tablet.</li>
+    <li>Every enrolled device is listed under <strong>Signed-in devices</strong>, where you can revoke it.</li>
+  </ul>
+</section>
+
+<!-- ─────────────────────────────────────────────────────────────── 5 -->
+<section class="step">
+  <div class="step-head"><span class="step-no">5</span><h2>Create your first chore</h2></div>
+  <p>Open <strong>Tasks</strong> and choose <strong>New Task</strong> (the dashboard has the same button).</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/08-new-chore.png" alt="Create New Task form with name, description, points, tag pills and a weekly schedule">
+      <span class="pin" style="left:32%;top:24.6%">1</span>
+      <span class="pin" style="left:32%;top:35.7%">2</span>
+      <span class="pin" style="left:32%;top:48.8%">3</span>
+      <span class="pin" style="left:32%;top:54.0%">4</span>
+      <span class="pin" style="left:32%;top:76.8%">5</span>
+    </div>
+    <figcaption>
+      <ol>
+        <li>A name the child will recognize: <em>Wipe the kitchen counters</em>, not <em>Clean up</em>.</li>
+        <li>One or two sentences describing what "done" looks like. This is what saves arguments later.</li>
+        <li>Points for finishing it. Small chores are usually 5, bigger ones 10–15.</li>
+        <li>Optional tags, so slates can group chores by room.</li>
+        <li>How often the chore comes around — here, weekly on Monday.</li>
+      </ol>
+    </figcaption>
+  </figure>
+  <p><strong>Save</strong> at the bottom of the form. The chore opens in its own page, ready to be grouped into a slate.</p>
+  <h3>A chore that happens once</h3>
+  <p>On the dashboard, <strong>One-off Chore</strong> creates a single job that skips the slate and the rotation entirely — useful for today's dishes or a favor.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/19-one-off-chore.png" alt="Dashboard with the one-off chore form open, showing chore name, points, assignee and due date">
+      <span class="pin" style="left:9.5%;top:37.3%">1</span>
+      <span class="pin" style="left:9.5%;top:55.4%">2</span>
+      <span class="pin" style="left:84%;top:64.0%">3</span>
+      <span class="pin" style="left:9.5%;top:79.6%">4</span>
+    </div>
+    <figcaption>
+      <ol>
+        <li>Open the form from the dashboard.</li>
+        <li>What needs doing, and <strong>Points</strong>.</li>
+        <li>Assign it to one child, or leave <em>Anyone — open to grab</em> so whoever gets there first can claim it.</li>
+        <li><strong>Create Chore</strong> puts it straight on that child's board.</li>
+      </ol>
+    </figcaption>
+  </figure>
+</section>
+
+<!-- ─────────────────────────────────────────────────────────────── 6 -->
+<section class="step">
+  <div class="step-head"><span class="step-no">6</span><h2>Turn chores into a slate</h2></div>
+  <p>A slate is a set of chores that travel together as one job — "Kitchen reset", "Bathroom", "Trash night". Open <strong>Slates</strong> and press the round <strong>+</strong> button in the bottom-right corner.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/10-create-slate.png" alt="Create New Slate dialog with a name field and schedule">
+    </div>
+    <figcaption>Give the slate a name and a schedule, then <strong>Create Slate</strong>. The schedule controls how often the slate comes around; the rotation decides whose turn it is.</figcaption>
+  </figure>
+  <p>Now press <strong>Configure Tasks &amp; Tags</strong> on the slate card and click the chores you want in it.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/11-slate-builder.png" alt="Slate builder showing available tasks, explicit tasks and an effective task preview">
+    </div>
+    <figcaption>Tasks you click become <strong>Explicit Tasks</strong> — they must each be completed. Picking a tag auto-includes every chore with that tag, which is handy as the household grows. <strong>Effective Tasks Preview</strong> shows the final list; <strong>Save Slate Configuration</strong> keeps it.</figcaption>
+  </figure>
+</section>
+
+<!-- ─────────────────────────────────────────────────────────────── 7 -->
+<section class="step">
+  <div class="step-head"><span class="step-no">7</span><h2>Rotate the slate between children</h2></div>
+  <p>Open <strong>Rotations</strong>. Drag a child from the left onto the slate, then drop the next child into the same slate to share it.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/14-rotations-saved.png" alt="Rotation board with two children assigned to the Kitchen reset slate and a rotation saved banner">
+      <span class="pin" style="left:9.5%;top:51.3%">1</span>
+      <span class="pin" style="left:33%;top:47.5%">2</span>
+      <span class="pin" style="left:9.5%;top:65.6%">3</span>
+      <span class="pin" style="left:91%;top:75.7%">4</span>
+    </div>
+    <figcaption>
+      <ol>
+        <li>Drag anyone from <em>Users</em> — parents can be in the rotation too.</li>
+        <li>Assignments stack in turn order, with <code>#1</code>, <code>#2</code> badges. The <strong>Every … days</strong> box on each row sets how long that turn lasts.</li>
+        <li>Drag a row here to take that person off the slate.</li>
+        <li>Press the round save button. Nothing is stored until you do.</li>
+      </ol>
+    </figcaption>
+  </figure>
+  <div class="note">Keep the order honest: with Emma <code>#1</code> and Noah <code>#2</code>, the slate moves to Noah when Emma's turn is up, then comes back around.</div>
+</section>
+
+<!-- ─────────────────────────────────────────────────────────────── 8 -->
+<section class="step">
+  <div class="step-head"><span class="step-no">8</span><h2>Hand the tablet to your child</h2></div>
+  <p>On the enrolled tablet, open Choretle. It shows the household name and everyone who has a picture code.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/16-kid-picker.png" alt="Kid picker screen showing Emma and Noah with the week's leaderboard below">
+      <span class="pin" style="left:12%;top:22.0%">1</span>
+      <span class="pin" style="left:12%;top:36.7%">2</span>
+    </div>
+    <figcaption>
+      <ol>
+        <li>Tap a face to start that child's sign-in.</li>
+        <li>The week's leaderboard stays on screen while the tablet is idle.</li>
+      </ol>
+    </figcaption>
+  </figure>
+  <p>Then tap the four pictures in the same order the code was set.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/17-kid-pin.png" alt="Picture code screen with four filled slots above a grid of pictures">
+      <span class="pin" style="left:93%;top:13.4%">1</span>
+      <span class="pin" style="left:93%;top:50.9%">2</span>
+    </div>
+    <figcaption>
+      <ol>
+        <li>The slots fill as pictures are tapped; a wrong code clears them and says so.</li>
+        <li>Tap <em>Back</em> to return to the picker without signing anyone in.</li>
+      </ol>
+    </figcaption>
+  </figure>
+  <p>The child lands on <strong>My Chores</strong>. Tapping a chore opens it, where <strong>Start</strong> and the finish button move it through the workflow.</p>
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="screens/18-kid-chores.png" alt="My Chores screen for Emma showing an assigned chore and its points">
+    </div>
+    <figcaption>Signed in as Emma, with the one-off chore you assigned. <em>Switch profile</em> in the nav returns to the picker so the tablet can be shared.</figcaption>
+  </figure>
+</section>
+
+<!-- ─────────────────────────────────────────────────────────────── -->
+<section class="step">
+  <div class="step-head"><span class="step-no">i</span><h2>Where things live</h2></div>
+  <table>
+    <tr><th>Screen</th><th>What it is for</th></tr>
+    <tr><td><strong>Dashboard</strong></td><td>Counts, today's lists, one-off chores, quick links to new tasks and slates.</td></tr>
+    <tr><td><strong>Tasks</strong></td><td>The chore library: name, description, points, tags, schedule.</td></tr>
+    <tr><td><strong>Slates</strong></td><td>Groups of chores that are done together.</td></tr>
+    <tr><td><strong>Rotations</strong></td><td>Who does which slate, and in what order.</td></tr>
+    <tr><td><strong>Reports</strong></td><td>Completion rates, points and streaks per member.</td></tr>
+    <tr><td><strong>Household Settings</strong></td><td>Name, timezone, week start, tags, join codes, children, picture codes, tablets, shared reports.</td></tr>
+    <tr><td><strong>My Chores</strong></td><td>What the signed-in child sees.</td></tr>
+  </table>
+</section>
+
+<section class="step">
+  <div class="step-head"><span class="step-no">ii</span><h2>If something does not work</h2></div>
+  <table>
+    <tr><th>Symptom</th><th>Fix</th></tr>
+    <tr><td>The tablet says <em>This tablet is not set up yet</em>.</td><td>The enrollment code was used already, expired, or opened on a different device. Create a new code in <strong>Household Settings → Enrol this tablet</strong>.</td></tr>
+    <tr><td>A child is missing from the picker.</td><td>That child has no picture code yet. Tap their chip under <strong>Add someone</strong> and pick four pictures.</td></tr>
+    <tr><td>The child sees no chores.</td><td>One-off chores appear immediately. Slate chores appear in today's list, so check the slate has tasks (Effective Tasks Preview) and that the child is on the rotation and saved.</td></tr>
+    <tr><td>Two children share a slate but only one has it.</td><td>Drop the second child onto the slate card itself — the dashed drop zone disappears once the slate has an assignment.</td></tr>
+    <tr><td>A rotation change vanished.</td><td>The round save button must be pressed. Unsaved drags are lost.</td></tr>
+  </table>
+</section>
+
+<section class="step">
+  <div class="step-head"><span class="step-no">✓</span><h2>You are set up when</h2></div>
+  <ul class="checklist">
+    <li>The household has its real name.</li>
+    <li>Every child has a picture code.</li>
+    <li>The kitchen tablet is enrolled and shows faces.</li>
+    <li>At least one chore exists, and one slate contains it.</li>
+    <li>The slate has children on it in turn order, and the rotation is saved.</li>
+  </ul>
+</section>
+
+<footer>
+  Choretle quick start · screenshots taken from the running app with a demo household (The Rivera Family). Your data will differ.
+</footer>
+
+</div>
+</body>
+</html>

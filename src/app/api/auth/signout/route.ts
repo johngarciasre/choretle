@@ -1,10 +1,23 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseMiddlewareClient } from "@/lib/supabase";
-import { clearDevSessionCookie, parseDevSession, DEV_COOKIE_NAME } from "@/lib/dev-auth";
+import { verifyDevSession, DEV_COOKIE_NAME } from "@/lib/dev-auth";
+import { error } from "@/lib/logger.server";
+import { verifyAuth } from "@/lib/auth";
+import { cookieOptions, revokeSession, sessionCookieNames } from "@/lib/session";
+
+/** Clear the PIN and picker cookies alongside the Supabase session. */
+function clearSessionCookies(response: NextResponse): NextResponse {
+  const names = sessionCookieNames();
+  for (const name of [names.kid, names.tablet, names.device]) {
+    response.cookies.set(name, "", cookieOptions(0));
+  }
+  return response;
+}
 
 /**
  * Check if Supabase credentials are properly configured.
- * Requires both URL and anon key to be set.
  */
 function hasSupabaseConfig(): boolean {
   return !!(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
@@ -13,23 +26,38 @@ function hasSupabaseConfig(): boolean {
 /**
  * Sign out user and clear session cookies.
  * In dev mode (AUTH_MODE=dev), clears the dev session cookie.
+ * Supports global signout via body { type: 'global' } to terminate all sessions.
  */
-export async function POST(request: NextRequest) {
+async function POST(request: NextRequest) {
   try {
-    // ─── Dev Mode: Clear dev session cookie ────────────────
+    const body = await request.json().catch(() => ({}));
+    const isGlobal = body.type === "global";
+
+    // A PIN session is revoked server-side; clearing the cookie alone would
+    // leave a live row behind on a tablet that was walked away from.
+    const sessionAuth = await verifyAuth(request);
+    if (sessionAuth?.sessionId) await revokeSession(sessionAuth.sessionId);
+
+    // ─── Dev Mode: clear the dev session cookie ───────────────────────────────
+    // The old `dev-signout=true` flag is deliberately gone, not lost in the
+    // rewrite: nothing ever read it. NavBar sets its own same-named cookie on
+    // the signin page purely to drop its cached user.
     if (process.env.AUTH_MODE === "dev") {
       const response = NextResponse.json(
-        { 
-          ok: true, 
-          message: "Successfully logged out (dev mode)" 
+        {
+          ok: true,
+          message: "Successfully logged out (dev mode)"
         },
         { status: 200 }
       );
 
-      // Clear the dev session cookie by setting it to empty
-      clearDevSessionCookie(response.headers);
-
-      return response;
+      // Clear the dev session through `response.cookies`, the same path the
+      // signin route and the PIN cookies use. Mixing `headers.append` with
+      // `response.cookies.set` used to drop this header, so the browser kept
+      // `dev-session` and the app never logged the user out.
+      response.cookies.set(DEV_COOKIE_NAME, "", { ...cookieOptions(0), httpOnly: true });
+      response.cookies.set("choretle_mode", "", { ...cookieOptions(0), httpOnly: true });
+      return clearSessionCookies(response);
     }
 
     // ─── Production Mode: Use Supabase Auth ────────────────
@@ -38,7 +66,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { 
           ok: true, 
-          message: "No active session to log out (dev mode)" 
+          message: "No active session to log out" 
         },
         { status: 200 }
       );
@@ -46,20 +74,32 @@ export async function POST(request: NextRequest) {
 
     const supabase = await getSupabaseMiddlewareClient(request);
 
-    // Logout from Supabase Auth (revoke refresh tokens, clear session)
-    await supabase.auth.signOut();
+    if (isGlobal) {
+      await supabase.auth.signOut({ scope: "global" });
+    } else {
+      await supabase.auth.signOut();
+    }
 
-    return NextResponse.json(
+    // Also clear any Supabase-related cookies that might persist after signOut()
+    const response = NextResponse.json(
       { 
         ok: true, 
-        message: "Successfully logged out" 
+        message: isGlobal ? "Successfully logged out from all sessions" : "Successfully logged out" 
       },
       { status: 200 }
     );
-  } catch (error) {
-    console.error("Sign out failed:", error);
+
+    // Clear all sb-* cookies (standard Supabase + custom ones set by signin)
+    for (const cookie of request.cookies.getAll()) {
+      if (cookie.name.startsWith("sb-")) {
+        response.cookies.delete(cookie.name);
+      }
+    }
+
+    return clearSessionCookies(response);
+  } catch (e) {
+    error("Sign out failed", { err: String(e), stack: (e as Error).stack });
     
-    // Even if logout fails, clear cookies as a fallback
     return NextResponse.json(
       { 
         ok: true, 
@@ -74,7 +114,7 @@ export async function POST(request: NextRequest) {
  * GET endpoint for signout page (returns the current session if logged in).
  * In dev mode, checks for dev session cookie.
  */
-export async function GET(request: NextRequest) {
+async function GET(request: NextRequest) {
   try {
     // ─── Dev Mode: Check dev session cookie ────────────────
     if (process.env.AUTH_MODE === "dev") {
@@ -86,7 +126,7 @@ export async function GET(request: NextRequest) {
       }
 
       const value = setCookie.replace(`${DEV_COOKIE_NAME}=`, "").trim();
-      const user = parseDevSession(value);
+      const user = await verifyDevSession(value);
 
       if (user) {
         return NextResponse.json({
@@ -121,8 +161,13 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json({ authenticated: false });
-  } catch (error) {
-    console.error("Sign out GET failed:", error);
+  } catch (e) {
+    error("Sign out GET failed", { err: String(e), stack: (e as Error).stack });
     return NextResponse.json({ authenticated: false, error: "Failed to check session" }, { status: 500 });
   }
 }
+
+const GET_impl = withRoute("GET /api/auth/signout", withTenant(GET));
+export { GET_impl as GET };
+const POST_impl = withRoute("POST /api/auth/signout", withTenant(POST));
+export { POST_impl as POST };

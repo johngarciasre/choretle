@@ -1,281 +1,275 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseMiddlewareClient } from "@/lib/supabase";
-import { createDevSession, setDevSessionCookie, parseDevSession, DEV_COOKIE_NAME } from "@/lib/dev-auth";
-import { initDb } from "@/db/drizzle";
-import * as schema from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { setDevSessionCookie, verifyDevSession, DEV_COOKIE_NAME } from "@/lib/dev-auth";
+import { getDb } from "@/db";
+import { getMembership } from "@/lib/membership";
+import { ensureHouseholdPointsSettings } from "@/lib/points/settings";
+import { error } from "@/lib/logger.server";
 
-/**
- * Check if Supabase credentials are properly configured.
- * Requires both URL and anon key to be set.
- */
 function hasSupabaseConfig(): boolean {
   return !!(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
 }
 
 /**
- * Sign up a new user with email and password using Supabase Auth.
- * In dev mode (AUTH_MODE=dev), uses mock users instead.
+ * Every signup starts its own household. Attaching a new person to an existing
+ * household is reserved for the invite-code flow, otherwise a new account would
+ * land inside the first household's data.
  */
-export async function POST(request: NextRequest) {
+async function createHousehold(name: string): Promise<string> {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const householdId = `household-${crypto.randomUUID()}`;
+  await db
+    .prepare(
+      `insert into households (id, name, slug, week_start_day, teams_enabled, created_at, updated_at)
+       values (?, ?, ?, 0, false, ?, ?)`,
+    )
+    .run(householdId, `${name || "My"}'s Household`, householdId, now, now);
+  await ensureHouseholdPointsSettings(db, householdId);
+  return householdId;
+}
+
+/** An invite is usable once, and only until it expires. */
+async function findUsableInvite(code: string) {
+  const invite = (await getDb().prepare(`select * from invites where code = ?`).get(code)) as any;
+  if (!invite || invite.used) return null;
+  if (invite.expires_at && new Date(invite.expires_at) < new Date()) return null;
+  return invite;
+}
+
+async function redeemInvite(invite: any): Promise<void> {
+  await getDb()
+    .prepare(`update invites set used = 1, updated_at = ? where id = ?`)
+    .run(new Date().toISOString(), invite.id);
+}
+
+async function ensureMembership(userId: string, householdId: string, role: string): Promise<void> {
+  const db = getDb();
+  const existing = (await db
+    .prepare(`select id from memberships where user_id = ? and household_id = ?`)
+    .get(userId, householdId)) as { id: string } | undefined;
+  if (existing) {
+    await db.prepare(`update memberships set role = ? where id = ?`).run(role, existing.id);
+    return;
+  }
+  await db
+    .prepare(`insert into memberships (id, household_id, user_id, role, points_total) values (?, ?, ?, ?, 0)`)
+    .run(`mem-${crypto.randomUUID()}`, householdId, userId, role);
+}
+
+async function linkSupabaseIdentity(userId: string, providerUid: string, email: string | null): Promise<void> {
+  const db = getDb();
+  const existing = (await db
+    .prepare(`select id from auth_identities where provider = 'supabase' and provider_uid = ?`)
+    .get(providerUid)) as { id: string } | undefined;
+  if (existing) return;
+  await db
+    .prepare(
+      `insert into auth_identities (id, user_id, provider, provider_uid, email) values (?, ?, 'supabase', ?, ?)`,
+    )
+    .run(`ident-${crypto.randomUUID()}`, userId, providerUid, email);
+}
+
+async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    
-    // ─── Dev Mode: Create mock user ────────────────────────
+
     if (process.env.AUTH_MODE === "dev") {
       const email = body?.email?.toLowerCase().trim() || "";
       const name = body?.name || "Dev User";
-      
-      let userId = "dev-user-parent-001";
-      let role = "admin";
-      
-      if (email.includes("child")) {
-        userId = "dev-user-child-001";
-        role = "child";
-      } else if (!email.includes("parent")) {
-        // Default to parent/admin role
-        userId = "dev-user-parent-001";
-        role = "admin";
-      }
+      const inviteCode = (body?.inviteCode || "").trim().toLowerCase();
+      const now = new Date().toISOString();
+      const db = getDb();
 
-      const session = createDevSession({ userId });
+      try {
+        const existingUser = (await db
+          .prepare(`select id, email, name from users where email = ?`)
+          .get(email)) as { id: string; email: string; name: string } | undefined;
 
-      const response = NextResponse.json(
-        { 
-          ok: true, 
-          userId: session.user.id,
-          email: session.user.email,
-          message: "Sign up successful (dev mode)",
-          requiresEmailConfirmation: false,
-        },
-        {
-          status: 200,
-          headers: {
-            "x-user-id": session.user.id,
-            "x-email": session.user.email || "",
+        const invite = inviteCode ? await findUsableInvite(inviteCode) : null;
+        if (inviteCode && !invite) {
+          return NextResponse.json(
+            { error: "That household code is invalid, already used, or expired." },
+            { status: 400 },
+          );
+        }
+        if (invite && existingUser) {
+          const current = await getMembership(existingUser.id);
+          if (current) {
+            return NextResponse.json({ error: "This account is already part of a household." }, { status: 409 });
           }
         }
-      );
 
-      setDevSessionCookie(response.headers, session);
-      return response;
+        let userId: string;
+        let role: string;
+        let householdId: string;
+
+        if (existingUser) {
+          userId = existingUser.id;
+          const current = await getMembership(userId);
+          if (invite) {
+            householdId = invite.household_id;
+            role = invite.role || "child";
+          } else if (current) {
+            householdId = current.householdId;
+            role = current.role;
+          } else {
+            householdId = await createHousehold(name);
+            role = "parent";
+          }
+          await db.prepare(`update users set name = ?, updated_at = ? where id = ?`).run(name, now, userId);
+        } else {
+          role = invite ? invite.role || "child" : "parent";
+          householdId = invite ? invite.household_id : await createHousehold(name);
+          userId = `dev-user-${crypto.randomUUID()}`;
+          await db
+            .prepare(`insert into users (id, email, name, avatar_url, created_at, updated_at) values (?, ?, ?, NULL, ?, ?)`)
+            .run(userId, email, name, now, now);
+        }
+
+        await ensureMembership(userId, householdId, role);
+        if (invite) await redeemInvite(invite);
+
+        const response = NextResponse.json(
+          {
+            ok: true,
+            userId,
+            email,
+            role,
+            householdId,
+            household_id: householdId,
+            message: "Sign up successful. Welcome to Choretle!",
+            requiresEmailConfirmation: false,
+          },
+          { status: 200 },
+        );
+        await setDevSessionCookie(response.headers, {
+          user: { id: userId, email, name, role, householdId },
+        });
+        return response;
+      } catch (dbError) {
+        error({ err: String(dbError), stack: (dbError as Error).stack }, "[SIGNUP] Database operations failed");
+        return NextResponse.json({ error: "Sign up failed" }, { status: 500 });
+      }
     }
 
-    // ─── Production Mode: Use Supabase Auth ────────────────
-    
+    // Production mode: Supabase Auth.
     if (!hasSupabaseConfig()) {
-      console.error("[SIGNUP] Missing Supabase credentials:", {
-        url: !!process.env.NEXT_PUBLIC_SUPABASE_URL,
-        anonKey: !!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-      });
       return NextResponse.json(
-        { error: "Server configuration error: Supabase credentials not found. Please check environment variables." },
-        { status: 500 }
+        { error: "Server configuration error: Supabase credentials not found." },
+        { status: 500 },
       );
     }
 
-    // Validate input - log what we received
-    console.log("[SIGNUP] Received body:", JSON.stringify(body));
-    
-    if (!body?.email || !body?.password || !body?.name) {
-      return NextResponse.json(
-        { error: "Email, password, and name are required" },
-        { status: 400 }
-      );
+    // Validate the invite before creating a Supabase account, so a bad code
+    // cannot leave an orphaned auth user behind.
+    const inviteCode = (body?.inviteCode || "").trim().toLowerCase();
+    let invite: any = null;
+    if (inviteCode) {
+      invite = await findUsableInvite(inviteCode);
+      if (!invite) {
+        return NextResponse.json(
+          { error: "That household code is invalid, already used, or expired." },
+          { status: 400 },
+        );
+      }
     }
+    const role = invite ? invite.role || "child" : "parent";
 
     const supabase = await getSupabaseMiddlewareClient(request);
-    if (!supabase) {
-      console.error("[SIGNUP] Failed to initialize Supabase client");
-      return NextResponse.json(
-        { error: "Failed to initialize authentication service" },
-        { status: 500 }
-      );
-    }
-
-    // Sign up with Supabase Auth
-    const signUpResult = await supabase.auth.signUp({
-      email: body.email.toLowerCase().trim(),
-      password: body.password,
-      options: {
-        data: {
-          name: body.name,
-          role: "parent",
-        },
-      },
+    const {
+      data: { user },
+      error: signUpError,
+    } = await supabase.auth.signUp({
+      email: body?.email || "",
+      password: body?.password || "",
+      options: { data: { name: body?.name || "", role } },
     });
 
-    if (signUpResult.error) {
-      console.log("[SIGNUP] Supabase error:", signUpResult.error.message);
-      
-      if (signUpResult.error.message?.includes("Email already registered")) {
-        return NextResponse.json(
-          { error: "An account with this email already exists" },
-          { status: 409 }
-        );
-      }
-      
-      if (signUpResult.error.message?.includes("Weak password")) {
-        return NextResponse.json(
-          { error: "Password is too weak. Please use at least 6 characters." },
-          { status: 400 }
-        );
-      }
-
-      return NextResponse.json(
-        { error: signUpResult.error.message || "Failed to sign up" },
-        { status: 400 }
-      );
+    if (signUpError || !user) {
+      return NextResponse.json({ error: signUpError?.message || "Sign up failed" }, { status: 400 });
     }
 
-    if (!signUpResult.data?.user) {
-      console.error("[SIGNUP] No user created in Supabase Auth");
-      return NextResponse.json(
-        { error: "User registration failed" },
-        { status: 500 }
-      );
-    }
-
-    const userId = signUpResult.data.user.id;
-    const userEmail = signUpResult.data.user.email || null;
-
-    // Create corresponding row in users table and ensure family membership exists
-    let familyId: string | null = null;
+    let householdId: string | null = null;
     try {
-      const db = await initDb();
-      if (db) {
-        // Check if user already has a family assignment
-        const existingUserWithFamily = await db.select().from(schema.users).where(
-          eq(schema.users.id, userId),
-          sql`${schema.users.familyId} IS NOT NULL`
-        ).first();
+      const db = getDb();
+      const linked = (await db
+        .prepare(`select user_id from auth_identities where provider = 'supabase' and provider_uid = ?`)
+        .get(user.id)) as { user_id: string } | undefined;
 
-        if (!existingUserWithFamily) {
-          // Create a default family for the new user
-          const familyName = body.name ? `${body.name}'s Family` : "My Family";
-          const familySlug = `family-${Date.now()}`;
-          
-          const [newFamily] = await db.insert(schema.families).values({
-            name: familyName,
-            slug: familySlug,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          }).returning("*");
-          
-          familyId = newFamily.id;
-        } else {
-          familyId = existingUserWithFamily.familyId;
-        }
-
-        // Create or update user record in users table
-        const existingUser = await db.select().from(schema.users).where(eq(schema.users.id, userId)).first();
-        
-        if (!existingUser) {
-          await db.insert(schema.users).values({
-            id: userId,
-            email: userEmail,
-            name: body.name,
-            role: "parent",
-            familyId: familyId || null,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          });
-        } else if (existingUser.familyId !== familyId) {
-          await db.update(schema.users).set({ 
-            familyId,
-            name: body.name,
-            updatedAt: new Date()
-          }).where(eq(schema.users.id, existingUser.id));
-        }
+      const now = new Date().toISOString();
+      let userId = linked?.user_id;
+      if (!userId) {
+        const newUserId = `user-${crypto.randomUUID()}`;
+        userId = newUserId;
+        const targetHousehold: string = invite ? invite.household_id : await createHousehold(body?.name || "");
+        householdId = targetHousehold;
+        await db
+          .prepare(
+            `insert into users (id, email, name, avatar_url, created_at, updated_at) values (?, ?, ?, NULL, ?, ?)`,
+          )
+          .run(newUserId, user.email || null, body?.name || "", now, now);
+        await linkSupabaseIdentity(newUserId, user.id, user.email ?? null);
+        await ensureMembership(newUserId, targetHousehold, role);
+        if (invite) await redeemInvite(invite);
+      } else {
+        const membership = await getMembership(userId);
+        householdId = membership?.householdId ?? null;
+        await db.prepare(`update users set updated_at = ? where id = ?`).run(now, userId);
       }
     } catch (dbError) {
-      console.error("[SIGNUP] Database operations failed:", dbError);
-      // Silently fail - user is created in Supabase Auth anyway
+      error({ err: String(dbError), stack: (dbError as Error).stack }, "[SIGNUP] Database sync failed");
     }
 
     return NextResponse.json(
-      { 
-        ok: true, 
-        userId,
-        email: userEmail,
-        familyId: familyId || null,
+      {
+        ok: true,
+        userId: user.id,
+        email: user.email || "",
+        role,
+        householdId,
+        household_id: householdId,
         message: "Sign up successful. Welcome to Choretle!",
         requiresEmailConfirmation: false,
       },
-      {
-        status: 200,
-        headers: {
-          "x-user-id": userId,
-          "x-email": userEmail || "",
-          "x-family-id": familyId || "",
-        }
-      }
+      { status: 200 },
     );
-  } catch (error) {
-    console.error("[SIGNUP] Unhandled error:", error);
-    
-    if (error instanceof Error) {
-      return NextResponse.json(
-        { 
-          error: "An unexpected error occurred",
-          details: process.env.NODE_ENV === "development" ? error.message : undefined 
-        },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json(
-      { error: "Sign up failed" },
-      { status: 500 }
-    );
+  } catch {
+    error("[SIGNUP] Unhandled error");
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 });
   }
 }
 
-/**
- * GET endpoint for sign-up page (returns the current session if logged in).
- */
-export async function GET(request: NextRequest) {
+async function GET(request: NextRequest) {
   try {
-    // ─── Dev Mode: Check dev session cookie ────────────────
     if (process.env.AUTH_MODE === "dev") {
       const cookieHeader = request.headers.get("cookie") || "";
-      const setCookie = cookieHeader.split(";").find((c) => c.includes(DEV_COOKIE_NAME));
-
-      if (!setCookie) {
-        return NextResponse.json({ authenticated: false });
-      }
-
+      const setCookie = cookieHeader.split(";").find((c: string) => c.includes(DEV_COOKIE_NAME));
+      if (!setCookie) return NextResponse.json({ authenticated: false });
       const value = setCookie.replace(`${DEV_COOKIE_NAME}=`, "").trim();
-      const user = parseDevSession(value);
-
+      const user = await verifyDevSession(value);
       if (user) {
         return NextResponse.json({
           authenticated: true,
-          user: {
-            id: user.id,
-            email: user.email,
-            role: user.role || "child",
-            name: user.name || "",
-          },
+          user: { id: user.id, email: user.email, role: user.role || "child", name: user.name || "" },
         });
       }
-
       return NextResponse.json({ authenticated: false });
     }
 
-    // ─── Production Mode: Use Supabase Auth ────────────────
-    
     if (!hasSupabaseConfig()) {
       return NextResponse.json(
-        { error: "Server configuration error: Supabase credentials not found. Please check environment variables." },
-        { status: 500 }
+        { error: "Server configuration error: Supabase credentials not found." },
+        { status: 500 },
       );
     }
 
     const supabase = await getSupabaseMiddlewareClient(request);
-    
-    const { data: { session } } = await supabase.auth.getSession();
-
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
     if (session) {
       return NextResponse.json({
         authenticated: true,
@@ -287,9 +281,13 @@ export async function GET(request: NextRequest) {
         },
       });
     }
-
     return NextResponse.json({ authenticated: false });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ authenticated: false, error: "Failed to check session" }, { status: 500 });
   }
 }
+
+const GET_impl = withRoute("GET /api/auth/signup", withTenant(GET));
+export { GET_impl as GET };
+const POST_impl = withRoute("POST /api/auth/signup", withTenant(POST));
+export { POST_impl as POST };

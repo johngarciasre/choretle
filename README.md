@@ -1,12 +1,12 @@
 # Choretle - A Chore Tracking App
 
-A chore and habit tracking app for families — set tasks, assign to kids, track completion, earn points.
+A chore and habit tracking app for households — set tasks, assign them, track completion, earn points. Built to run as a service for many unrelated households.
 
 ## Tech Stack
 
-- **Framework:** Next.js (App Router) + Vercel
-- **Database:** Supabase (PostgreSQL)
-- **Auth:** Supabase Auth
+- **Framework:** Next.js (App Router)
+- **Database:** Postgres (`pg` in production and dev, PGlite in tests)
+- **Auth:** Supabase Auth for adults; children sign in with a picture PIN
 - **Styling:** Tailwind CSS
 
 ## Getting Started
@@ -16,76 +16,84 @@ A chore and habit tracking app for families — set tasks, assign to kids, track
    npm install
    ```
 
-2. Set up your Supabase project:
-   - Create a new project at https://supabase.com
-   - Copy the connection string and API keys
-   - Add them to `.env.local` (see below)
-   - Run the migrations from `src/db/schema.ts` on your Supabase SQL editor
+2. Start Postgres and apply migrations:
+   ```bash
+   docker compose up -d postgres
+   DATABASE_URL=postgres://choretle:choretle@localhost:5432/choretle npm run db:migrate
+   ```
 
-3. Start the dev server:
+3. Local development (no external auth service):
+   ```
+   AUTH_MODE=dev
+   DATABASE_URL=postgres://choretle:choretle@localhost:5432/choretle
+   ```
+   In dev mode you sign in with any email that exists in the database, and any
+   password. `AUTH_MODE=dev npm run seed` fills in the demo households.
+
+4. Or production mode: set `NEXT_PUBLIC_SUPABASE_URL` and
+   `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and **do not** set `AUTH_MODE`. `WEBSUDO_SECRET`
+   is required for websudo elevation.
+
+5. Start the dev server:
    ```bash
    npm run dev
    ```
 
+The whole stack (Postgres, migrations, app) also runs in containers:
+
+```bash
+docker compose up -d
+```
+
 ## Project Structure
 
 ```
-├── src/app/          # Next.js App Router pages + API routes
-│   ├── api/          # Server-side API endpoints (stubbed)
-│   ├── auth/         # Authentication pages
-│   └── ...           # Feature pages (dashboard, tasks, jobs, etc.)
-├── src/db/           # Drizzle ORM schema and client
-├── src/lib/          # Utilities and server actions
-├── public/           # Static assets
-└── PROJECT_PLAN.md   # Full project spec
+├── src/app/                # Next.js App Router pages + API routes
+│   ├── api/                # Server-side API endpoints
+│   ├── profiles/           # Shared-tablet profile picker and kiosk
+│   ├── enroll/             # QR device enrolment landing page
+│   └── ...                 # Feature pages (dashboard, tasks, jobs, etc.)
+├── src/db/                 # Postgres client (pg + PGlite) and migration loader
+├── src/lib/                # Utilities, sessions, PINs, tenancy
+├── db/migrations/          # Numbered SQL migrations
+└── deploy/helm/choretle/   # Helm chart (bundled or external Postgres)
 ```
 
-## Supabase Setup (Coming Soon)
+## Database
 
-Once you've created your Supabase project:
+Postgres is the only runtime database. Schema changes are numbered SQL files in
+`db/migrations`, applied by `npm run db:migrate` — as an init step, never from a
+request path. Tests run against PGlite, a real Postgres compiled to wasm, so they
+need no container.
 
-1. Update `.env.local`:
-   ```
-   NEXT_PUBLIC_SUPABASE_URL=https://your-project-id.supabase.co
-   NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key-here
-   SUPABASE_SERVICE_ROLE_KEY=your-service-role-key-here
-    POSTGRES_URL=postgresql://your-supabase-postgres-url
-   ```
+- **Tenancy:** the household is the tenant. People are identities; `memberships`
+  carry the role and the points, so one person can belong to more than one
+  household with a different role in each.
+- **Cross-household reports:** `household_links`, two-sided and revocable, share
+  aggregates only — never chores, comments or photos.
+- **Children:** under-13 accounts have no email and no Supabase identity; they
+  sign in with a four-emoji PIN on a picker or an enrolled device.
 
-2. Run `schema.sql` in the Supabase SQL editor to create all tables and indexes.
+## Deploying
 
-3. (Optional) Run `schema-policies.sql` to enable Row-Level Security (RLS). This restricts every table so users can only see/edit data belonging to their family. The `get_current_family_id()` function reads the family ID from JWT claims set in Supabase Project → Settings → API → JWT Secret.
-
-### RLS Overview
-- **Families/Users/Teams** — restricted by family membership via JWT
-- **Tasks/Subtasks/Slates/Jobs** — users can only access data within their family
-- **Comments/History** — users can only comment on jobs in their family
-- **Reports/Invites** — restricted to family members
+- **One droplet, k3s:** `helm install choretle deploy/helm/choretle` with
+  `postgres.enabled=true` bundles Postgres on a local-path volume, runs
+  migrations as a pre-upgrade Job and takes a nightly `pg_dump`.
+- **External database:** set `postgres.enabled=false` and `postgres.url`.
 
 ## Current Status
 
-The app is scaffolded with all major pages and API routes. All data operations are stubbed with mock data until Supabase integration is completed. Once you set up your Supabase project, the service layer (`src/lib/db/service.ts`) will automatically connect to the database.
+All core flows are implemented: households and invites, memberships, tasks and
+subtasks, slates with tag auto-inclusion, rotation assignment, schedule
+generation, scoring, medals, reports, Swap Meet, PIN sign-in with device
+enrolment, and kiosk endpoints.
 
-### Completed Features (Phase 1 & 2)
-- ✅ Next.js project setup with TypeScript + Tailwind CSS
-- ✅ Drizzle ORM schema for all data models
-- ✅ Supabase SQL schema (`schema.sql`) — 15 tables with indexes
-- ✅ Row-Level Security policies (`schema-policies.sql`) — per-family isolation
-- ✅ Auth pages (sign in, sign up)
-- ✅ Dashboard with outstanding jobs, recent completions, leaderboard
-- ✅ Task and Job detail pages with status management
-- ✅ Family creation and join flow
-- ✅ Reports page with tab navigation and wallboard
-- ✅ Swap Meet marketplace placeholder
-- ✅ API routes for all endpoints (stubbed with fallbacks)
-- ✅ Service layer (`src/lib/db/service.ts`) — automatically activates when POSTGRES_URL is set
-
-### Remaining Work
-- [ ] Implement job assignment and rotation logic (auto-generate lists from slates)
-- [ ] Add real-time wallboard updates (WebSocket or SSE)
-- [ ] Complete Swap Meet marketplace functionality (accept/reject flows)
-- [ ] Responsive design polish
-- [ ] Deployment configuration
+### Known gaps
+- Supabase-mode sign-in has not been exercised against a live Supabase project.
+- The Swap Meet accept/reject flow is not implemented (requests are recorded).
+- Row-level security is enforced per household (`db/migrations/002_rls.sql`); the
+  remaining work is performance, since each statement opens its own tenant
+  transaction.
 
 ## License
 

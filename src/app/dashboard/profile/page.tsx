@@ -1,10 +1,19 @@
 "use client";
 
-import { PageShell } from "@/components/ui/PageShell";
+import { useEffect } from "react";
+import { PageShell, PageLoader } from "@/components/ui";
 import { Card } from "@/components/ui/Card";
 import Link from "next/link";
+import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
 export default function ProfilePage() {
+  const authChecked = useAuthRedirect();
+  useEffect(() => {
+    if (typeof window !== "undefined") document.title = "Choretle - Profile";
+  }, []);
+
+  if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
+
   return (
     <PageShell>
       <main className="flex items-center justify-center min-h-[60vh]">

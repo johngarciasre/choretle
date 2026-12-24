@@ -1,0 +1,236 @@
+# Status — read this first
+
+The live work state. `AGENTS.md` holds what stays true; this file changes every session.
+
+**UAT readiness merged to `main` (24 Dec 2026, on top of `7dca4f6`; fix at `421fbbb`).** It closes
+the UAT-blocking gaps and adds the runbook: the leader-only `restricted_board_scope` control in
+household settings, the same restricted-session read gate on `GET /api/jobs` (list and
+household-wide), the job page's "Ask to take this chore" button, `takeoversExpired` in the
+Generate-now line, `/notifications` marking items read on click, the bell keeping its stale badge
+on a transient fetch failure, and sample seed inbox rows. New tests: `board-scope-control`,
+`takeover-request-button`, `notifications-page`, a bell retry case, a `GET /api/jobs` scope case,
+`generateNowCopy` and a board-scope prop-sync regression case; the suite is **1267 tests across 120 files**, green in all four timezones,
+coverage 77.96% / 70.92% / 81.17% / 81.71%, build clean, lint 0 errors. The runbook, scenario pack
+and known-limitations list are in `docs/UAT.md`; `docker-compose.yml` now passes observability and
+superadmin env through. `production` untouched; `main` (with `7dca4f6` and this merge) is pushed to
+`origin/main`.
+
+**UAT hardening merged to `main` at `3293ed3` (22 Dec 2026).** It fixes websudo cookie verification
+(split the signed payload at the *last* dot so emails in the JSON do not truncate it; validate the
+payload and 64-hex signature shape; await the membership DB lookup), adds integration tests for auth
+profiles, household invites/photo deletion, member PINs and websudo, and adds the first React
+component render tests (sign-in page, household access panel, notifications bell) using per-file
+`// @vitest-environment happy-dom` + Testing Library while the global environment stays `node`.
+Vitest now discovers `.test.{ts,tsx}`, pins `AUTH_MODE=dev` in `vitest.config.ts` (production-mode
+cases stub it explicitly), and `@vitest/coverage-v8` is installed for `npx vitest run --coverage`
+(report in `coverage/`, gitignored). The suite is **1254 tests across 116 files**, green in
+`America/Los_Angeles` and `Asia/Tokyo`; `npm run build` is clean apart from the three known
+Turbopack warnings. Coverage baseline: **77.85% statements, 70.70% branches, 80.90% functions,
+81.52% lines**. `production` is untouched.
+
+**As of 5 Dec 2026 (UTC):** the points economy **P0–P5 is complete, reviewed and merged to `main`**
+(`95deff9`); `production` is untouched. It ships the
+ledger as the source of truth (`points_total` is a cache rebuilt from it), optional points with
+per-user adjustments and per-member boost, completion/loss/verification fees, loss and
+un-completion penalties, negative balances with amnesty/forgiveness, un-completion cycles,
+household settings including the destructive points-off reset, the UI, and transaction links. The
+ownership/reviews work in the history below is merged to `main` (`b76c75e`) and remains shipped
+context, not this change set.
+
+**Observability (P0–P6 complete, whole-branch final review cleared 8 Dec 2026, merged to `main` at `ae7bf8e`):** P0 audited
+every server log site against the O3 privacy policy and fixed the violations — no
+user/household/resource ids in log payloads, raw pg errors replaced by the safe
+`{ err: String(err), stack }` shape (never `detail`/`hint`/`where`), the id dropped from the
+`GenerationError` text, and the client sign-in payload log replaced by `summarizeAuthResponse()`.
+P1 ships the O1 NDJSON logger (`message`, string `level`, ISO `timestamp`, `service`/`env`,
+`LOG_LEVEL`, test-injectable destination), the `logRequestError` funnel with the pg-error sanitizer,
+the `onRequestError` uncaught-error hook behind the nodejs guard, and middleware-minted
+`x-request-id` forwarded and echoed on public and protected paths; the two `console.*` bypasses now
+route through the logger. P2 persists the request id: migration `013_request_ids.sql` adds
+`request_id` and its index to `job_history`, `points_ledger`, `reviews`, `notification_events` and
+`notifications` (plus the four reverse-lookup user indexes); every insert stamps
+`currentRequestId()`, with tick work stamping `tick:<runId>`; the superadmin cookie is now
+HMAC-signed (`SUPERADMIN_SECRET`, falling back to `SUPERADMIN_PASSWORD`), the auth route is
+reachable in production, and `GET /api/admin/requests` + `/admin/requests` resolve a request id (or
+a member) to rows and names on the owner connection, gated by that signed cookie. P3 adds Prometheus
+metrics on a dedicated `prom-client` registry: `withRoute` wraps all 125 route exports with the
+frozen labels (no pathnames), the pg/PGlite drivers time every query as `tenant|owner|tx`, the pg
+pool exposes scrape-time gauges, the tick records duration/outcome/in-flight series,
+`GET /api/metrics` is public on an exact middleware path, and `choretle_process_*` defaults are
+collected behind the nodejs guard. P4 adds OpenTelemetry tracing: `registerOTel` with the pg
+instrumentation, nodejs-guarded and opt-in (`TRACING_ENABLED=1`, inert under vitest and
+`next build`), layered on Next's own request/handler spans; a `withSpan` helper (no-op when off,
+ended in `finally`, nested parent/child); a `choretle.tick` → `choretle.household-day` waterfall
+carrying only `run_id`, `unit_id`, the local date and outcome counts; and a pino mixin that stamps
+`traceId`/`spanId` on every line with an active span. The A6 OTel pins and the accepted peer
+conflict are in `.npmrc`/the plan. P5 builds the pressure rig: `scripts/loadseed.mjs` (1000
+households / 3,999 members / 7,499 jobs / 1,000 picker sessions in ~27 s on real Postgres,
+idempotent and non-destructive; the demo seed's `pg` branch was also executed once), the
+`deploy/loadtest/` k6 scenarios plus the pinned Prometheus/Grafana/Jaeger/k6 compose stack, and
+`docs/LOADTEST.md` with the first baseline. P6 records the evidence and docs: the two long-standing
+`gaps.md` items are now **verified with numbers** — the tick's real-concurrency `SKIP LOCKED` proof
+(8 forced ticks across two replicas over 1000 seeded households: `sum(units_done)=1000`, every
+household-day exactly once, no duplicates or `running` units, `jobs_created=0`) and the demo seed's
+`pg` branch (executed against `postgres:17.12-alpine`: 4 households / 23 members / 12 slates /
+17 tasks / 8 jobs / 66 ledger rows / 8 `award_periods` / 38 `award_results` / 4 coupons). Known
+limitations are recorded in `gaps.md`: `/admin/requests` is JSX-reviewed only, Vercel's
+per-instance metrics (O17), the upstream-deprecated `prom-client` pin (O6), `superadmin-session`
+has no expiry/rotation, event-loop lag has no prom-client p95 (measured p90 max 76.35 ms, p99 max
+454.03 ms, max 503.32 ms in a 2-min baseline), a transient pool-wait max of 133 at 25 rps, the
+per-process rate limiter, and the 50-rps p99 / 100–200-rps wall that is O13's measurement, not a
+regression (optimisation deliberately deferred, plan §8). `.env.example` is now tracked (sanitized
+template, placeholders only) with the observability keys, and the Helm defaults add the
+`prometheus.io/scrape` annotations. Baseline actuals: 50 rps p95 72.7 ms PASS, p99 3.59 s FAIL,
+error 0.01%, two transient container-DNS 5xx; 100/200 rps saturate (88/38 actual rps, client
+timeouts, no 5xx); 30-min soak flat (RSS 128→189 MiB, 0 errors, pool-wait p95 0); tick storm on two
+replicas: 1,000 household-days done exactly once, no duplicates, `jobs_created=0`, ~5.45 s per
+replica. The rig exposed and P5 fixed a production-only bug: Turbopack's separate
+instrumentation/route graphs gave `collectDefaultMetrics` a different `Registry` from `/api/metrics`;
+`renderMetrics()` now collects lazily (regression-tested). The route-label table is 125 labels (the
+P2 admin route and P3 metrics route are the post-P0 additions); the T2 span policy and tool pins are
+in `docs/agents/observability-vocabulary.md`. Reviewers' gates: P0 1124/94, P1 1139/98, P2
+1181/104, P3 1198/108 plus review-fix cases, P4 1211/109 plus one review-fix case, P5 1213/109,
+P6 docs-only (no code, no new tests), all green in `America/Los_Angeles` and `Asia/Tokyo`; build
+clean apart from the three known Turbopack warnings. The final test count on the branch is
+**1213/109** on the branch at merge time. `production` is untouched.
+
+**Notifications (P0–P3) merged to `main`** at `5035c0f` (fast-forward from `feat/notifications`).
+The plan is archived at `/home/fezzik/.opencode/plan/archive/notifications-plan.md`; the session
+handoff is `docs/agents/archive/notifications/handoff.md`. It closed `next.md` §1's channel
+question: the channel is the **in-app inbox** (P0–P3). **P4 (external delivery) was closed out
+unbuilt** on 6 Dec 2026 — it remains a separate design pass, sketched in the archived plan §6 and
+recorded in `next.md` §1. P0 (schema `009_notifications.sql` + the `src/lib/notifications/` bus,
+`publishNotification()`), P1 (the `job_auto_approved` producer in `markLostJobs()`), P2
+(`GET`/`POST /api/notifications`, the `NotificationsBell` in `NavBar`, and the `/notifications`
+page), and P3 (the tick-end `auto_approval_digest`) all ship. The branch adds 70 tests (975
+across 80 files, green in `America/Los_Angeles` and `Asia/Tokyo`; build clean apart from the three
+known warnings). Retention is deferred in `gaps.md`; the open follow-ups from the merge review are
+in `next.md`.
+
+**Seasons & awards P0–P5 is complete, final-reviewed and merged to `main`** at `defacc2`
+(7 Dec 2026); `production` is untouched. It ships the
+awards schema (`010`–`012`), season window math, the tick close/roll with a frozen
+`award_results` snapshot, participation/podium/Unicorn awards, leader-appreciation and Unicorn
+coupons, the `season_closed`/`coupon_awarded` notifications, `/seasons` live standings and history,
+the animated `/seasons/[id]/ceremony` podium, printable server-rendered certificates, the coupon
+wallet with holder-redeem/leader-void, and the four awards controls in household settings. The
+handoff is `docs/agents/archive/seasons-awards/handoff.md`; the plan and the superseded stub are
+archived at `/home/fezzik/.opencode/plan/archive/`.
+
+Four demo-session fixes rode along in the last commits: `POST /api/auth/signout` now actually clears
+`dev-session` (the old `headers.append` clear was dropped when mixed with `response.cookies.set`),
+the job page can no longer sit on a spinner (`jobLoadState.ts` + a 15s timeout), the mark-read POST
+caps its `ids` array, and an approver who did the work gets **Withdraw**, not Send Back — §6 refuses
+*every* decision from the assignee. The suite is capped at 4 workers (`vitest.config.ts`).
+
+The points-economy plan is at `/home/fezzik/.opencode/plan/points-economy-plan.md`; it is **not yet
+archived**. The earlier completed design/handoff documents are under `docs/agents/archive/` (with
+their plan files at `/home/fezzik/.opencode/plan/archive/`); nothing there is live guidance. The
+live documents are:
+
+- What is unverified or deferred: `docs/agents/gaps.md`.
+- What to do next: `docs/agents/next.md`.
+
+## Test suite
+
+**1267 tests across 120 files on `main` (1254/116 at `3293ed3`).** Green in
+`America/Los_Angeles`, `Asia/Tokyo`, UTC and `Australia/Sydney`. `npm run build` clean apart from
+three known Turbopack warnings (see gaps). The suite runs capped at **4 workers**
+(`vitest.config.ts`, see AGENTS.md).
+
+Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
+rotation, scoring, transitions, streaks, the day boundary, backlog split, season windows/standings,
+certificate rendering); component render tests live in `src/__tests__/ui/` and opt in per file with
+`// @vitest-environment happy-dom` + Testing Library (the global environment stays `node`). The
+three component tests cover the sign-in page, `HouseholdAccessPanel` (add member / set PIN) and
+`NotificationsBell`.
+
+Coverage runs via `npx vitest run --coverage` (`@vitest/coverage-v8`; text/html report in
+`coverage/`, gitignored). Latest baseline: **77.96% statements, 70.92% branches, 81.17% functions,
+81.71% lines**.
+
+## How chore generation works, in one screen
+
+| Piece | Where | What it does |
+|---|---|---|
+| Day boundary | `src/lib/schedule.ts` | `todayIn`, `localDateOf`, `startOfLocalDay`, `calendarDateOf` — the only source of "which day is it" |
+| Converge | `src/lib/slateAutoGen.ts` → `generateForSlateDay()` | Creates a slate's list for one day and its jobs, closes the list it supersedes, **never tops up an existing list** (D21) |
+| Rotation | `src/lib/rotation.ts` | Occurrence-anchored: `floor(priorLists / holdsFor) % cast`; the count comes from `countListsBefore()` |
+| Tick | `src/lib/tick.ts` → `runTick(now)` | Plans one `run_units` row per household per local day, claims with `FOR UPDATE SKIP LOCKED` + a 10-minute lease (3 attempts), runs `runHouseholdDay()` per unit, records on `scheduler_runs` |
+| Retirement | `src/lib/retirement.ts` → `markLostJobs()` | `lost` for superseded / inactive-slate / stale one-off work; auto-approves `under_review` through `completeJob()` |
+| Reconcile | `src/lib/reconcile.ts` → `reconcileSlateToday()` | On any slate/rotation edit, converges **today's** list in the same request; the one intended top-up |
+| Backlog / scope | `src/lib/backlog.ts`, `src/lib/boardScope.ts` | Past-due open work split server-side; `restricted_board_scope` widens reads, never writes |
+| Status colours | `src/lib/statusColor.ts` | The only place a status becomes a colour (D12) |
+
+Triggers: `src/instrumentation.ts` (startup + every 15 minutes, behind `SCHEDULER_ENABLED=1`),
+`POST /api/internal/tick` (shared secret), `POST /api/schedules/tick` ("Generate now", leader), and
+any slate/rotation edit (reconcile).
+
+## Points economy, in one screen
+
+| Piece | Where | What it does |
+|---|---|---|
+| Ledger + award helper | `src/lib/points/award.ts` → `awardPoints()` | The only ledger writer; inserts the row and updates `points_total` in one transaction (caller or its own) |
+| Scoring | `src/lib/points/score.ts` | `resolveJobPoints` (base + adjustment + boost), assignment/verification fees, loss and un-completion penalties |
+| Settings | `src/lib/points/settings.ts` | Stored switches/rates + the effective read that folds `leaderboard_enabled` off while points are off; `ensureHouseholdPointsSettings` |
+| Completion | `src/lib/jobCompletion.ts` → `completeJob()` | The single "done" writer; pays work + the completion assignment fee through the helper (verification fees stay review-only) |
+| Loss | `src/lib/jobLoss.ts` → `resolveLostJob()` | The single loss writer; loss assignment fee and penalty per reason |
+| Review | `src/lib/review.ts` → `applyReview()` | Decides a completion; the verification fee is paid only through `PUT /api/reviews` (`viaReviewEndpoint`) |
+| Un-completion | `src/lib/jobUncompletion.ts` → `uncompleteJob()` | `done` → `doing` in the next cycle, reversals, optional penalties, MRU update |
+| Amnesty / forgiveness | `src/lib/points/forgiveness.ts`, `src/lib/points/coverage.ts` | `forgivePoints()`; coverage allocates against debits oldest first, never mints, can never refund twice |
+| Settings / points-off | `src/app/api/household/[householdId]/points-settings/route.ts` | Leader-only; points-off needs an explicit confirmation and deletes the household ledger, links and totals in one transaction |
+| Transaction links | `db/migrations/008_points_ledger_links.sql` | `previous_transaction_id` for a single backref; `points_ledger_links` for amnesty/forgiveness covering several debits |
+
+## Seasons & awards, in one screen
+
+| Piece | Where | What it does |
+|---|---|---|
+| Window math | `src/lib/awards/seasons.ts` | `seasonWindow(startKey, lengthWeeks, tz)`; pure, local-day ends, no calendar anchoring (S2) |
+| Open/close | `src/lib/awards/close.ts` | `ensureOpenSeason`/`ensureSeasonRoll`/`closeSeason`: the single writer of `award_periods`/`award_results`/`coupons`; one `withTx`, frozen snapshot, S3 rank, podium/participation/Unicorn, coupons (S5/S6/S7/S9) |
+| Assignment events | `db/migrations/012_assignment_events.sql` | A `jobs` trigger records each human assignment action; leader-appreciation coupons count these, independent of fee settings |
+| Notifications | `src/lib/awards/notify.ts` | `season_closed` + `coupon_awarded`, published after the close transaction commits (S12), dedupe `season-closed-<periodId>` / `coupon-<couponId>` |
+| Reads | `src/lib/awards/standings.ts` | Live ledger standings for the open season; frozen history/ceremony from `award_results` only |
+| Pages | `/seasons`, `/seasons/[id]/ceremony` | Live standings + past seasons; replayable podium, Unicorn card, participation list; gated on `showCompetitive` **and** `awardsEnabled` |
+| Certificate | `/seasons/[id]/certificate/[userId]` | Server-rendered printable HTML from the frozen snapshot; period net headline, running balance secondary |
+| Coupons | `/api/coupons`, `/api/coupons/[id]/redeem` | Wallet read (self, or leader for a member) and one audited write: holder redeems, leader voids; `used_by` records the actor |
+| Settings | `PointsSettingsSection` | Awards/Unicorn/coupons switches + season length in weeks (leader-only) |
+
+## Recent history worth keeping
+
+- **UAT test hardening** merged to `main` at `3293ed3` (22 Dec 2026): websudo cookie parsing fix
+  (last-dot split, payload/hash validation, awaited DB lookup), auth-profile / household-admin /
+  member-PIN / websudo integration tests, the first three component render tests and the
+  happy-dom + Testing Library setup, `.test.{ts,tsx}` discovery, `AUTH_MODE=dev` pinning, and
+  `@vitest/coverage-v8` with the first coverage baseline (1254 tests / 116 files; see the header).
+- **Observability P0–P6** merged to `main` at `ae7bf8e` (8 Dec 2026); branch gate count 1213/109.
+- **Seasons & awards P0–P5** is complete, final-reviewed and merged to `main` at `defacc2`:
+  P0 schema/settings/window, P1 close/rank/awards/coupons + tick roll, P2 notifications, P3
+  standings/ceremony, P4 certificates/wallet/redemption, P5 demo-season seed + settings UI + docs.
+  The final review found one cross-phase seam — a member removed after close dropped from the
+  ceremony and dead-linked their certificate — fixed with a regression. The plan and stub are
+  archived under `/home/fezzik/.opencode/plan/archive/`; the handoff is
+  `docs/agents/archive/seasons-awards/handoff.md`.
+- **Points economy P0–P5** is complete, reviewed and merged to `main` at `95deff9`:
+  P0 safety, P1 schema/scoring/settings/ledger, P2 completion/loss/fees/penalties/
+  negative/amnesty/forgiveness, P3 un-completion cycles, P4 UI/settings/points-off, P5
+  links/docs/seed. The plan is `/home/fezzik/.opencode/plan/points-economy-plan.md` (not archived).
+- **Ownership/reviews P0–P5** are complete and merged to `main` at `b76c75e` (P0 schema + single
+  writer, P1 completions, P2 takeovers, P3 owner release, P4 expiry + retirement freeze, P5
+  queue/docs/seed); `production` untouched. The remaining seams are in `docs/agents/next.md` §4.
+  The session handoff is archived at `docs/agents/archive/ownership-reviews/handoff.md`.
+- **Generation P0–P8** merged to `main` (P0–P5 at `8c62cde`, P6–P8 after it). Its phase branches
+  have been deleted; the per-phase map is archived at
+  `docs/agents/archive/generation/history.md`.
+- **Notifications P0–P3 + demo-session fixes** merged to `main` at `5035c0f` (see the header). The
+  merge review found the first draft of the review-button fix was inert — it offered Send Back to an
+  approver who did the work, which §6 refuses for *every* decision from the assignee. Withdraw is
+  the correct lever. That is the second time a green suite passed a fix that the server would have
+  rejected.
+- Three review passes over P3–P7 found bugs that had already passed their own green suites —
+  most had a regression test added. That is why every phase gets reviewed before the next starts.
+
+## `production`
+
+Local and `origin/production` are both at `de86dba`, far behind `main` and
+`feat/points-economy` (it predates all of the chore-generation and points work). It is a read-only
+mirror: **never write to it**, local or remote. Promotion is a human action on GitHub.

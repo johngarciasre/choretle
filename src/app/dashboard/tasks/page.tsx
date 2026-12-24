@@ -1,16 +1,25 @@
 "use client";
 
-import { PageShell } from "@/components/ui/PageShell";
+import { useEffect } from "react";
+import { PageShell, PageLoader } from "@/components/ui";
 import { Card } from "@/components/ui/Card";
+import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
 export default function TasksPage() {
+  const authChecked = useAuthRedirect();
+  useEffect(() => {
+    if (typeof window !== "undefined") document.title = "Choretle - Tasks";
+  }, []);
+
+  if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
+
   return (
     <PageShell>
       <main className="flex items-center justify-center min-h-[60vh]">
         <Card accent="teal" className="w-full max-w-md p-8 text-center">
           <h1 className="font-display text-3xl font-bold text-ink mb-4">Tasks</h1>
           <p className="text-ink/60 text-lg mb-6">
-            Create and manage chores for your family.
+            Create and manage chores for your household.
           </p>
           <div className="bg-teal/10 border-2 border-teal rounded-xl p-4 max-w-sm mx-auto">
             <p className="text-teal/80 font-bold">

@@ -1,75 +1,154 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
-import { initDb } from "@/db/drizzle";
-import * as schema from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { getDb } from "@/db";
+import { verifyAuth, canAuthor } from "@/lib/auth";
+import { error } from "@/lib/logger.server";
+import { normaliseAssignmentMode } from "@/lib/slateMode";
+import { reconcileOrNone } from "@/lib/reconcile";
 
-export async function GET(request: NextRequest, { params }: { params: Promise<{ slateId: string }> }) {
+async function ownedSlate(rawDb: any, slateId: string, householdId: string): Promise<any> {
+  return await rawDb.prepare(`SELECT * FROM slates WHERE id = ? AND household_id = ?`).get(slateId, householdId);
+}
+
+function normalize(slate: any) {
+  return {
+    id: slate.id,
+    name: slate.name,
+    description: slate.description,
+    roomLocation: slate.room_location,
+    frequency: slate.frequency,
+    interval: slate.interval,
+    schedule: slate.schedule,
+    assignmentMode: slate.assignment_mode || "rotate",
+    defaultDueDateOffset: slate.default_due_date_offset ?? 0,
+    isActive: slate.is_active === 1 || slate.is_active === true,
+  };
+}
+
+async function GET(request: NextRequest, { params }: { params: Promise<{ slateId: string }> }) {
   try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
+    const auth = await verifyAuth(request);
+    if (!auth) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
 
-    const slateId = (await params).slateId;
-    
-    const slate = await db.select().from(schema.slates).where(eq(schema.slates.id, slateId)).limit(1);
-    
-    if (!slate || !slate[0]) {
+    const rawDb = getDb();
+    if (!rawDb) {
+      return NextResponse.json({ error: "Database not available" }, { status: 503 });
+    }
+
+    const slate = await ownedSlate(rawDb, (await params).slateId, auth.householdId);
+    if (!slate) {
       return NextResponse.json({ error: "Slate not found" }, { status: 404 });
     }
 
-    return NextResponse.json(slate[0]);
-  } catch (error) {
-    console.error("Slate GET failed:", error);
+    return NextResponse.json(normalize(slate));
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Slate GET failed");
     return NextResponse.json({ error: "Failed to fetch slate" }, { status: 500 });
   }
 }
 
-export async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId: string }> }) {
+async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId: string }> }) {
   try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
+    const auth = await verifyAuth(request);
+    if (!auth) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
+    if (!canAuthor(auth)) {
+      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+    }
+
+    const rawDb = getDb();
+    if (!rawDb) {
+      return NextResponse.json({ error: "Database not available" }, { status: 503 });
     }
 
     const slateId = (await params).slateId;
-    const body = await request.json();
-    const { name, description, roomLocation, frequency, interval, defaultDueDateOffset, isActive } = body;
-
-    const result = await db.update(schema.slates)
-      .set({ name, description, roomLocation, frequency, interval, defaultDueDateOffset, isActive })
-      .where(eq(schema.slates.id, slateId))
-      .returning("*");
-
-    if (!result || !result[0]) {
+    const existing = await ownedSlate(rawDb, slateId, auth.householdId);
+    if (!existing) {
       return NextResponse.json({ error: "Slate not found" }, { status: 404 });
     }
 
-    return NextResponse.json(result[0]);
-  } catch (error) {
-    console.error("Slate PUT failed:", error);
+    const body = await request.json();
+    const { name, description, roomLocation, frequency, interval, schedule, assignmentMode, defaultDueDateOffset, isActive } = body;
+
+    // An omitted field keeps the stored value. `JSON.stringify(undefined)` is
+    // `undefined`, so a rename-only PUT used to null the schedule — silently
+    // turning a Tue/Fri slate into a legacy-frequency one that looks due today.
+    const scheduleStr = schedule === undefined
+      ? existing.schedule ?? null
+      : (typeof schedule === "string" ? schedule : JSON.stringify(schedule));
+    // The column list is explicit: a field it does not name is silently dropped.
+    // An absent mode keeps the slate's current one instead of resetting it.
+    const mode = normaliseAssignmentMode(assignmentMode ?? existing.assignment_mode);
+    // Same for the due-date offset: an omitted field used to reach the driver as
+    // `undefined` and fail the whole update with a 500.
+    const dueOffset = defaultDueDateOffset ?? existing.default_due_date_offset ?? 0;
+
+    await rawDb.prepare(
+      `UPDATE slates SET name = ?, description = ?, room_location = ?, frequency = ?, interval = ?, schedule = ?, assignment_mode = ?, default_due_date_offset = ?, is_active = ? WHERE id = ? AND household_id = ?`
+    ).run(name, description || null, roomLocation || null, frequency, interval, scheduleStr || null, mode, dueOffset, (isActive !== false) ? 1 : 0, slateId, auth.householdId);
+
+    const updated = await ownedSlate(rawDb, slateId, auth.householdId);
+
+    // D7: a valid edit reconciles today's list synchronously. The schedule, the
+    // mode and the active flag can all change whether today is an occurrence, so
+    // this runs after the write and returns what it changed for the UI to confirm.
+    const reconcile = await reconcileOrNone(auth.householdId, slateId);
+
+    return NextResponse.json({ ...normalize(updated), reconcile });
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Slate PUT failed");
     return NextResponse.json({ error: "Failed to update slate" }, { status: 500 });
   }
 }
 
-export async function DELETE(request: NextRequest, { params }: { params: Promise<{ slateId: string }> }) {
+async function DELETE(request: NextRequest, { params }: { params: Promise<{ slateId: string }> }) {
   try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
+    const auth = await verifyAuth(request);
+    if (!auth) {
+      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    }
+
+    if (!canAuthor(auth)) {
+      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
+    }
+
+    const rawDb = getDb();
+    if (!rawDb) {
+      return NextResponse.json({ error: "Database not available" }, { status: 503 });
     }
 
     const slateId = (await params).slateId;
-    
-    // Delete associated entries first (cascade via FK constraints in PostgreSQL)
-    await db.delete(schema.slateTasks).where(eq(schema.slateTasks.slateId, slateId));
-    await db.delete(schema.rotations).where(eq(schema.rotations.slateId, slateId));
-    await db.delete(schema.slateTags).where(eq(schema.slateTags.slateId, slateId));
-    await db.delete(schema.slates).where(eq(schema.slates.id, slateId));
-    
+    if (!await ownedSlate(rawDb, slateId, auth.householdId)) {
+      return NextResponse.json({ error: "Slate not found" }, { status: 404 });
+    }
+
+    // Delete associated entries first (no FK cascades in the SQLite schema)
+    // Adjustments have no FK at all, so their rows are removed while the
+    // slate-task ids still exist.
+    await rawDb.prepare(
+      `DELETE FROM slate_task_user_adjustments
+        WHERE slate_task_id IN (SELECT id FROM slate_tasks WHERE slate_id = ?)`,
+    ).run(slateId);
+    await rawDb.prepare(`DELETE FROM slate_tasks WHERE slate_id = ?`).run(slateId);
+    await rawDb.prepare(`DELETE FROM slate_tags WHERE slate_id = ?`).run(slateId);
+    await rawDb.prepare(`DELETE FROM rotations WHERE slate_id = ?`).run(slateId);
+    await rawDb.prepare(`DELETE FROM slates WHERE id = ? AND household_id = ?`).run(slateId, auth.householdId);
+
     return NextResponse.json({ success: true });
-  } catch (error) {
-    console.error("Slate DELETE failed:", error);
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Slate DELETE failed");
     return NextResponse.json({ error: "Failed to delete slate" }, { status: 500 });
   }
 }
+
+const GET_impl = withRoute("GET /api/slates/[slateId]", withTenant(GET));
+export { GET_impl as GET };
+const PUT_impl = withRoute("PUT /api/slates/[slateId]", withTenant(PUT));
+export { PUT_impl as PUT };
+const DELETE_impl = withRoute("DELETE /api/slates/[slateId]", withTenant(DELETE));
+export { DELETE_impl as DELETE };

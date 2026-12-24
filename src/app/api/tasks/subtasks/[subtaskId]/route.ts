@@ -1,62 +1,31 @@
+import { withTenant } from "@/lib/with-tenant";
+import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
-import { initDb } from "@/db/drizzle";
-import * as schema from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { getDb } from "@/db";
+import { error } from "@/lib/logger.server";
+import { verifyAuth, canAuthor } from "@/lib/auth";
 
-export async function PUT(request: NextRequest, { params }: { params: Promise<{ subtaskId: string }> }) {
+async function DELETE(request: NextRequest, { params }: { params: Promise<{ subtaskId: string }> }) {
   try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
+    const auth = await verifyAuth(request);
+    if (!auth) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+
+    if (!canAuthor(auth)) {
+      return NextResponse.json({ error: "Parent access required" }, { status: 403 });
     }
+
+    const rawDb = getDb();
+    if (!rawDb) return NextResponse.json({ error: "Database not available" }, { status: 503 });
 
     const subtaskId = (await params).subtaskId;
-    const body = await request.json();
-    const familyId = request.headers.get("x-family-id");
-
-    if (!familyId) {
-      return NextResponse.json({ error: "Family ID required" }, { status: 400 });
-    }
-
-    const updateData: Record<string, any> = {};
-    if (body.name !== undefined) updateData.name = body.name;
-    if (body.points !== undefined) updateData.points = body.points;
-    if (body.order !== undefined) updateData.order = body.order;
-    if (body.taskId !== undefined) updateData.taskId = body.taskId;
-
-    const result = await db.update(schema.subtasks).set(updateData).where(and(eq(schema.subtasks.id, subtaskId), eq(schema.subtasks.familyId, familyId))).returning("*");
-
-    if (!result || !result[0]) {
-      return NextResponse.json({ error: "Subtask not found" }, { status: 404 });
-    }
-
-    return NextResponse.json(result[0]);
-  } catch (error) {
-    console.error("Update subtask failed:", error);
-    return NextResponse.json({ error: "Failed to update subtask" }, { status: 500 });
-  }
-}
-
-export async function DELETE(request: NextRequest, { params }: { params: Promise<{ subtaskId: string }> }) {
-  try {
-    const db = await initDb();
-    if (!db) {
-      return NextResponse.json({ error: "Database not initialized" }, { status: 503 });
-    }
-
-    const subtaskId = (await params).subtaskId;
-    const familyId = request.headers.get("x-family-id");
-
-    await db.delete(schema.jobSubtasks).where(eq(schema.jobSubtasks.subtaskId, subtaskId));
-    if (familyId) {
-      await db.delete(schema.subtasks).where(and(eq(schema.subtasks.id, subtaskId), eq(schema.subtasks.familyId, familyId)));
-    } else {
-      await db.delete(schema.subtasks).where(eq(schema.subtasks.id, subtaskId));
-    }
-
+    const result = await rawDb.prepare(`DELETE FROM subtasks WHERE id = ? AND household_id = ?`).run(subtaskId, auth.householdId);
+    if (result.changes === 0) return NextResponse.json({ error: "Subtask not found" }, { status: 404 });
     return NextResponse.json({ success: true });
-  } catch (error) {
-    console.error("Delete subtask failed:", error);
+  } catch (err) {
+    error({ err: String(err), stack: (err as Error).stack }, "Subtask DELETE failed");
     return NextResponse.json({ error: "Failed to delete subtask" }, { status: 500 });
   }
 }
+
+const DELETE_impl = withRoute("DELETE /api/tasks/subtasks/[subtaskId]", withTenant(DELETE));
+export { DELETE_impl as DELETE };
