@@ -60,7 +60,8 @@ async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
     }
 
-    const supabase = await getSupabaseMiddlewareClient(request);
+    const pendingCookies: Array<{ name: string; value: string; options?: Parameters<NextResponse["cookies"]["set"]>[2] }> = [];
+    const supabase = await getSupabaseMiddlewareClient(request, pendingCookies);
     const {
       data: { user },
       error: authError,
@@ -115,7 +116,7 @@ async function POST(request: NextRequest) {
       error({ err: String(dbError), stack: (dbError as Error).stack }, "[SIGNIN] Database sync failed");
     }
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       ok: true,
       userId: user.id,
       email: user.email,
@@ -124,6 +125,10 @@ async function POST(request: NextRequest) {
       householdId,
       household_id: householdId,
     });
+    for (const cookie of pendingCookies) {
+      response.cookies.set(cookie.name, cookie.value, cookie.options);
+    }
+    return response;
   } catch {
     error("[SIGNIN] Unhandled error");
     return NextResponse.json({ error: "Sign in failed" }, { status: 500 });

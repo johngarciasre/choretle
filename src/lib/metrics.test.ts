@@ -73,7 +73,10 @@ describe("withRoute", () => {
 
     const durations = await httpRequestDuration.get();
     const observed = durations.values.find(
-      (value) => value.labels.route === "GET /api/jobs/[jobId]" && value.labels.method === "GET",
+      (value) =>
+        value.metricName === "choretle_http_request_duration_seconds_count" &&
+        value.labels.route === "GET /api/jobs/[jobId]" &&
+        value.labels.method === "GET",
     );
     expect(observed?.value).toBe(1);
   });

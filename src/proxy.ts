@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseMiddlewareClient } from "@/lib/supabase";
+import { applySupabaseCookies, getSupabaseMiddlewareClient, type SupabaseCookie } from "@/lib/supabase";
 import { getDevUserFromRequest, createDevSession, setDevSessionCookie } from "@/lib/dev-auth";
 import { withRequestId } from "@/lib/requestId";
 
@@ -9,6 +9,9 @@ const PUBLIC_ROUTES = [
   "/favicon.ico",
   "/manifest.json",
   "/apple-touch-icon.png",
+  // Adult sign-in / sign-up screen: must stay reachable without a session in
+  // production mode so unauthenticated redirects do not loop.
+  "/auth/signin",
   // PIN sign-in screens: no session yet, and the picker must render before one exists.
   "/profiles",
   "/enroll",
@@ -18,7 +21,6 @@ const PUBLIC_API_ROUTES = [
   "/api/auth/signin",
   "/api/auth/signup",
   "/api/auth/signout",
-  "/api/auth/me",
   "/api/auth/websudo",
   // Picker tablets and PIN sign-in carry their own session cookie; verifyAuth
   // and verifyPicker resolve it inside the handler.
@@ -26,8 +28,6 @@ const PUBLIC_API_ROUTES = [
   "/api/auth/kid",
   "/api/auth/touch",
   "/api/auth/enroll/consume",
-  // Kiosk payloads are read-only and available to a picker tablet.
-  "/api/kiosk",
   // Authenticates with a shared secret header, not a session: it exists for a
   // CronJob and for forcing a tick by hand. The handler refuses without it.
   // Exact path, not a prefix: "/api/internal" would also pre-authorise
@@ -44,6 +44,18 @@ const PUBLIC_API_ROUTES = [
   // authn/authz at the ingress (O8). Exact path, not a prefix, for the same
   // reason as the entries above.
   "/api/metrics",
+];
+
+/**
+ * API routes that work both authenticated (forwarding verified adult identity
+ * headers from Supabase/dev) and unauthenticated/picker (never redirecting to
+ * `/auth/signin`, and never auto-creating a random dev session).
+ */
+const OPTIONAL_AUTH_API_ROUTES = [
+  "/api/auth/me",
+  // Kiosk payloads are read-only and available to either a picker tablet or a
+  // signed-in household adult (e.g. the Reports -> Wallboard tab).
+  "/api/kiosk",
 ];
 
 /**
@@ -96,11 +108,14 @@ function isDevMode(): boolean {
   return process.env.AUTH_MODE === "dev";
 }
 
-async function getSessionFromSupabase(request: NextRequest) {
+async function getSessionFromSupabase(
+  request: NextRequest,
+  pendingCookies: SupabaseCookie[],
+) {
   if (!hasSupabaseConfig()) return null;
 
   try {
-    const supabase = await getSupabaseMiddlewareClient(request);
+    const supabase = await getSupabaseMiddlewareClient(request, pendingCookies);
     return await supabase.auth.getSession();
   } catch {
     return null;
@@ -184,6 +199,7 @@ export async function proxy(request: NextRequest) {
   // ─── Check if route is public ────────────────────────────────────────
   const isPublicRoute = PUBLIC_ROUTES.some((route) => pathname.startsWith(route));
   const isPublicApiRoute = PUBLIC_API_ROUTES.some((route) => pathname.startsWith(route));
+  const isOptionalAuthApiRoute = OPTIONAL_AUTH_API_ROUTES.some((route) => pathname.startsWith(route));
 
   if (isPublicRoute || isPublicApiRoute) {
     return passthroughWithoutAuthHeaders(request);
@@ -201,7 +217,8 @@ export async function proxy(request: NextRequest) {
       });
     }
 
-    const result = await getSessionFromSupabase(request);
+    const pendingCookies: SupabaseCookie[] = [];
+    const result = await getSessionFromSupabase(request, pendingCookies);
 
     if (result?.data?.session) {
       const user = result.data.session.user;
@@ -210,31 +227,34 @@ export async function proxy(request: NextRequest) {
         return withRequestId(request, () => {
           const redirect = NextResponse.redirect(new URL("/household", request.url));
           setNoCacheHeaders(redirect);
-          return redirect;
+          return applySupabaseCookies(redirect, pendingCookies);
         });
       }
 
       // householdId and the authoritative role are resolved from the database by
-      // verifyAuth(); middleware runs on the edge and cannot open SQLite.
-      return nextWithAuth(request, {
-        userId: user?.id || "",
-        email: user?.email || "",
-        role: (user?.user_metadata?.role as string) || "child",
-        householdId: "",
-      });
+      // verifyAuth().
+      return applySupabaseCookies(
+        nextWithAuth(request, {
+          userId: user?.id || "",
+          email: user?.email || "",
+          role: (user?.user_metadata?.role as string) || "child",
+          householdId: "",
+        }),
+        pendingCookies,
+      );
     }
 
-    // No Supabase session — a PIN session or an enrolled tablet may still be
-    // present. Let it through; `verifyAuth`/`verifyPicker` are the authority.
-    if (hasSessionCookie(request)) {
-      return passthroughWithoutAuthHeaders(request);
+    // No Supabase session — optional-auth endpoints (`/api/auth/me`, `/api/kiosk`)
+    // and PIN/picker cookie holders pass through with forged auth headers stripped.
+    if (isOptionalAuthApiRoute || hasSessionCookie(request)) {
+      return applySupabaseCookies(passthroughWithoutAuthHeaders(request), pendingCookies);
     }
 
     // No valid session — redirect to signin
     return withRequestId(request, () => {
       const redirect = NextResponse.redirect(new URL("/auth/signin", request.url));
       setNoCacheHeaders(redirect);
-      return redirect;
+      return applySupabaseCookies(redirect, pendingCookies);
     });
   }
 
@@ -246,6 +266,16 @@ export async function proxy(request: NextRequest) {
   }
 
   let devUser = await getDevUserFromRequest(request);
+  if (isOptionalAuthApiRoute) {
+    if (!devUser) return passthroughWithoutAuthHeaders(request);
+    return nextWithAuth(request, {
+      userId: devUser.id,
+      email: devUser.email,
+      role: devUser.role,
+      householdId: devUser.householdId || "",
+    });
+  }
+
   let newSession = null;
 
   if (!devUser) {

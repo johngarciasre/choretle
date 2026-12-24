@@ -66,9 +66,9 @@ function Avatar({ userId, name, avatarUrl, size = "size-12" }: { userId: string;
 }
 
 const PODIUM_STYLES: Record<number, { height: string; medal: string; label: string; border: string }> = {
-  1: { height: "h-64", medal: "🥇", label: "1st", border: "border-sunny" },
-  2: { height: "h-52", medal: "🥈", label: "2nd", border: "border-ink/30" },
-  3: { height: "h-44", medal: "🥉", label: "3rd", border: "border-coral/60" },
+  1: { height: "min-h-72", medal: "🥇", label: "1st", border: "border-sunny" },
+  2: { height: "min-h-60", medal: "🥈", label: "2nd", border: "border-ink/30" },
+  3: { height: "min-h-52", medal: "🥉", label: "3rd", border: "border-coral/60" },
 };
 
 export default function CeremonyPage() {
@@ -186,7 +186,7 @@ export default function CeremonyPage() {
               <div
                 key={`${row.userId}-${replay}`}
                 className={cn(
-                  "podium-rise flex w-24 flex-col items-center justify-end rounded-3xl border-2 bg-white p-3 text-center shadow-md sm:w-44 sm:p-4",
+                  "podium-rise flex w-28 flex-col items-center justify-end rounded-3xl border-2 bg-white p-3 text-center shadow-md sm:w-44 sm:p-4",
                   style.height,
                   style.border,
                 )}
@@ -196,7 +196,7 @@ export default function CeremonyPage() {
                 <div className="mt-2">
                   <Avatar userId={row.userId} name={row.name} avatarUrl={row.avatarUrl} />
                 </div>
-                <p className="mt-2 truncate font-bold text-ink">{row.name}</p>
+                <p className="mt-2 max-w-full truncate font-bold text-ink">{row.name}</p>
                 <p className="font-display text-xl font-bold text-grape">{row.netPoints}</p>
                 <Badge status={rank === 1 ? "points" : "neutral"}>{style.label}</Badge>
                 <Link
@@ -235,7 +235,9 @@ export default function CeremonyPage() {
             </div>
             <div className="shrink-0 text-right">
               <p className="font-display text-2xl font-bold text-grape">{data.unicorn.netPoints}</p>
-              <p className="text-xs text-ink/50">net points · {data.unicorn.tasksCompleted} tasks</p>
+              <p className="text-xs text-ink/50">
+                net points · {data.unicorn.tasksCompleted} {data.unicorn.tasksCompleted === 1 ? "task" : "tasks"}
+              </p>
             </div>
           </div>
         </Card>
@@ -252,7 +254,9 @@ export default function CeremonyPage() {
                 <li key={row.userId} className="flex items-center gap-3 py-2.5">
                   <Avatar userId={row.userId} name={row.name} avatarUrl={row.avatarUrl} size="size-9" />
                   <p className="min-w-0 flex-1 truncate font-bold text-ink">{row.name}</p>
-                  <p className="shrink-0 text-sm text-ink/50">{row.tasksCompleted} tasks</p>
+                  <p className="shrink-0 text-sm text-ink/50">
+                    {row.tasksCompleted} {row.tasksCompleted === 1 ? "task" : "tasks"}
+                  </p>
                   <p className="w-14 shrink-0 text-right font-display text-lg font-bold text-grape">
                     {row.netPoints}
                   </p>

@@ -51,7 +51,7 @@ export function Button({
     grape: "bg-grape text-white shadow-md shadow-grape/30 hover:-translate-y-0.5 hover:brightness-105",
     ghost: "bg-white text-ink border-2 border-ink/15 hover:border-grape/40",
     danger: "bg-[#EF476F] text-white shadow-md shadow-red-300/30 hover:-translate-y-0.5 hover:brightness-105",
-    warning: "bg-red text-white shadow-md shadow-red/30 hover:-translate-y-0.5 hover:brightness-105",
+    warning: "bg-amber-600 text-white shadow-md shadow-amber-600/30 hover:-translate-y-0.5 hover:brightness-105",
   };
 
   const sizeStyles = {

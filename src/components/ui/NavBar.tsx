@@ -71,6 +71,7 @@ export function NavBar() {
       }
     };
     document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
   }, [menuOpen]);
 
   useEffect(() => {
@@ -110,10 +111,10 @@ export function NavBar() {
         body: JSON.stringify({ type: "global" }),
       });
       // Full reload picks up the signout cookie from server response
-      window.location.href = "/";
+      window.location.href = "/auth/signin";
     } catch (e) {
       error("Sign out failed", { err: e });
-      window.location.href = "/";
+      window.location.href = "/auth/signin";
     }
   };
 

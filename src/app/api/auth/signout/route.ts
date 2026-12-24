@@ -72,7 +72,8 @@ async function POST(request: NextRequest) {
       );
     }
 
-    const supabase = await getSupabaseMiddlewareClient(request);
+    const pendingCookies: Array<{ name: string; value: string; options?: Parameters<NextResponse["cookies"]["set"]>[2] }> = [];
+    const supabase = await getSupabaseMiddlewareClient(request, pendingCookies);
 
     if (isGlobal) {
       await supabase.auth.signOut({ scope: "global" });
@@ -88,6 +89,10 @@ async function POST(request: NextRequest) {
       },
       { status: 200 }
     );
+
+    for (const cookie of pendingCookies) {
+      response.cookies.set(cookie.name, cookie.value, cookie.options);
+    }
 
     // Clear all sb-* cookies (standard Supabase + custom ones set by signin)
     for (const cookie of request.cookies.getAll()) {

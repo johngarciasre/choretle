@@ -2,6 +2,23 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
+**UAT pre-flight fixes & Go/No-Go gate rehearsed on `fix/uat-blockers` (24 Dec 2026, on top of `6ba2823`).**
+A fresh Postgres 17 rehearsal, live browser golden-path walkthrough, and production-mode auth audit
+caught and fixed critical external-UAT blockers plus UI defects: moved `proxy.ts` → `src/proxy.ts`
+so Next.js 16 actually compiles and executes `Proxy (Middleware)` alongside `src/app/` (restoring
+`x-request-id` minting, forged `x-user-id` stripping, and production Supabase session forwarding);
+added `/auth/signin` to `PUBLIC_ROUTES` (fixing an infinite 307 redirect loop in production mode);
+moved `/api/auth/me` and `/api/kiosk/*` to optional-auth routing; wired Supabase `Set-Cookie`
+propagation in `src/lib/supabase.ts`, `src/proxy.ts`, and `signin`/`signup`/`signout` (plus
+`requiresEmailConfirmation` handling); resolved `auth_identities` in `POST /api/auth/websudo` and
+added `Max-Age=0` on websudo signout; fixed the invisible `warning` button (`bg-red` → `bg-amber-600`),
+`/dashboard` links (`/slates`, `/my-jobs`), `under_review_count` display, `useAuthRedirect` and
+`/dashboard` signed-out redirects, `NavBar` sign-out target, ceremony podium heights/pluralization,
+and the `metrics.test.ts` histogram-bucket flake. Suite: **1281 tests across 123 files**, green in
+all four timezones (`America/Los_Angeles`, `Asia/Tokyo`, `UTC`, `Australia/Sydney`), lint `0` errors,
+`next build` clean (3 known Turbopack edge warnings + `ƒ Proxy (Middleware)`). Walkthrough logged in
+`docs/UAT.md` §6. `production` untouched.
+
 **UAT readiness merged to `main` (24 Dec 2026, on top of `7dca4f6`; fix at `421fbbb`).** It closes
 the UAT-blocking gaps and adds the runbook: the leader-only `restricted_board_scope` control in
 household settings, the same restricted-session read gate on `GET /api/jobs` (list and

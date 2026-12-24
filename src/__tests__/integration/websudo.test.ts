@@ -244,6 +244,32 @@ describe("websudo routes", () => {
     expect(blocked.status).toBe(429);
   });
 
+  it("POST resolves a Supabase provider_uid through auth_identities to the local parent membership", async () => {
+    const parent = new TestHarness();
+    const { userId } = await signInAndGetHousehold(parent);
+    const supabaseUid = "supa-uuid-linked-parent";
+    const { getDb } = await import("@/db");
+    await getDb()
+      .prepare(`insert into auth_identities (id, user_id, provider, provider_uid, email) values (?, ?, 'supabase', ?, ?)`)
+      .run("ident-linked-parent", userId, supabaseUid, "admin@choretle.dev");
+
+    mockSupabase({
+      session: { user: { id: supabaseUid, email: "admin@choretle.dev", user_metadata: { name: "Admin" } } },
+    });
+
+    const res = await new TestHarness().invokeHandler(
+      "/api/auth/websudo",
+      "POST",
+      { password: "correct" },
+      undefined,
+      { "x-forwarded-for": "10.0.0.16" },
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true });
+    expect(res.headers["set-cookie"]).toContain(`${COOKIE}=`);
+  });
+
   it("POST signout clears the websudo cookie", async () => {
     const res = await new TestHarness().invokeHandler(
       "/api/auth/websudo/signout",
@@ -257,5 +283,6 @@ describe("websudo routes", () => {
     const setCookie = res.headers["set-cookie"] ?? "";
     expect(setCookie).toMatch(new RegExp(`${COOKIE}=;`));
     expect(setCookie.toLowerCase()).toContain("httponly");
+    expect(setCookie.toLowerCase()).toContain("max-age=0");
   });
 });

@@ -8,8 +8,13 @@ export function useAuthRedirect() {
   useEffect(() => {
     if (typeof window !== "undefined") {
       fetch("/api/auth/me", { credentials: "include" })
-        .then((res) => {
+        .then(async (res) => {
           if (!res.ok) {
+            window.location.href = "/auth/signin";
+            return;
+          }
+          const data = await res.json().catch(() => null);
+          if (!data?.authenticated) {
             window.location.href = "/auth/signin";
             return;
           }
