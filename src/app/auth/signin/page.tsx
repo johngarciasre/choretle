@@ -40,6 +40,7 @@ export default function AuthPage() {
   const [name, setName] = useState("");
   const [inviteCode, setInviteCode] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -56,6 +57,7 @@ export default function AuthPage() {
     e.preventDefault();
     info("[AUTH PAGE] Starting auth flow", { mode });
     setError("");
+    setNotice("");
     setLoading(true);
 
     try {
@@ -77,6 +79,11 @@ export default function AuthPage() {
       info(summarizeAuthResponse(response.status, data), "[AUTH PAGE] Response summary");
 
       if (response.ok) {
+        if (data.requiresEmailConfirmation) {
+          setNotice(data.message || "Check your email to confirm your account, then sign in.");
+          setMode("signin");
+          return;
+        }
         // Kids land on their chores; adults on the dashboard, or the household
         // page when their account still needs a household.
         const target = data.role === "child" ? "/jobs" : data.householdId ? "/dashboard" : "/household";
@@ -99,6 +106,11 @@ export default function AuthPage() {
           <h1 className="font-display text-3xl font-bold text-center text-ink mb-6">
             {mode === "signin" ? "Sign In" : "Sign Up"}
           </h1>
+          {notice && (
+            <div className="flex items-center gap-2 text-teal bg-teal/10 px-4 py-3 rounded-xl mb-4">
+              <p className="text-sm font-bold">{notice}</p>
+            </div>
+          )}
           {error && (
             <div className="flex items-center gap-2 text-coral bg-coral/10 px-4 py-3 rounded-xl mb-4">
               <AlertCircle size={18} />

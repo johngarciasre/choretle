@@ -8,13 +8,37 @@
  */
 
 import { createServerClient, createBrowserClient } from "@supabase/ssr";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+
+export interface SupabaseCookie {
+  name: string;
+  value: string;
+  options?: Parameters<NextResponse["cookies"]["set"]>[2];
+}
 
 /**
- * Gets a Supabase client instance configured for use in API routes and middleware.
- * Uses cookie-based authentication and is Edge-compatible.
+ * Copy any cookies staged by Supabase (`signInWithPassword`, `signUp`, `signOut`,
+ * or token refresh) onto the outgoing NextResponse.
  */
-export async function getSupabaseMiddlewareClient(request: NextRequest) {
+export function applySupabaseCookies(
+  response: NextResponse,
+  cookies: SupabaseCookie[],
+): NextResponse {
+  for (const cookie of cookies) {
+    response.cookies.set(cookie.name, cookie.value, cookie.options);
+  }
+  return response;
+}
+
+/**
+ * Gets a Supabase client instance configured for use in API routes and proxy.
+ * Pass `pendingCookies` whenever the call may set, refresh, or clear auth
+ * cookies, then call `applySupabaseCookies(response, pendingCookies)`.
+ */
+export async function getSupabaseMiddlewareClient(
+  request: NextRequest,
+  pendingCookies?: SupabaseCookie[],
+) {
   return createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
@@ -26,6 +50,7 @@ export async function getSupabaseMiddlewareClient(request: NextRequest) {
         setAll(cookiesToSet) {
           for (const cookie of cookiesToSet) {
             request.cookies.set(cookie.name, cookie.value);
+            pendingCookies?.push(cookie);
           }
         },
       },

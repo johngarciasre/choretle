@@ -284,4 +284,14 @@ golden-path walkthrough logged here.
 
 ### Walkthrough log
 
-- _Date / reviewer / environment / result:_ (fill in before opening UAT)
+- **2026-12-24 / Antigravity (`fix/uat-blockers`) / Internal dev (Postgres 17, `AUTH_MODE=dev`) + Production-mode smoke (`AUTH_MODE` unset) / PASS (after fixes):**
+  - Fresh Postgres 17 rehearsal: all 14 migrations (`001`–`014_rotations_rls.sql`) applied cleanly; double `npm run seed` idempotent (5 demo households, 35 users, 11 jobs, 17 notifications); RLS verified enabled on `rotations`, `schema_migrations`, `households`, `jobs`, and `notifications`.
+  - Live browser walkthrough (`http://localhost:3000`) + prod-mode check (`http://localhost:3001`) surfaced and fixed:
+    1. Root `proxy.ts` was silently ignored by Next.js 16 alongside `src/app/` — moved to `src/proxy.ts` (`next build` now emits `ƒ Proxy (Middleware)`).
+    2. Production-mode `/auth/signin` redirect loop fixed (added `/auth/signin` to `PUBLIC_ROUTES`), optional-auth handling added for `/api/auth/me` and `/api/kiosk/*`, and Supabase `Set-Cookie` propagation wired in `src/lib/supabase.ts`, `src/proxy.ts`, and `signin`/`signup`/`signout` routes.
+    3. `POST /api/auth/websudo` now resolves Supabase `provider_uid` via `auth_identities` to the canonical local `user_id` before checking parent membership; `websudo/signout` sends `Max-Age=0`.
+    4. UI/UX defects fixed: invisible `warning` button (`bg-red` → `bg-amber-600`) on `/reviews`, `/dashboard` `"New Slate"` 404 prefetch (`/slates/new` → `/slates`), `"View Jobs"` link (`/my-jobs`), `under_review_count` display, `useAuthRedirect` + `/dashboard` signed-out redirect (`{ authenticated: false }` no longer renders `undefined's Dashboard`), `NavBar` signout target (`/auth/signin`), and ceremony podium height/pluralization.
+    5. Fixed `src/lib/metrics.test.ts` CPU-load histogram bucket flake (now asserts `_count` series).
+  - Re-verification: live browser check passed with `0` console errors and `0` failed requests; prod-mode `src/proxy.ts` smoke confirmed `307` → `/auth/signin`, `200` on `/auth/signin` (no loop), `x-request-id` minting, forged `x-user-id` stripping, and `/api/metrics`.
+  - Gate: **1281/1281 tests across 123 files** green in `America/Los_Angeles`, `Asia/Tokyo`, `UTC`, and `Australia/Sydney`; lint `0` errors; `next build` clean (3 known Turbopack edge warnings + `ƒ Proxy (Middleware)`); V8 coverage `77.80%` statements / `69.72%` branches / `80.45%` functions / `81.53%` lines (denominator grew by newly render-tested `dashboard/page.tsx`, `ceremony/page.tsx`, and `NavBar.tsx`).
+  - External Supabase live sign-in + Vercel deployment inspection still pending team access to the `choretle` Vercel team (`team_MPLxhot1x7I8EfIn4nw4qh7R`) and real Supabase credentials.

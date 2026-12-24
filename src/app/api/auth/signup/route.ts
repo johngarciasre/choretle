@@ -178,9 +178,10 @@ async function POST(request: NextRequest) {
     }
     const role = invite ? invite.role || "child" : "parent";
 
-    const supabase = await getSupabaseMiddlewareClient(request);
+    const pendingCookies: Array<{ name: string; value: string; options?: Parameters<NextResponse["cookies"]["set"]>[2] }> = [];
+    const supabase = await getSupabaseMiddlewareClient(request, pendingCookies);
     const {
-      data: { user },
+      data: { user, session },
       error: signUpError,
     } = await supabase.auth.signUp({
       email: body?.email || "",
@@ -223,7 +224,8 @@ async function POST(request: NextRequest) {
       error({ err: String(dbError), stack: (dbError as Error).stack }, "[SIGNUP] Database sync failed");
     }
 
-    return NextResponse.json(
+    const requiresEmailConfirmation = !session;
+    const response = NextResponse.json(
       {
         ok: true,
         userId: user.id,
@@ -231,11 +233,17 @@ async function POST(request: NextRequest) {
         role,
         householdId,
         household_id: householdId,
-        message: "Sign up successful. Welcome to Choretle!",
-        requiresEmailConfirmation: false,
+        message: requiresEmailConfirmation
+          ? "Account created! Check your email to confirm your address, then sign in."
+          : "Sign up successful. Welcome to Choretle!",
+        requiresEmailConfirmation,
       },
       { status: 200 },
     );
+    for (const cookie of pendingCookies) {
+      response.cookies.set(cookie.name, cookie.value, cookie.options);
+    }
+    return response;
   } catch {
     error("[SIGNUP] Unhandled error");
     return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 });

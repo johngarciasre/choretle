@@ -255,8 +255,11 @@ all-mode slates have no list yet). Leader signed in.
 2. **Expected:** a result line begins with `<n> chores created` and includes
    `retired`, `auto-approved` and `takeovers expired` only when their count is
    positive. The page reloads after a short moment.
-3. Confirm the all-mode slate's jobs were created for the cast members, and the
-   existing daily list was **not** duplicated or topped up.
+3. Confirm the all-mode slate's jobs were created for the cast members (on
+   Mon/Wed/Fri; on Thu/Sat/Sun neither `Bins & yard` [Tue/Fri] nor `Everyone's
+   own room` [Mon/Wed/Fri] is due until edited to today in step 6, so `0 chores
+   created` is expected), and confirm the existing daily list was **not**
+   duplicated or topped up.
 4. Click **Generate now** again immediately. **Expected:** `0 chores created`
    (or no new jobs) and the job count does not change — the run is idempotent.
 5. Delete one chore that is still open (`todo`) from today's list. Press

@@ -3,7 +3,7 @@ import { NextRequest } from "next/server";
 import { TestHarness } from "./harness";
 import { resetDb, getDb } from "@/db";
 import { signInAndGetHousehold, addHouseholdMember, addUserWithoutHousehold } from "./fixtures";
-import { proxy } from "../../../proxy";
+import { proxy } from "@/proxy";
 import { createDevSession, signDevSession } from "@/lib/dev-auth";
 
 /** Sign in an account that exists but belongs to no household. */

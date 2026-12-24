@@ -6,7 +6,7 @@ import { resetDb, getDb } from "@/db";
 import { verifyAuth } from "@/lib/auth";
 import * as dbService from "@/lib/db/service";
 import { getDevUserFromRequest } from "@/lib/dev-auth";
-import { proxy } from "../../proxy";
+import { proxy } from "@/proxy";
 
 /** A request the way Next hands it to a route after middleware forwarding. */
 function headerRequest(userId: string, householdId = ""): NextRequest {

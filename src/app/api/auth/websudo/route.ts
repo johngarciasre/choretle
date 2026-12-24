@@ -119,11 +119,17 @@ async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Too many attempts. Try again later." }, { status: 429 });
   }
 
-  // Only a parent/admin may elevate. Role comes from our users table.
-  const dbUser = (await getDb()
-    .prepare(`SELECT role FROM memberships WHERE user_id = ?`)
-    .get(session.user.id)) as { role?: string } | undefined;
-  if (!dbUser || !["parent", "admin"].includes(dbUser.role ?? "")) {
+  // Only a parent/admin may elevate. Resolve Supabase provider_uid to our
+  // canonical local user_id via auth_identities (falling back to session.user.id).
+  const db = getDb();
+  const linked = (await db
+    .prepare(`SELECT user_id FROM auth_identities WHERE provider = 'supabase' AND provider_uid = ?`)
+    .get(session.user.id)) as { user_id?: string } | undefined;
+  const canonicalId = linked?.user_id ?? session.user.id;
+  const dbUser = (await db
+    .prepare(`SELECT role FROM memberships WHERE user_id = ? AND role IN ('parent', 'admin') LIMIT 1`)
+    .get(canonicalId)) as { role?: string } | undefined;
+  if (!dbUser) {
     return NextResponse.json({ error: "Parent access required" }, { status: 403 });
   }
 

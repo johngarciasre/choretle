@@ -26,6 +26,7 @@ interface ActiveList {
   status: string;
   todo_count: number;
   doing_count: number;
+  under_review_count?: number;
   done_count: number;
   lost_count: number;
   total_jobs: number;
@@ -325,7 +326,7 @@ function ParentDashboard({ data, canAuthor, showPoints }: { data: ParentData; ca
         <Button variant="primary" href="/tasks/new" icon={<Plus size={16} />}>
           New Task
         </Button>
-        <Button variant="ghost" href="/slates/new" icon={<Plus size={16} />}>
+        <Button variant="ghost" href="/slates" icon={<Plus size={16} />}>
           New Slate
         </Button>
         <OneOffChoreForm />
@@ -380,9 +381,14 @@ function ParentDashboard({ data, canAuthor, showPoints }: { data: ParentData; ca
                   </div>
 
                   {/* Job counts — colours come from the one status map (D12) */}
-                  <div className="flex gap-4 text-sm font-bold">
+                  <div className="flex flex-wrap gap-4 text-sm font-bold">
                     <span className={STATUS_STYLES.todo.text}>● {list.todo_count} to do</span>
                     <span className={STATUS_STYLES.doing.text}>● {list.doing_count} doing</span>
+                    {(list.under_review_count ?? 0) > 0 && (
+                      <span className={STATUS_STYLES.under_review.text}>
+                        ● {list.under_review_count} under review
+                      </span>
+                    )}
                     <span className={STATUS_STYLES.done.text}>● {list.done_count} done</span>
                     {list.lost_count > 0 && (
                       <span className={STATUS_STYLES.lost.text}>● {list.lost_count} lost</span>
@@ -391,7 +397,7 @@ function ParentDashboard({ data, canAuthor, showPoints }: { data: ParentData; ca
 
                   {/* Actions */}
                   <div className="flex gap-2 mt-3 justify-end">
-                    <Button variant="ghost" size="sm" href={`/tasks?listId=${list.id}`}>
+                    <Button variant="ghost" size="sm" href="/my-jobs">
                       View Jobs
                     </Button>
                   </div>
@@ -593,6 +599,10 @@ async function checkAuthInternal() {
     const res = await fetch("/api/auth/me", { credentials: "include" });
     if (res.ok) {
       const data = await res.json();
+      if (!data?.authenticated || !data?.user) {
+        window.location.href = "/auth/signin";
+        return null;
+      }
       // Authority comes from the server's predicate, never from a role literal.
       return {
         ...data.user,
@@ -603,12 +613,12 @@ async function checkAuthInternal() {
         }),
       };
     } else {
-      window.location.href = "/";
+      window.location.href = "/auth/signin";
       return null;
     }
   } catch (e) {
     error({ err: e }, "Auth check failed");
-    window.location.href = "/";
+    window.location.href = "/auth/signin";
     return null;
   }
 }
@@ -627,21 +637,33 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") document.title = "Choretle - Dashboard";
-    Promise.all([checkAuthInternal(), fetch("/api/dashboard", { credentials: "include" }).then((r) => r.json())]).then(([u, d]) => {
-      if (u) setUser(u);
-      setData(d as DashboardResponse);
-      setLoading(false);
-    }).catch(() => setLoading(false));
+    let cancelled = false;
+    (async () => {
+      try {
+        const u = await checkAuthInternal();
+        if (cancelled || !u) return;
+        setUser(u);
+        const res = await fetch("/api/dashboard", { credentials: "include" });
+        if (!cancelled && res.ok) {
+          setData((await res.json()) as DashboardResponse);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   if (loading) {
     return (
       <PageShell>
-        <main className="flex items-center justify-center min-h-[60vh]">
+        <div className="flex items-center justify-center min-h-[60vh]">
           <div className="text-ink/60 font-bold flex items-center gap-3">
             <Loader2 size={24} className="animate-spin" /> Loading dashboard...
           </div>
-        </main>
+        </div>
       </PageShell>
     );
   }
@@ -653,7 +675,7 @@ export default function DashboardPage() {
 
   return (
     <PageShell>
-      <main className="space-y-8">
+      <div className="space-y-8">
         <div className="flex items-center justify-between">
           <div>
             <h1 className="font-display text-3xl font-bold text-ink">
@@ -699,7 +721,7 @@ export default function DashboardPage() {
             <Button variant="ghost" href={`/profile/${user.id}`}>View Profile</Button>
           </Card>
         </section>
-      </main>
+      </div>
     </PageShell>
   );
 }
