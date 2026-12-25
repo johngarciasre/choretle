@@ -7,7 +7,8 @@ adult sign-in. **`production` is never a UAT target and is read-only.**
 
 For the live gap list, see `docs/agents/gaps.md`; for the chore scheduler, see
 `docs/CHORE_GENERATION.md`; for load testing, see `docs/LOADTEST.md`. Tester-facing
-scripted walkthroughs live in `docs/UAT_SCRIPTS.md` (10 scripts).
+scripted walkthroughs live in `docs/uat-scripts/` (10 standalone files, indexed in
+`docs/UAT_SCRIPTS.md`).
 
 ---
 
