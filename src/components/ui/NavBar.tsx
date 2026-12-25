@@ -6,6 +6,7 @@ import { Star, LogOut } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { error } from "@/lib/logger";
+import { setPickerNotice } from "@/lib/picker-notice";
 import { NotificationsBell } from "./NotificationsBell";
 
 const NAV_LINKS: { href: string; label: string; authorOnly?: boolean; approverOnly?: boolean; kidOnly?: boolean }[] = [
@@ -40,6 +41,7 @@ export function NavBar() {
   const [households, setHouseholds] = useState<{ id: string; name: string; role: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -116,8 +118,13 @@ export function NavBar() {
   const isPinSession = kind === "kid" || kind === "tablet_adult";
 
   const handleSignOut = async () => {
+    if (signingOut) return;
     setMenuOpen(false);
+    setSigningOut(true);
     const target = isPinSession ? "/profiles" : "/auth/signin";
+    if (isPinSession) {
+      setPickerNotice({ kind: "signed_out", name: user?.name ?? null });
+    }
     try {
       await fetch("/api/auth/signout", {
         method: "POST",
@@ -145,7 +152,8 @@ export function NavBar() {
   );
 
   return (
-    <nav className="sticky top-0 z-40 bg-cream/90 backdrop-blur border-b-2 border-ink/5">
+    <>
+      <nav className="sticky top-0 z-40 bg-cream/90 backdrop-blur border-b-2 border-ink/5">
       <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
         {/* Left: Logo */}
         <Link href="/" className="flex items-center gap-2">
@@ -252,6 +260,22 @@ export function NavBar() {
         </div>
       </div>
     </nav>
+      {signingOut ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/70 p-6 backdrop-blur-sm"
+          role="status"
+          aria-live="assertive"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-cream p-8 text-center shadow-xl">
+            <LogOut className="mx-auto size-10 text-coral" aria-hidden="true" />
+            <h2 className="mt-3 font-display text-2xl font-bold text-ink">Signing out…</h2>
+            <p className="mt-2 text-ink/70">
+              {isPinSession ? "Returning to the profile picker." : "See you next time."}
+            </p>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
 

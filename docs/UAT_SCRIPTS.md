@@ -62,18 +62,18 @@ picker (`/profiles`) and tap the four pictures in order.
 | Alice Nelson | `alice@brady.bunch` / any password | Helper (adult, non-leader) | Helper scripts |
 | Greg Brady | `greg@brady.bunch` / any password | Child (13+) | Older-child scripts |
 | Marcia, Peter, Jan | `marcia@` / `peter@` / `jan@brady.bunch` | Child (13+) | Extra members |
-| Bobby Brady | Picture picker: **Clover → Butterfly → Soccer → Rocket** | Child (under 13) | Kid PIN scripts |
-| Cindy Brady | Picture picker: **Unicorn → Bike → Grin → Star** | Child (under 13) | Second kid PIN |
+| Bobby Brady | Picture picker: **Heart → Rainbow → Pizza → Cat** | Child (under 13) | Kid PIN scripts |
+| Cindy Brady | Picture picker: **Bike → Dog → Star → Rocket** | Child (under 13) | Second kid PIN |
 
 Other seeded households (all `@domain` emails use the same pattern, any
 password): Partridge (`shirley@partridge.family`, helper `reuben@…`, kids
-`keith@`, `laurie@`, `danny@`; Tracy PIN **Basketball → Smile → Rainbow →
-Clover**, Chris PIN **Kite → Wink → Sparkle → Cat**), Bower
+`keith@`, `laurie@`, `danny@`; Tracy PIN **Bike → Dog → Star → Rocket**,
+Chris PIN **Star → Rocket → Moon → Heart**), Bower
 (`angela@bower.boss`, `mona@bower.boss`, `tony@bower.boss`,
-`samantha@bower.boss`; Jonathan PIN **Puzzle → Cool → Sun → Dog**), Micelli
+`samantha@bower.boss`; Jonathan PIN **Heart → Rainbow → Pizza → Cat**), Micelli
 (`tony@micelli.boss`, `samantha@micelli.boss`), Modern Family
 (`jay@modern.family`, `claire@modern.family`, `phil@modern.family`, …;
-Luke PIN **Watermelon → Puzzle → Cool → Sun**). The seed is idempotent; a
+Luke PIN **Rainbow → Pizza → Cat → Smile**). The seed is idempotent; a
 coordinator can re-run it to reset the five demo households.
 
 ### Seeds you should see on a fresh dev seed

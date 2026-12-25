@@ -117,4 +117,31 @@ describe("HouseholdAccessPanel", () => {
     // The dialog stays open so the parent can try again.
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
+
+  it("supports Backspace and Clear on the 10-emoji phone keypad before saving", async () => {
+    render(<HouseholdAccessPanel householdId="h1" members={MEMBERS} />);
+    await waitFor(() => expect(screen.getByText("No devices yet")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: /Emma/ }));
+    const keypad = screen.getByTestId("pin-keypad");
+    expect(keypad.querySelectorAll("button")).toHaveLength(12);
+
+    fireEvent.click(screen.getByRole("button", { name: "Smiling face" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dog" }));
+    fireEvent.click(screen.getByRole("button", { name: "Backspace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+
+    for (const label of ["Smiling face", "Rocket", "Star", "Cat"]) {
+      fireEvent.click(screen.getByRole("button", { name: label }));
+    }
+
+    await waitFor(() => {
+      expect(screen.getByText("Picture code saved.")).toBeTruthy();
+    });
+    const call = fetchMock.mock.calls.find(([url]) => String(url) === "/api/household/members/kid-1/pin");
+    expect(call).toBeTruthy();
+    expect(JSON.parse(String((call![1] as RequestInit).body))).toEqual({
+      pin: ["smile", "rocket", "star", "cat"],
+    });
+  });
 });

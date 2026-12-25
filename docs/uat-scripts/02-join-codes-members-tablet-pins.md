@@ -33,7 +33,7 @@ PIN, and **changing a member's PIN revokes that member's existing sessions**.
    holders are shown (only this household's members).
 6. Tap **Bobby Brady**. Tap a **wrong** four-picture sequence. **Expected:** a
    clear refusal message, PIN cleared, still on the picker.
-7. Tap **Bobby Brady** again and enter **Clover → Butterfly → Soccer → Rocket**.
+7. Tap **Bobby Brady** again and enter **Heart → Rainbow → Pizza → Cat**.
    **Expected:** lands on `/jobs` / the kid's chores.
 8. Try a non-enrolled browser window at `/profiles`. **Expected:** "This tablet
    is not set up yet." (a normal adult session is not a picker).
