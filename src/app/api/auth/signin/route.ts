@@ -70,6 +70,7 @@ async function POST(request: NextRequest) {
     if (authError || !user) {
       return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
     }
+    clearAttempts(attemptKey);
 
     // Sync the Supabase identity to a local person on first sign-in. A user that
     // exists in Supabase but not locally gets their own household.

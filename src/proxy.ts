@@ -28,21 +28,23 @@ const PUBLIC_API_ROUTES = [
   "/api/auth/kid",
   "/api/auth/touch",
   "/api/auth/enroll/consume",
-  // Authenticates with a shared secret header, not a session: it exists for a
-  // CronJob and for forcing a tick by hand. The handler refuses without it.
-  // Exact path, not a prefix: "/api/internal" would also pre-authorise
-  // "/api/internalanything" and every future route under the tree.
-  "/api/internal/tick",
   // The operator must be able to POST the superadmin password without a Supabase
   // session. `startsWith` also covers its `/signout` child; the handler decides.
   "/api/auth/superadmin",
-  // Exact path, not a prefix: the handler re-verifies the superadmin session
-  // itself and 403s otherwise, like `/api/internal/tick`. "/api/admin" would
-  // pre-authorise every future admin route.
+];
+
+/**
+ * Public API routes matched by exact pathname only, so sibling prefixes like
+ * `/api/metrics-probe` or `/api/admin/requests-probe` cannot bypass auth.
+ */
+const EXACT_PUBLIC_API_ROUTES = [
+  // Authenticates with a shared secret header, not a session: it exists for a
+  // CronJob and for forcing a tick by hand. The handler refuses without it.
+  "/api/internal/tick",
+  // The handler re-verifies the superadmin session itself and 403s otherwise.
   "/api/admin/requests",
   // Prometheus exposition: public-by-design (counters/histograms/gauges only),
-  // authn/authz at the ingress (O8). Exact path, not a prefix, for the same
-  // reason as the entries above.
+  // authn/authz at the ingress (O8).
   "/api/metrics",
 ];
 
@@ -198,7 +200,9 @@ export async function proxy(request: NextRequest) {
 
   // ─── Check if route is public ────────────────────────────────────────
   const isPublicRoute = PUBLIC_ROUTES.some((route) => pathname.startsWith(route));
-  const isPublicApiRoute = PUBLIC_API_ROUTES.some((route) => pathname.startsWith(route));
+  const isPublicApiRoute =
+    PUBLIC_API_ROUTES.some((route) => pathname.startsWith(route)) ||
+    EXACT_PUBLIC_API_ROUTES.includes(pathname);
   const isOptionalAuthApiRoute = OPTIONAL_AUTH_API_ROUTES.some((route) => pathname.startsWith(route));
 
   if (isPublicRoute || isPublicApiRoute) {

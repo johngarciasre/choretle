@@ -42,7 +42,7 @@ export default function PhotoCarousel({ photos, objectId }: PhotoCarouselProps) 
         <h3 className="font-display text-lg font-bold text-ink">
           Photos ({photos.length})
           {hasProbative && (
-            <span className="ml-2 text-xs px-2 py-0.5 rounded-full bg-red/15 text-red font-bold">
+            <span className="ml-2 text-xs px-2 py-0.5 rounded-full bg-red-500/15 text-red-700 font-bold">
               Has Proof
             </span>
           )}

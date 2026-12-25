@@ -185,4 +185,91 @@ describe("Production-mode Supabase auth pipeline", () => {
     expect(confirm.status).toBe(200);
     expect(confirm.body.requiresEmailConfirmation).toBe(true);
   });
+
+  it("matches exact public API routes without pre-authorizing sibling prefixes", async () => {
+    for (const path of ["/api/metrics", "/api/internal/tick", "/api/admin/requests"]) {
+      const exact = await proxy(new NextRequest(`http://localhost${path}`));
+      expect(exact.status, path).not.toBe(307);
+
+      const probe = await proxy(new NextRequest(`http://localhost${path}-probe`));
+      expect(probe.status, `${path}-probe`).toBe(307);
+      expect(probe.headers.get("location"), `${path}-probe`).toContain("/auth/signin");
+    }
+  });
+
+  it("clears webserversudo-session and ch-household on production signout while preserving cs-device by default", async () => {
+    const res = await new TestHarness().invokeHandler(
+      "/api/auth/signout",
+      "POST",
+      {},
+      undefined,
+      { cookie: "webserversudo-session=abc; ch-household=hh-1; cs-device=dev-tok" },
+    );
+    expect(res.status).toBe(200);
+    const setCookie = res.headers["set-cookie"] ?? "";
+    expect(setCookie).toMatch(/webserversudo-session=;[^,]{0,80}Max-Age=0/i);
+    expect(setCookie).toMatch(/ch-household=;[^,]{0,80}Max-Age=0/i);
+    expect(setCookie).toMatch(/cs-kid=;[^,]{0,80}Max-Age=0/i);
+    expect(setCookie).toMatch(/cs-tablet=;[^,]{0,80}Max-Age=0/i);
+    expect(setCookie).not.toMatch(/cs-device=/);
+
+    const withClear = await new TestHarness().invokeHandler(
+      "/api/auth/signout",
+      "POST",
+      { clearDevice: true },
+    );
+    expect(withClear.status).toBe(200);
+    expect(withClear.headers["set-cookie"] ?? "").toMatch(/cs-device=;[^,]{0,80}Max-Age=0/i);
+  });
+
+  it("resets the signin rate-limit counter after a successful Supabase sign-in", async () => {
+    const headers = { "x-forwarded-for": "10.0.9.9" };
+    mockState.signInWithPassword.mockResolvedValue({
+      data: { user: null, session: null },
+      error: { message: "Invalid login credentials" },
+    });
+
+    for (let i = 0; i < 8; i++) {
+      const fail = await new TestHarness().invokeHandler(
+        "/api/auth/signin",
+        "POST",
+        { email: "rl@example.com", password: "wrong" },
+        undefined,
+        headers,
+      );
+      expect(fail.status).toBe(401);
+    }
+
+    mockState.signInWithPassword.mockResolvedValue({
+      data: {
+        user: { id: "supa-rl-1", email: "rl@example.com", user_metadata: { name: "RL" } },
+        session: { access_token: "ok-jwt" },
+      },
+      error: null,
+    });
+    const ok = await new TestHarness().invokeHandler(
+      "/api/auth/signin",
+      "POST",
+      { email: "rl@example.com", password: "right" },
+      undefined,
+      headers,
+    );
+    expect(ok.status).toBe(200);
+
+    // If attempts were cleared, another 8 wrong attempts stay 401 instead of tripping 429 on attempt 3.
+    mockState.signInWithPassword.mockResolvedValue({
+      data: { user: null, session: null },
+      error: { message: "Invalid login credentials" },
+    });
+    for (let i = 0; i < 4; i++) {
+      const failAgain = await new TestHarness().invokeHandler(
+        "/api/auth/signin",
+        "POST",
+        { email: "rl@example.com", password: "wrong" },
+        undefined,
+        headers,
+      );
+      expect(failAgain.status).toBe(401);
+    }
+  });
 });

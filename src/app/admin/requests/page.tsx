@@ -256,7 +256,7 @@ export default function AdminRequestsPage() {
                 value={username}
                 autoComplete="username"
                 onChange={(e) => setUsername(e.target.value)}
-                className="mt-1 w-full px-3 py-2 rounded border border-stone/30 bg-transparent"
+                className="mt-1 w-full px-3 py-2 rounded border border-stone-400/40 bg-transparent"
               />
             </label>
             <label className="block text-sm font-bold text-ink">
@@ -266,7 +266,7 @@ export default function AdminRequestsPage() {
                 value={password}
                 autoComplete="current-password"
                 onChange={(e) => setPassword(e.target.value)}
-                className="mt-1 w-full px-3 py-2 rounded border border-stone/30 bg-transparent"
+                className="mt-1 w-full px-3 py-2 rounded border border-stone-400/40 bg-transparent"
               />
             </label>
             {authError && <p className="text-sm font-bold text-[#EF476F]">{authError}</p>}
@@ -295,7 +295,7 @@ export default function AdminRequestsPage() {
                 value={requestId}
                 placeholder="request UUID or tick:run-<uuid>"
                 onChange={(e) => setRequestId(e.target.value)}
-                className="mt-1 w-full px-3 py-2 rounded border border-stone/30 bg-transparent"
+                className="mt-1 w-full px-3 py-2 rounded border border-stone-400/40 bg-transparent"
               />
             </label>
             <Button type="submit" disabled={lookupLoading || !requestId.trim()}>
@@ -313,7 +313,7 @@ export default function AdminRequestsPage() {
                 value={userId}
                 placeholder="user UUID"
                 onChange={(e) => setUserId(e.target.value)}
-                className="mt-1 w-full px-3 py-2 rounded border border-stone/30 bg-transparent"
+                className="mt-1 w-full px-3 py-2 rounded border border-stone-400/40 bg-transparent"
               />
             </label>
             <Button type="submit" variant="ghost" disabled={lookupLoading || !userId.trim()}>

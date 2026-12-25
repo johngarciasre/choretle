@@ -174,7 +174,7 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
                   onClick={() => toggleMonthDay(day)}
                   className={`w-7 h-7 rounded-lg text-sm font-bold transition-colors ${
                     monthDays.includes(day)
-                      ? "bg-red/80 text-white"
+                      ? "bg-red-600 text-white"
                       : "bg-white border-2 border-ink/10 hover:border-grape/30 text-ink"
                   }`}
                 >

@@ -209,7 +209,7 @@ export default function ReportsPage() {
                   value={startDate}
                   max={endDate}
                   onChange={(e) => setStartDate(e.target.value)}
-                  className="ml-2 px-2 py-1 rounded border border-stone/30 bg-transparent text-sm"
+                  className="ml-2 px-2 py-1 rounded border border-stone-400/40 bg-transparent text-sm"
                 />
               </label>
               <label className="text-sm text-ink/70">
@@ -220,7 +220,7 @@ export default function ReportsPage() {
                   min={startDate}
                   max={isoDay()}
                   onChange={(e) => setEndDate(e.target.value)}
-                  className="ml-2 px-2 py-1 rounded border border-stone/30 bg-transparent text-sm"
+                  className="ml-2 px-2 py-1 rounded border border-stone-400/40 bg-transparent text-sm"
                 />
               </label>
             </div>

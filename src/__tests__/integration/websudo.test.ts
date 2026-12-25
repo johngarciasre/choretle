@@ -198,6 +198,10 @@ describe("websudo routes", () => {
 
     const setCookie = success.headers["set-cookie"] ?? "";
     expect(setCookie).toContain(`${COOKIE}=`);
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Lax");
+    expect(setCookie.toLowerCase()).not.toContain("httponly=true");
+    expect(setCookie.toLowerCase()).not.toContain("secure=true");
     const value = setCookie.match(new RegExp(`${COOKIE}=([^;]+)`))?.[1];
     expect(value).toBeTruthy();
     expect(value).toContain(".");

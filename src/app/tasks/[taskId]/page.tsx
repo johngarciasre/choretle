@@ -345,7 +345,7 @@ export default function TaskPage() {
                   </div>
                   <button
                     onClick={() => handleDeleteSubtask(subtask.id)}
-                    className="text-red/60 hover:text-red transition-colors text-sm font-bold"
+                    className="text-red-600/70 hover:text-red-600 transition-colors text-sm font-bold"
                   >
                     ✕
                   </button>

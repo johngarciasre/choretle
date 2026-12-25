@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 
 vi.mock("next/navigation", () => ({
@@ -12,9 +12,12 @@ vi.mock("next/navigation", () => ({
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
 
 import { Button } from "@/components/ui/Button";
+import { Badge } from "@/components/ui/Badge";
+import { NavBar } from "@/components/ui/NavBar";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 import DashboardPage from "@/app/dashboard/page";
 import CeremonyPage from "@/app/seasons/[id]/ceremony/page";
+import UserProfilePage from "@/app/profile/[id]/page";
 
 function GuardedHarness() {
   const ready = useAuthRedirect();
@@ -179,5 +182,196 @@ describe("UAT UI regressions", () => {
     expect(screen.getAllByText("Bobby Brady").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("1 task")).toBeInTheDocument();
     expect(screen.queryByText("1 tasks")).not.toBeInTheDocument();
+  });
+
+  it("Badge warning, info, and error tones use valid Tailwind v4 color tokens", () => {
+    const { rerender } = render(<Badge status="warning">Pending</Badge>);
+    for (const [status, label] of [
+      ["warning", "Pending"],
+      ["info", "Note"],
+      ["error", "Failed"],
+    ] as const) {
+      rerender(<Badge status={status}>{label}</Badge>);
+      const el = screen.getByText(label);
+      expect(el.className, status).not.toMatch(/\b(bg-red|text-red|bg-blue|text-blue)(\/|\s|$)/);
+    }
+  });
+
+  it("NavBar gates links by canAuthor/canApprove and routes leader sign-out to /auth/signin", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === "/api/auth/me") {
+        return {
+          ok: true,
+          json: async () => ({
+            authenticated: true,
+            user: { id: "u1", email: "mike@brady.bunch", name: "Mike Brady", role: "parent" },
+            householdId: "hh-1",
+            kind: "adult",
+            canAuthor: true,
+            canApprove: true,
+            households: [{ id: "hh-1", name: "Brady", role: "parent" }],
+          }),
+        };
+      }
+      if (url.startsWith("/api/household?")) {
+        return { ok: true, json: async () => ({ ok: true, household: { name: "Brady" } }) };
+      }
+      return { ok: true, json: async () => ({ notifications: [], unreadCount: 0 }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<NavBar />);
+    expect(await screen.findByRole("link", { name: "Reviews" })).toHaveAttribute("href", "/reviews");
+    for (const label of ["Tasks", "Slates", "Rotations", "Reports"]) {
+      expect(screen.getByRole("link", { name: label })).toBeInTheDocument();
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "MB" }));
+    expect(screen.getByRole("link", { name: /Household Settings/i })).toHaveAttribute("href", "/household");
+
+    fireEvent.click(screen.getByRole("button", { name: /Sign Out/i }));
+    await waitFor(() => {
+      expect(window.location.href).toBe("/auth/signin");
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/auth/signout",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({ type: "global" }),
+      }),
+    );
+  });
+
+  it("NavBar shows Reviews to helpers without authoring links", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url === "/api/auth/me") {
+          return {
+            ok: true,
+            json: async () => ({
+              authenticated: true,
+              user: { id: "u2", email: "alice@brady.bunch", name: "Alice Nelson", role: "helper" },
+              householdId: "hh-1",
+              kind: "adult",
+              canAuthor: false,
+              canApprove: true,
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ notifications: [], unreadCount: 0 }) };
+      }),
+    );
+
+    render(<NavBar />);
+    expect(await screen.findByRole("link", { name: "Reviews" })).toHaveAttribute("href", "/reviews");
+    for (const label of ["Tasks", "Slates", "Rotations", "Reports"]) {
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
+    }
+  });
+
+  it("NavBar treats tablet_adult PIN sessions as restricted and routes sign-out to /profiles", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === "/api/auth/me") {
+        return {
+          ok: true,
+          json: async () => ({
+            authenticated: true,
+            user: { id: "u3", email: "carol@brady.bunch", name: "Carol Brady", role: "parent" },
+            householdId: "hh-1",
+            kind: "tablet_adult",
+            canAuthor: false,
+            canApprove: false,
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ notifications: [], unreadCount: 0 }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<NavBar />);
+    expect(await screen.findByRole("link", { name: "Switch profile" })).toHaveAttribute("href", "/profiles");
+    for (const label of ["Reviews", "Tasks", "Slates", "Rotations", "Reports"]) {
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "CB" }));
+    expect(screen.queryByRole("link", { name: /Household Settings/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Sign Out/i }));
+    await waitFor(() => {
+      expect(window.location.href).toBe("/profiles");
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/auth/signout",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        body: JSON.stringify({ type: "local" }),
+      }),
+    );
+  });
+
+  it("UserProfilePage toggles completions inline instead of linking to a dead /history route", async () => {
+    const completedJobs = Array.from({ length: 10 }, (_, i) => ({
+      id: `job-${i + 1}`,
+      name: `Completed Chore ${i + 1}`,
+      taskName: `Task ${i + 1}`,
+      points: 5,
+      completedAt: new Date(Date.now() - i * 3600_000).toISOString(),
+    }));
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url === "/api/auth/me") {
+          return {
+            ok: true,
+            json: async () => ({
+              authenticated: true,
+              user: { id: "season-1", email: "mike@brady.bunch", name: "Mike", role: "parent" },
+              householdId: "hh-1",
+              canAuthor: true,
+              pointsEnabled: true,
+              leaderboardEnabled: true,
+            }),
+          };
+        }
+        if (url.startsWith("/api/profile/")) {
+          return {
+            ok: true,
+            json: async () => ({
+              user: {
+                id: "season-1",
+                name: "Mike Brady",
+                email: "mike@brady.bunch",
+                role: "parent",
+                pointsTotal: 50,
+                streakCount: 3,
+                createdAt: "2026-12-01T00:00:00.000Z",
+              },
+              completedJobs,
+              pointsLedger: [],
+              jobs: [],
+              backlog: null,
+            }),
+          };
+        }
+        if (url.startsWith("/api/coupons")) {
+          return { ok: true, json: async () => ({ coupons: [] }) };
+        }
+        return { ok: true, json: async () => ({ notifications: [], unreadCount: 0 }) };
+      }),
+    );
+
+    render(<UserProfilePage />);
+    const toggle = await screen.findByRole("button", { name: /View all 10 completions/i });
+    expect(screen.queryByRole("link", { name: /View all 10 completions/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("Completed Chore 10")).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(await screen.findByText("Completed Chore 10")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Show fewer/i })).toBeInTheDocument();
   });
 });

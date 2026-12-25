@@ -339,10 +339,10 @@ export default function MyJobsPage() {
               if (!def) return null;
               const isEarned = medal.level !== "none";
               const levelColors: Record<string, string> = {
-                bronze: "from-amber-200 to-amber-100 ring-amber/30",
-                silver: "from-gray-200 to-gray-100 ring-gray/30",
-                gold: "from-yellow-300 to-yellow-100 ring-yellow/40",
-                diamond: "from-purple-300 to-pink-300 ring-purple/40",
+                bronze: "from-amber-200 to-amber-100 ring-amber-400/40",
+                silver: "from-gray-200 to-gray-100 ring-gray-400/40",
+                gold: "from-yellow-300 to-yellow-100 ring-yellow-400/50",
+                diamond: "from-purple-300 to-pink-300 ring-purple-400/40",
               };
               const levelEmojis: Record<string, string> = {
                 bronze: "\u{1F3AF}",

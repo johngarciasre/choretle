@@ -7,9 +7,9 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { TestHarness } from "./integration/harness";
-import { resetDb } from "@/db";
+import { getDb, resetDb } from "@/db";
 import { signInAndGetHousehold, clearGeneratedLists } from "./integration/fixtures";
-import { todayIn } from "@/lib/schedule";
+import { todayIn, startOfLocalDay } from "@/lib/schedule";
 import { publishNotification } from "@/lib/notifications/notify";
 import { completeJob } from "@/lib/jobCompletion";
 import { reconcileOrNone } from "@/lib/reconcile";
@@ -44,6 +44,12 @@ async function slateWithTask(harness: TestHarness, householdId: string) {
     interval: 1,
   });
   expect(slate.status).toBe(201);
+  // `shouldGenerateList` floors eligibility at the slate's UTC creation day;
+  // pin `created_at` to local midnight so tests stay deterministic after 00:00 UTC.
+  const hhToday = todayIn("America/Los_Angeles");
+  await getDb()
+    .prepare(`UPDATE slates SET created_at = ? WHERE id = ?`)
+    .run(startOfLocalDay(hhToday, "America/Los_Angeles").toISOString(), slate.body.id);
   const task = await harness.invokeHandler("/api/tasks", "POST", { name: "Dishes", points: 2 });
   await harness.invokeHandler(
     "/api/slates/[slateId]/tasks",

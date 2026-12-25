@@ -2,6 +2,23 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
+**UAT readiness polish on `fix/uat-readiness-polish` (25 Dec 2026 UTC, on top of `bc590b5`).**
+Fixed remaining UAT defects with failing-first tests: preserved `cs-device` on sign-out unless
+`clearDevice: true` while clearing `webserversudo-session` and `ch-household`; gated `NavBar` links
+on `canAuthor`/`canApprove` (adding `/reviews` for leaders and helpers, hiding authoring/Settings
+from `tablet_adult` PIN sessions, routing PIN sign-out to `/profiles`); replaced the dead
+`/profile/[id]/history` link with an inline completions toggle; fixed invalid bare Tailwind v4
+color tokens (`Badge`, `ScheduleEditor`, `PhotoCarousel`, `tasks/[taskId]`, `my-jobs`, `reports`,
+`admin/requests`); split `EXACT_PUBLIC_API_ROUTES` in `src/proxy.ts` for `/api/internal/tick`,
+`/api/admin/requests`, and `/api/metrics`; fixed RFC 6265 attributes on `webserversudo-session`;
+reset sign-in rate-limit attempts on successful Supabase sign-in; pinned `search_path = public, pg_temp`
+on `public.record_assignment_event()` (`db/migrations/015_fix_function_search_path.sql`); and pinned
+`slates.created_at` in `o3-lib-logs.test.ts` so post-`00:00 UTC` runs stay deterministic. Suite:
+**1291 tests across 124 files**, green in all four timezones (`America/Los_Angeles`, `Asia/Tokyo`,
+`UTC`, `Australia/Sydney`); coverage `77.62%` / `69.19%` / `79.94%` / `81.30%` (denominator grew
+with newly render-tested `profile/[id]/page.tsx` and `Badge.tsx`); lint `0` errors; `next build`
+clean (3 known Turbopack edge warnings + `ƒ Proxy (Middleware)`). `production` untouched.
+
 **UAT pre-flight fixes & Go/No-Go gate rehearsed on `fix/uat-blockers` (24 Dec 2026, on top of `6ba2823`).**
 A fresh Postgres 17 rehearsal, live browser golden-path walkthrough, and production-mode auth audit
 caught and fixed critical external-UAT blockers plus UI defects: moved `proxy.ts` → `src/proxy.ts`

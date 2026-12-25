@@ -128,4 +128,23 @@ describe("Auth Flow Integration", () => {
     expect(res.status).toBe(200);
     expect(res.body.authenticated).toBe(true);
   });
+
+  it("POST /api/auth/signout preserves cs-device unless clearDevice is true and clears websudo and ch-household", async () => {
+    const harness = new TestHarness();
+    await resetDb();
+    await harness.signIn("admin@choretle.dev");
+
+    const normal = await harness.invokeHandler("/api/auth/signout", "POST", {});
+    expect(normal.status).toBe(200);
+    const normalCookies = normal.headers["set-cookie"] ?? "";
+    expect(normalCookies).toMatch(/cs-kid=;[^,]{0,80}Max-Age=0/i);
+    expect(normalCookies).toMatch(/cs-tablet=;[^,]{0,80}Max-Age=0/i);
+    expect(normalCookies).toMatch(/webserversudo-session=;[^,]{0,80}Max-Age=0/i);
+    expect(normalCookies).toMatch(/ch-household=;[^,]{0,80}Max-Age=0/i);
+    expect(normalCookies).not.toMatch(/cs-device=/);
+
+    const forgetDevice = await harness.invokeHandler("/api/auth/signout", "POST", { clearDevice: true });
+    expect(forgetDevice.status).toBe(200);
+    expect(forgetDevice.headers["set-cookie"] ?? "").toMatch(/cs-device=;[^,]{0,80}Max-Age=0/i);
+  });
 });
