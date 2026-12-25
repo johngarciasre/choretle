@@ -7,12 +7,22 @@ import { error } from "@/lib/logger.server";
 import { verifyAuth } from "@/lib/auth";
 import { cookieOptions, revokeSession, sessionCookieNames } from "@/lib/session";
 
-/** Clear the PIN and picker cookies alongside the Supabase session. */
-function clearSessionCookies(response: NextResponse): NextResponse {
+/** Clear session cookies on sign-out, preserving the shared tablet picker cookie unless requested. */
+function clearSessionCookies(response: NextResponse, clearDevice = false): NextResponse {
   const names = sessionCookieNames();
-  for (const name of [names.kid, names.tablet, names.device]) {
+  const toClear = clearDevice ? [names.kid, names.tablet, names.device] : [names.kid, names.tablet];
+  for (const name of toClear) {
     response.cookies.set(name, "", cookieOptions(0));
   }
+  const shared = {
+    path: "/",
+    maxAge: 0,
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: process.env.NODE_ENV === "production",
+  };
+  response.cookies.set("webserversudo-session", "", shared);
+  response.cookies.set("ch-household", "", shared);
   return response;
 }
 
@@ -57,7 +67,7 @@ async function POST(request: NextRequest) {
       // `dev-session` and the app never logged the user out.
       response.cookies.set(DEV_COOKIE_NAME, "", { ...cookieOptions(0), httpOnly: true });
       response.cookies.set("choretle_mode", "", { ...cookieOptions(0), httpOnly: true });
-      return clearSessionCookies(response);
+      return clearSessionCookies(response, Boolean(body.clearDevice));
     }
 
     // ─── Production Mode: Use Supabase Auth ────────────────
@@ -101,7 +111,7 @@ async function POST(request: NextRequest) {
       }
     }
 
-    return clearSessionCookies(response);
+    return clearSessionCookies(response, Boolean(body.clearDevice));
   } catch (e) {
     error("Sign out failed", { err: String(e), stack: (e as Error).stack });
     

@@ -72,9 +72,10 @@ function verifyWebsudo(cookieValue?: string): WebsudoPayload | null {
  */
 function setWebsudoCookie(responseHeaders: Headers, payload: WebsudoPayload): void {
   const signed = signWebsudo(payload);
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
   responseHeaders.set(
     "set-cookie",
-    `${WEBSUDO_COOKIE}=${signed}; path=/; secure=true; httponly=true; sameSite=lax`,
+    `${WEBSUDO_COOKIE}=${signed}; Path=/; HttpOnly; SameSite=Lax${secure}`,
   );
 }
 

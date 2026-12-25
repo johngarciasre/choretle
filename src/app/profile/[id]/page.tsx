@@ -108,6 +108,7 @@ export default function UserProfilePage() {
     longestStreak: 0,
   });
   const [completions, setCompletions] = useState<JobCompletion[]>([]);
+  const [showAllCompletions, setShowAllCompletions] = useState(false);
   const [points, setPoints] = useState<ProfilePointsSummary>(() => buildPointsSummary({}));
   // Open work, split by the server into today and older (§10).
   const [openJobs, setOpenJobs] = useState<BacklogJob[]>([]);
@@ -528,7 +529,7 @@ export default function UserProfilePage() {
 
             <Card accent="teal" className="p-6">
               <div className="space-y-4">
-                {completions.slice(0, 8).map((completion, index) => (
+                {(showAllCompletions ? completions : completions.slice(0, 8)).map((completion, index) => (
                   <div key={completion.id} className="flex items-center gap-3">
                     {/* Timeline dot */}
                     <div className="flex flex-col items-center gap-1">
@@ -559,10 +560,14 @@ export default function UserProfilePage() {
                 ))}
 
                 {completions.length > 8 && (
-                  <Link href={`/profile/${userId}/history`} className="flex items-center gap-1 text-sm text-grape hover:underline transition-opacity">
-                    View all {completions.length} completions
-                    <ChevronRight size={14} />
-                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllCompletions((v) => !v)}
+                    className="flex items-center gap-1 text-sm text-grape hover:underline transition-opacity"
+                  >
+                    {showAllCompletions ? "Show fewer" : `View all ${completions.length} completions`}
+                    <ChevronRight size={14} className={showAllCompletions ? "rotate-90 transition-transform" : "transition-transform"} />
+                  </button>
                 )}
               </div>
             </Card>

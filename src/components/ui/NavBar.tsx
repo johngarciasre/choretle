@@ -8,15 +8,16 @@ import { cn } from "@/lib/utils";
 import { error } from "@/lib/logger";
 import { NotificationsBell } from "./NotificationsBell";
 
-const NAV_LINKS: { href: string; label: string; parentOnly?: boolean; kidOnly?: boolean }[] = [
+const NAV_LINKS: { href: string; label: string; authorOnly?: boolean; approverOnly?: boolean; kidOnly?: boolean }[] = [
   { href: "/jobs", label: "My Chores" },
   { href: "/my-jobs", label: "Board" },
   { href: "/dashboard", label: "Dashboard" },
   { href: "/seasons", label: "Seasons" },
-  { href: "/tasks", label: "Tasks", parentOnly: true },
-  { href: "/slates", label: "Slates", parentOnly: true },
-  { href: "/rotations", label: "Rotations", parentOnly: true },
-  { href: "/reports", label: "Reports", parentOnly: true },
+  { href: "/reviews", label: "Reviews", approverOnly: true },
+  { href: "/tasks", label: "Tasks", authorOnly: true },
+  { href: "/slates", label: "Slates", authorOnly: true },
+  { href: "/rotations", label: "Rotations", authorOnly: true },
+  { href: "/reports", label: "Reports", authorOnly: true },
   { href: "/profiles", label: "Switch profile", kidOnly: true },
   // { href: "/swap-meet", label: "Swap Meet" },
 ];
@@ -34,6 +35,8 @@ export function NavBar() {
   const [householdId, setHouseholdId] = useState<string | null>(null);
   const [householdName, setHouseholdName] = useState<string | null>(null);
   const [kind, setKind] = useState<string | null>(null);
+  const [canAuthor, setCanAuthor] = useState(false);
+  const [canApprove, setCanApprove] = useState(false);
   const [households, setHouseholds] = useState<{ id: string; name: string; role: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -46,6 +49,8 @@ export function NavBar() {
         setUser(data.user ?? null);
         setHouseholdId(data.householdId || null);
         setKind(data.kind ?? null);
+        setCanAuthor(Boolean(data.canAuthor));
+        setCanApprove(Boolean(data.canApprove));
         setHouseholds(data.households ?? []);
         // Fetch household name if user has a household
         if (data.householdId) {
@@ -59,7 +64,11 @@ export function NavBar() {
           setHouseholdName(null);
         }
       })
-      .catch(() => setUser(null))
+      .catch(() => {
+        setUser(null);
+        setCanAuthor(false);
+        setCanApprove(false);
+      })
       .finally(() => setLoading(false));
   }, [pathname]);
 
@@ -78,6 +87,8 @@ export function NavBar() {
     // Clear cached user and signout flag when navigating to auth pages
     if (pathname === "/auth/signin") {
       setUser(null);
+      setCanAuthor(false);
+      setCanApprove(false);
       setLoading(false);
       document.cookie = "dev-signout; path=/; secure=false";
     }
@@ -102,19 +113,23 @@ export function NavBar() {
     window.location.reload();
   };
 
+  const isPinSession = kind === "kid" || kind === "tablet_adult";
+
   const handleSignOut = async () => {
     setMenuOpen(false);
+    const target = isPinSession ? "/profiles" : "/auth/signin";
     try {
       await fetch("/api/auth/signout", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type: "global" }),
+        body: JSON.stringify({ type: isPinSession ? "local" : "global" }),
       });
       // Full reload picks up the signout cookie from server response
-      window.location.href = "/auth/signin";
+      window.location.href = target;
     } catch (e) {
       error("Sign out failed", { err: e });
-      window.location.href = "/auth/signin";
+      window.location.href = target;
     }
   };
 
@@ -122,10 +137,11 @@ export function NavBar() {
     ? user.name.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2)
     : (user?.email?.[0]?.toUpperCase() ?? "");
 
-  const isParent = user?.role === "parent" || user?.role === "admin";
-  const isPinSession = kind === "kid" || kind === "tablet_adult";
   const navLinks = NAV_LINKS.filter(
-    (link) => (!link.parentOnly || isParent) && (!link.kidOnly || isPinSession),
+    (link) =>
+      (!link.authorOnly || canAuthor) &&
+      (!link.approverOnly || canApprove) &&
+      (!link.kidOnly || isPinSession),
   );
 
   return (
@@ -204,7 +220,7 @@ export function NavBar() {
                         ))}
                       </div>
                     )}
-                    {householdId && (
+                    {householdId && !isPinSession && (
                       <Link
                         href="/household"
                         onClick={() => setMenuOpen(false)}

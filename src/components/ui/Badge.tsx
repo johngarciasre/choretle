@@ -32,10 +32,10 @@ const badgeStyles: Record<Tone, string> = {
   lost: STATUS_STYLES.lost.badge,
   points: "bg-sunny text-ink",
   neutral: "bg-grape/15 text-grape",
-  warning: "bg-red/15 text-red",
+  warning: "bg-amber-500/15 text-amber-800",
   success: "bg-teal text-white",
-  info: "bg-blue/15 text-blue",
-  error: "bg-red text-white",
+  info: "bg-blue-500/15 text-blue-700",
+  error: "bg-red-600 text-white",
 };
 
 export function Badge({ status = "neutral", className, children, ...props }: BadgeProps) {
