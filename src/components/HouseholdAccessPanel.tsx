@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import qrcode from "qrcode-generator";
 import { Check, KeyRound, Link2, Plus, Smartphone, Trash2 } from "lucide-react";
 import { Button, Card, EmptyState } from "@/components/ui";
-import { PIN_EMOJI, PIN_LENGTH } from "@/lib/pin-emoji";
+import { PIN_KEYPAD_EMOJI, PIN_LENGTH } from "@/lib/pin-emoji";
 
 interface Member {
   id: string;
@@ -417,7 +417,7 @@ export function HouseholdAccessPanel({ householdId, members, onChanged }: Props)
             <p className="mt-1 text-sm text-ink/60">Pick four pictures. Tap them in the same order next time.</p>
             <div className="mt-4 flex justify-center gap-2">
               {Array.from({ length: PIN_LENGTH }).map((_, index) => {
-                const chosen = PIN_EMOJI.find((entry) => entry.id === pin[index]);
+                const chosen = PIN_KEYPAD_EMOJI.find((entry) => entry.id === pin[index]);
                 return (
                   <span
                     key={index}
@@ -428,20 +428,46 @@ export function HouseholdAccessPanel({ householdId, members, onChanged }: Props)
                 );
               })}
             </div>
-            <div className="mt-4 grid grid-cols-6 gap-1.5">
-              {PIN_EMOJI.map((entry) => (
+            <div className="mx-auto mt-4 grid max-w-xs grid-cols-3 gap-2">
+              {PIN_KEYPAD_EMOJI.slice(0, 9).map((entry) => (
                 <button
                   key={entry.id}
                   type="button"
                   onClick={() => tapPin(entry.id)}
                   aria-label={entry.label}
-                  className="flex aspect-square items-center justify-center rounded-lg bg-white text-xl shadow-sm hover:bg-white/70"
+                  className="flex aspect-square items-center justify-center rounded-xl bg-white text-2xl shadow-sm hover:bg-white/70"
                 >
                   {entry.glyph}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setPin((current) => current.slice(0, -1))}
+                disabled={pin.length === 0}
+                aria-label="Backspace"
+                className="flex aspect-square items-center justify-center rounded-xl bg-white/70 text-xl font-medium text-ink shadow-sm hover:bg-white disabled:opacity-40"
+              >
+                ⌫
+              </button>
+              <button
+                key={PIN_KEYPAD_EMOJI[9].id}
+                type="button"
+                onClick={() => tapPin(PIN_KEYPAD_EMOJI[9].id)}
+                aria-label={PIN_KEYPAD_EMOJI[9].label}
+                className="flex aspect-square items-center justify-center rounded-xl bg-white text-2xl shadow-sm hover:bg-white/70"
+              >
+                {PIN_KEYPAD_EMOJI[9].glyph}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPin([])}
+                disabled={pin.length === 0}
+                className="flex aspect-square items-center justify-center rounded-xl bg-white/70 text-sm font-medium text-ink shadow-sm hover:bg-white disabled:opacity-40"
+              >
+                Clear
+              </button>
             </div>
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="mt-5 flex justify-end">
               <Button
                 variant="ghost"
                 size="sm"
@@ -451,9 +477,6 @@ export function HouseholdAccessPanel({ householdId, members, onChanged }: Props)
                 }}
               >
                 Cancel
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => setPin([])}>
-                Clear
               </Button>
             </div>
           </div>
