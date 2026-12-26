@@ -95,7 +95,7 @@ export function IdleGuard() {
         <h2 id="idle-title" className="font-display text-2xl font-bold text-ink">
           Still there?
         </h2>
-        <p className="mt-2 text-ink/70">Tap a picture to keep going.</p>
+        <p className="mt-2 text-ink/70">Tap &ldquo;Stay logged in&rdquo; to keep going.</p>
         <p className="mt-4 font-display text-3xl font-bold text-coral" aria-live="polite">
           {secondsLeft}
         </p>
@@ -104,7 +104,7 @@ export function IdleGuard() {
           onClick={stay}
           className="mt-6 w-full rounded-2xl bg-coral px-6 py-3 font-display text-lg font-bold text-white hover:opacity-90"
         >
-          I am here
+          Stay logged in
         </button>
       </div>
     </div>

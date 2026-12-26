@@ -57,6 +57,24 @@ export const PIN_LENGTH = 4;
 
 const BY_ID = new Map(PIN_EMOJI.map((entry) => [entry.id, entry]));
 
+// Phone-keypad subset shown on login and PIN-setup screens (10 keys in a 3×4
+// grid with Backspace and Clear on the bottom row).
+// ponytail: PIN_EMOJI keeps all 36 IDs so previously hashed PINs still verify.
+const KEYPAD_IDS = [
+  "smile",
+  "heart",
+  "star",
+  "sun",
+  "cat",
+  "dog",
+  "apple",
+  "pizza",
+  "soccer",
+  "rocket",
+] as const;
+
+export const PIN_KEYPAD_EMOJI: PinEmoji[] = KEYPAD_IDS.map((id) => BY_ID.get(id)!);
+
 export function isPinEmojiId(id: unknown): boolean {
   return typeof id === "string" && BY_ID.has(id);
 }

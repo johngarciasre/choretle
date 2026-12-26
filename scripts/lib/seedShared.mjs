@@ -10,12 +10,11 @@ import { randomBytes, pbkdf2Sync } from "node:crypto";
 export const PIN_ITERATIONS = 210_000;
 export const PIN_DIGEST = "sha256";
 
+// Matches PIN_KEYPAD_EMOJI in src/lib/pin-emoji.ts so seeded PINs can be
+// entered on the 10-key phone keypad.
 export const PIN_EMOJI_IDS = [
-  "smile", "grin", "wink", "cool", "starstruck", "party", "heart", "rainbow",
-  "star", "sparkle", "sun", "moon", "cloud", "flower", "clover", "tree",
-  "cat", "dog", "panda", "fox", "turtle", "butterfly", "whale", "unicorn",
-  "apple", "watermelon", "cookie", "pizza", "soccer", "basketball", "bike",
-  "kite", "puzzle", "paint", "music", "rocket",
+  "smile", "heart", "star", "sun", "cat",
+  "dog", "apple", "pizza", "soccer", "rocket",
 ];
 
 /** Same format `src/lib/pin.ts` produces, so the app can verify seeded PINs. */

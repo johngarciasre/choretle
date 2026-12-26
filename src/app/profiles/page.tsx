@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { PIN_EMOJI, PIN_LENGTH } from "@/lib/pin-emoji";
+import { PIN_KEYPAD_EMOJI, PIN_LENGTH } from "@/lib/pin-emoji";
 
 interface Profile {
   id: string;
@@ -29,6 +29,7 @@ export default function ProfilesPage() {
   const [pin, setPin] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const [enrolled, setEnrolled] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -67,6 +68,7 @@ export default function ProfilesPage() {
   const submit = async (value: string[]) => {
     if (!selected) return;
     setBusy(true);
+    let ok = false;
     try {
       const res = await fetch("/api/auth/kid", {
         method: "POST",
@@ -80,9 +82,11 @@ export default function ProfilesPage() {
         setPin([]);
         return;
       }
+      ok = true;
+      setAccepted(true);
       window.location.href = "/jobs";
     } finally {
-      setBusy(false);
+      if (!ok) setBusy(false);
     }
   };
 
@@ -145,7 +149,7 @@ export default function ProfilesPage() {
           <div className="mt-6">
             <div className="flex items-center justify-center gap-3" aria-live="polite">
               {Array.from({ length: PIN_LENGTH }).map((_, index) => {
-                const chosen = PIN_EMOJI.find((entry) => entry.id === pin[index]);
+                const chosen = PIN_KEYPAD_EMOJI.find((entry) => entry.id === pin[index]);
                 return (
                   <span
                     key={index}
@@ -157,19 +161,69 @@ export default function ProfilesPage() {
               })}
             </div>
 
-            <div className="mt-6 grid grid-cols-6 gap-2">
-              {PIN_EMOJI.map((entry) => (
+            <div className="relative mx-auto mt-6 max-w-xs">
+              <div
+                data-testid="pin-keypad"
+                className={`grid grid-cols-3 gap-3 transition ${
+                  accepted ? "pointer-events-none opacity-60 blur-sm" : ""
+                }`}
+              >
+                {PIN_KEYPAD_EMOJI.slice(0, 9).map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => tapEmoji(entry.id)}
+                    disabled={busy || accepted}
+                    aria-label={entry.label}
+                    className="flex aspect-square items-center justify-center rounded-2xl bg-white text-3xl shadow-sm hover:bg-white/70 focus:outline-none focus-visible:ring-4 focus-visible:ring-coral/40 disabled:opacity-50"
+                  >
+                    {entry.glyph}
+                  </button>
+                ))}
                 <button
-                  key={entry.id}
                   type="button"
-                  onClick={() => tapEmoji(entry.id)}
-                  disabled={busy}
-                  aria-label={entry.label}
-                  className="flex aspect-square items-center justify-center rounded-2xl bg-white text-2xl shadow-sm hover:bg-white/70 focus:outline-none focus-visible:ring-4 focus-visible:ring-coral/40 disabled:opacity-50"
+                  onClick={() => {
+                    setError(null);
+                    setPin((current) => current.slice(0, -1));
+                  }}
+                  disabled={busy || accepted || pin.length === 0}
+                  aria-label="Backspace"
+                  className="flex aspect-square items-center justify-center rounded-2xl bg-white/70 text-2xl font-medium text-ink shadow-sm hover:bg-white focus:outline-none focus-visible:ring-4 focus-visible:ring-coral/40 disabled:opacity-40"
                 >
-                  {entry.glyph}
+                  ⌫
                 </button>
-              ))}
+                <button
+                  key={PIN_KEYPAD_EMOJI[9].id}
+                  type="button"
+                  onClick={() => tapEmoji(PIN_KEYPAD_EMOJI[9].id)}
+                  disabled={busy || accepted}
+                  aria-label={PIN_KEYPAD_EMOJI[9].label}
+                  className="flex aspect-square items-center justify-center rounded-2xl bg-white text-3xl shadow-sm hover:bg-white/70 focus:outline-none focus-visible:ring-4 focus-visible:ring-coral/40 disabled:opacity-50"
+                >
+                  {PIN_KEYPAD_EMOJI[9].glyph}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setPin([]);
+                  }}
+                  disabled={busy || accepted || pin.length === 0}
+                  className="flex aspect-square items-center justify-center rounded-2xl bg-white/70 text-sm font-medium text-ink shadow-sm hover:bg-white focus:outline-none focus-visible:ring-4 focus-visible:ring-coral/40 disabled:opacity-40"
+                >
+                  Clear
+                </button>
+              </div>
+              {accepted ? (
+                <div
+                  role="status"
+                  className="absolute inset-0 flex items-center justify-center rounded-2xl"
+                >
+                  <span className="rounded-2xl bg-white/90 px-5 py-3 font-display text-lg font-bold text-ink shadow-md">
+                    Welcome, {selected.name}! Signing in…
+                  </span>
+                </div>
+              ) : null}
             </div>
 
             {error ? (
@@ -178,24 +232,18 @@ export default function ProfilesPage() {
               </p>
             ) : null}
 
-            <div className="mt-6 flex justify-center gap-3">
+            <div className="mt-6 flex justify-center">
               <button
                 type="button"
+                disabled={accepted}
                 onClick={() => {
                   setSelected(null);
                   setPin([]);
                   setError(null);
                 }}
-                className="rounded-2xl px-5 py-3 font-medium text-ink/70 hover:text-ink"
+                className="rounded-2xl px-5 py-3 font-medium text-ink/70 hover:text-ink disabled:opacity-40"
               >
                 Back
-              </button>
-              <button
-                type="button"
-                onClick={() => setPin([])}
-                className="rounded-2xl px-5 py-3 font-medium text-ink/70 hover:text-ink"
-              >
-                Clear
               </button>
             </div>
           </div>
