@@ -28,6 +28,15 @@ describe("status colour map (D12)", () => {
     expect(STATUS_STYLES.lost.badge).toContain("ink/"); // gray
   });
 
+  it("uses WCAG AA badge contrast classes", () => {
+    expect(STATUS_STYLES.todo.badge).toBe("bg-emerald-700 text-white");
+    expect(STATUS_STYLES.doing.badge).toBe("bg-orange-700 text-white");
+    expect(STATUS_STYLES.under_review.badge).toBe("bg-amber-200 text-ink");
+    expect(STATUS_STYLES.done.badge).toBe("bg-coral text-white");
+    expect(STATUS_STYLES.lost.badge).toContain("ink/");
+    expect(STATUS_STYLES.lost.badge).toContain("text-ink-muted");
+  });
+
   it("gives every status a distinct pill, so two statuses can never look alike", () => {
     const badges = JOB_STATUSES.map((status) => STATUS_STYLES[status].badge);
     expect(new Set(badges).size).toBe(JOB_STATUSES.length);

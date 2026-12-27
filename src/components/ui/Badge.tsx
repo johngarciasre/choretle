@@ -7,8 +7,6 @@ import { STATUS_STYLES, type JobStatus } from "@/lib/statusColor";
 /**
  * The five job statuses come from the one D12 map in `@/lib/statusColor`; the
  * rest are tones for things that are not a job status (points, badges, tags).
- * `todo` used to be gray-on-ink and `done` teal here, which disagreed with D12
- * and would have quietly become the second source of truth about status colour.
  */
 type Tone =
   | JobStatus
@@ -19,7 +17,7 @@ type Tone =
   | "info"
   | "error";
 
-interface BadgeProps extends React.HTMLAttributes<HTMLDivElement> {
+interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   status?: Tone;
   children: React.ReactNode;
 }
@@ -31,26 +29,26 @@ const badgeStyles: Record<Tone, string> = {
   done: STATUS_STYLES.done.badge,
   lost: STATUS_STYLES.lost.badge,
   points: "bg-sunny text-ink",
-  neutral: "bg-grape/15 text-grape",
-  warning: "bg-amber-500/15 text-amber-800",
+  neutral: "bg-grape-soft text-grape-ink",
+  warning: "bg-amber-500/15 text-amber-900",
   success: "bg-teal text-white",
-  info: "bg-blue-500/15 text-blue-700",
-  error: "bg-red-600 text-white",
+  info: "bg-teal-soft text-teal-ink",
+  error: "bg-coral text-white",
 };
 
 export function Badge({ status = "neutral", className, children, ...props }: BadgeProps) {
   return (
-    <div
+    <span
       className={cn(
-        "rounded-full font-bold text-xs px-3 py-1 flex items-center gap-1.5",
+        "rounded-full font-bold text-xs px-3 py-1 inline-flex items-center gap-1.5 whitespace-nowrap",
         badgeStyles[status],
-        className
+        className,
       )}
       {...props}
     >
-      {status === "points" && <Star size={12} fill="currentColor" />}
+      {status === "points" && <Star size={12} fill="currentColor" aria-hidden="true" />}
       {children}
-    </div>
+    </span>
   );
 }
 
@@ -59,16 +57,25 @@ interface TagPillProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   children: React.ReactNode;
 }
 
-export function TagPill({ active, className, onClick, children, ...props }: TagPillProps) {
+export function TagPill({
+  active,
+  type = "button",
+  className,
+  onClick,
+  children,
+  ...props
+}: TagPillProps) {
   return (
     <button
+      type={type}
+      aria-pressed={Boolean(active)}
       onClick={onClick}
       className={cn(
-        "rounded-full px-3 py-1.5 text-sm font-bold transition",
+        "rounded-full px-3 py-1.5 text-sm font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape focus-visible:ring-offset-1",
         active
-          ? "bg-grape text-white shadow-md shadow-grape/30"
-          : "bg-white text-ink border-2 border-ink/10 hover:border-grape/40",
-        className
+          ? "bg-grape text-white shadow-sm shadow-grape/25"
+          : "bg-white text-ink border-2 border-ink/12 hover:border-grape/45",
+        className,
       )}
       {...props}
     >

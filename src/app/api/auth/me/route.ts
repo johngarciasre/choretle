@@ -22,12 +22,16 @@ async function GET(request: NextRequest) {
       const picker = await verifyPicker(request);
       if (picker) {
         const household = (await getDb()
-          .prepare(`select name from households where id = ?`)
-          .get(picker.householdId)) as { name?: string } | undefined;
+          .prepare(`select name, theme from households where id = ?`)
+          .get(picker.householdId)) as { name?: string; theme?: string } | undefined;
         return noCache(
           NextResponse.json({
             authenticated: false,
-            picker: { householdId: picker.householdId, householdName: household?.name ?? null },
+            picker: {
+              householdId: picker.householdId,
+              householdName: household?.name ?? null,
+              householdTheme: household?.theme || "coral",
+            },
           }),
         );
       }
@@ -39,8 +43,8 @@ async function GET(request: NextRequest) {
       .prepare(`select id, email, name from users where id = ?`)
       .get(auth.userId)) as { id: string; email: string | null; name: string } | undefined;
     const household = (await db
-      .prepare(`select id, name from households where id = ?`)
-      .get(auth.householdId)) as { id: string; name: string } | undefined;
+      .prepare(`select id, name, theme, timezone from households where id = ?`)
+      .get(auth.householdId)) as { id: string; name: string; theme?: string; timezone?: string } | undefined;
     const membership = await getMembershipFor(auth.userId, auth.householdId);
     // Effective flags for the household: `leaderboardEnabled` is already false
     // while points are off. Every page reads these instead of re-deriving them.
@@ -71,6 +75,8 @@ async function GET(request: NextRequest) {
         },
         householdId: auth.householdId,
         householdName: household?.name ?? null,
+        householdTheme: household?.theme || "coral",
+        householdTimezone: household?.timezone || "America/Los_Angeles",
         role: auth.role,
         membershipId: auth.membershipId,
         kind: auth.kind,

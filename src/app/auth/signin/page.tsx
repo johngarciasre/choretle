@@ -162,7 +162,7 @@ export default function AuthPage() {
               />
               Remember my email
             </label>
-            <Button variant="primary" size="lg" className="w-full" disabled={loading}>
+            <Button type="submit" variant="primary" size="lg" className="w-full" disabled={loading}>
               {loading ? "Loading..." : mode === "signin" ? "Sign In" : "Sign Up"}
             </Button>
           </form>
