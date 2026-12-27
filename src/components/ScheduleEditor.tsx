@@ -1,10 +1,12 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
+  defaultSchedule,
   Schedule,
   scheduleLabel,
 } from "@/lib/schedule";
+import { Select } from "@/components/ui";
 
 const DAYS_OF_WEEK = [
   { value: 0, label: "Sun" },
@@ -37,6 +39,17 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
   const [monthDays, setMonthDays] = useState<number[]>(value?.monthDays || [1]);
   const [weekOfMonth, setWeekOfMonth] = useState(value?.weekOfMonth || 1);
   const [dayOfWeek, setDayOfWeek] = useState(value?.dayOfWeek ?? 1);
+  const initializedRef = useRef(false);
+
+  // Emit a default weekly schedule once on mount when the form starts with null
+  // so untouched forms never persist a null schedule.
+  useEffect(() => {
+    if (initializedRef.current) return;
+    initializedRef.current = true;
+    if (!value) {
+      onChange(defaultSchedule("weekly"));
+    }
+  }, [value, onChange]);
 
   useEffect(() => {
     if (!value) return;
@@ -48,11 +61,15 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
     if (value.dayOfWeek !== undefined) setDayOfWeek(value.dayOfWeek);
   }, [value]);
 
+  const handleTypeChange = (nextType: Schedule["type"]) => {
+    setType(nextType);
+    onChange({ type: nextType, daysOfWeek, interval, monthDays, weekOfMonth, dayOfWeek });
+  };
 
   const toggleDay = (day: number) => {
     const next = daysOfWeek.includes(day)
       ? daysOfWeek.filter((d) => d !== day)
-      : [...daysOfWeek, day].sort();
+      : [...daysOfWeek, day].sort((a, b) => a - b);
     setDaysOfWeek(next);
     onChange({ type, daysOfWeek: next, interval, monthDays, weekOfMonth, dayOfWeek });
   };
@@ -67,30 +84,26 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
 
   const isEveryDay = daysOfWeek.length === 7;
   const toggleEveryDay = () => {
-    if (isEveryDay) {
-      setDaysOfWeek([]);
-      onChange({ type, daysOfWeek: [], interval, monthDays, weekOfMonth, dayOfWeek });
-    } else {
-      setDaysOfWeek([0, 1, 2, 3, 4, 5, 6]);
-      onChange({ type, daysOfWeek: [0, 1, 2, 3, 4, 5, 6], interval, monthDays, weekOfMonth, dayOfWeek });
-    }
+    const next = isEveryDay ? [] : [0, 1, 2, 3, 4, 5, 6];
+    setDaysOfWeek(next);
+    onChange({ type, daysOfWeek: next, interval, monthDays, weekOfMonth, dayOfWeek });
   };
 
   return (
     <div className={`space-y-3 ${className || ""}`}>
-      {/* Frequency type selector */}
       <div>
-        <label className="block text-sm font-bold text-ink mb-1">Schedule Type</label>
-        <div className="flex gap-2">
+        <span className="block text-sm font-bold text-ink mb-1.5">Schedule Type</span>
+        <div className="flex flex-wrap gap-2">
           {(["weekly", "monthly-day", "monthly-week-pattern"] as const).map((t) => (
             <button
               key={t}
               type="button"
-              onClick={() => setType(t)}
-              className={`px-3 py-1.5 rounded-lg text-sm font-bold transition-colors ${
+              aria-pressed={type === t}
+              onClick={() => handleTypeChange(t)}
+              className={`min-h-10 px-3 py-1.5 rounded-lg text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape ${
                 type === t
-                  ? "bg-coral text-white"
-                  : "bg-white border-2 border-ink/15 hover:border-grape/30 text-ink"
+                  ? "bg-accent text-accent-fg"
+                  : "bg-white border-2 border-ink/15 hover:border-grape/40 text-ink"
               }`}
             >
               {t === "weekly" ? "Weekly" : t === "monthly-day" ? "Day of Month" : "Week Pattern"}
@@ -99,39 +112,42 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
         </div>
       </div>
 
-      {/* Preview label */}
-      <p className="text-sm text-ink/60 italic">
+      <p className="text-sm text-ink-muted italic">
         {scheduleLabel({ type, daysOfWeek, interval, monthDays, weekOfMonth, dayOfWeek })}
       </p>
 
-      {/* Weekly options */}
       {type === "weekly" && (
         <div className="space-y-3">
           <div>
-            <label className="block text-sm font-bold text-ink mb-1">Days of Week</label>
+            <span className="block text-sm font-bold text-ink mb-1.5">Days of Week</span>
             <div className="flex flex-wrap gap-1.5">
-              {DAYS_OF_WEEK.map((day) => (
-                <button
-                  key={day.value}
-                  type="button"
-                  onClick={() => toggleDay(day.value)}
-                  className={`px-3 py-1.5 rounded-lg text-sm font-bold transition-colors ${
-                    daysOfWeek.includes(day.value)
-                      ? "bg-grape text-white"
-                      : "bg-white border-2 border-ink/10 hover:border-grape/30 text-ink"
-                  }`}
-                >
-                  {day.label}
-                </button>
-              ))}
+              {DAYS_OF_WEEK.map((day) => {
+                const selected = daysOfWeek.includes(day.value);
+                return (
+                  <button
+                    key={day.value}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => toggleDay(day.value)}
+                    className={`min-h-9 px-3 py-1.5 rounded-lg text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape ${
+                      selected
+                        ? "bg-grape text-white"
+                        : "bg-white border-2 border-ink/15 hover:border-grape/40 text-ink"
+                    }`}
+                  >
+                    {day.label}
+                  </button>
+                );
+              })}
             </div>
             <button
               type="button"
+              aria-pressed={isEveryDay}
               onClick={toggleEveryDay}
-              className={`mt-2 px-3 py-1.5 rounded-lg text-sm font-bold transition-colors ${
+              className={`mt-2 min-h-9 px-3 py-1.5 rounded-lg text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape ${
                 isEveryDay
                   ? "bg-grape text-white"
-                  : "bg-white border-2 border-ink/10 hover:border-grape/30 text-ink"
+                  : "bg-white border-2 border-ink/15 hover:border-grape/40 text-ink"
               }`}
             >
               Every Day
@@ -141,7 +157,7 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
             <label htmlFor="weekly-interval" className="block text-sm font-bold text-ink mb-1">
               Every
             </label>
-            <select
+            <Select
               id="weekly-interval"
               value={interval}
               onChange={(e) => {
@@ -149,45 +165,48 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
                 setInterval(v);
                 onChange({ type, daysOfWeek, interval: v, monthDays, weekOfMonth, dayOfWeek });
               }}
-              className="px-3 py-1.5 rounded-lg border-2 border-ink/15 bg-white text-ink focus:border-grape focus:outline-none"
+              className="w-auto"
             >
               {[1, 2, 3, 4].map((n) => (
                 <option key={n} value={n}>
                   {n === 1 ? "week" : `${n} weeks`}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
         </div>
       )}
 
-      {/* Monthly day options */}
       {type === "monthly-day" && (
         <div className="space-y-3">
           <div>
-            <label className="block text-sm font-bold text-ink mb-1">Days of Month</label>
+            <span className="block text-sm font-bold text-ink mb-1.5">Days of Month</span>
             <div className="flex flex-wrap gap-1.5">
-              {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => toggleMonthDay(day)}
-                  className={`w-7 h-7 rounded-lg text-sm font-bold transition-colors ${
-                    monthDays.includes(day)
-                      ? "bg-red-600 text-white"
-                      : "bg-white border-2 border-ink/10 hover:border-grape/30 text-ink"
-                  }`}
-                >
-                  {day}
-                </button>
-              ))}
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => {
+                const selected = monthDays.includes(day);
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => toggleMonthDay(day)}
+                    className={`size-9 rounded-lg text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape ${
+                      selected
+                        ? "bg-grape text-white"
+                        : "bg-white border-2 border-ink/15 hover:border-grape/40 text-ink"
+                    }`}
+                  >
+                    {day}
+                  </button>
+                );
+              })}
             </div>
           </div>
           <div>
             <label htmlFor="monthly-interval" className="block text-sm font-bold text-ink mb-1">
               Every
             </label>
-            <select
+            <Select
               id="monthly-interval"
               value={interval}
               onChange={(e) => {
@@ -195,25 +214,24 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
                 setInterval(v);
                 onChange({ type, daysOfWeek, interval: v, monthDays, weekOfMonth, dayOfWeek });
               }}
-              className="px-3 py-1.5 rounded-lg border-2 border-ink/15 bg-white text-ink focus:border-grape focus:outline-none"
+              className="w-auto"
             >
               {[1, 2, 3, 4, 6].map((n) => (
                 <option key={n} value={n}>
                   {n === 1 ? "month" : `${n} months`}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
         </div>
       )}
 
-      {/* Monthly week pattern options */}
       {type === "monthly-week-pattern" && (
         <div className="space-y-3">
-          <div className="flex gap-3 items-center">
+          <div className="flex flex-wrap gap-3 items-end">
             <div>
               <label htmlFor="wp-week" className="block text-sm font-bold text-ink mb-1">Week</label>
-              <select
+              <Select
                 id="wp-week"
                 value={weekOfMonth}
                 onChange={(e) => {
@@ -221,16 +239,16 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
                   setWeekOfMonth(v);
                   onChange({ type, daysOfWeek, interval, monthDays, weekOfMonth: v, dayOfWeek });
                 }}
-                className="px-3 py-1.5 rounded-lg border-2 border-ink/15 bg-white text-ink focus:border-grape focus:outline-none"
+                className="w-auto"
               >
                 {WEEK_OPTIONS.map((w) => (
                   <option key={w.value} value={w.value}>{w.label}</option>
                 ))}
-              </select>
+              </Select>
             </div>
             <div>
               <label htmlFor="wp-day" className="block text-sm font-bold text-ink mb-1">Day</label>
-              <select
+              <Select
                 id="wp-day"
                 value={dayOfWeek}
                 onChange={(e) => {
@@ -238,19 +256,19 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
                   setDayOfWeek(v);
                   onChange({ type, daysOfWeek, interval, monthDays, weekOfMonth, dayOfWeek: v });
                 }}
-                className="px-3 py-1.5 rounded-lg border-2 border-ink/15 bg-white text-ink focus:border-grape focus:outline-none"
+                className="w-auto"
               >
                 {DAYS_OF_WEEK.map((d) => (
                   <option key={d.value} value={d.value}>{d.label}</option>
                 ))}
-              </select>
+              </Select>
             </div>
           </div>
           <div>
             <label htmlFor="wp-interval" className="block text-sm font-bold text-ink mb-1">
               Every
             </label>
-            <select
+            <Select
               id="wp-interval"
               value={interval}
               onChange={(e) => {
@@ -258,14 +276,14 @@ export function ScheduleEditor({ value, onChange, className }: ScheduleEditorPro
                 setInterval(v);
                 onChange({ type, daysOfWeek, interval: v, monthDays, weekOfMonth, dayOfWeek });
               }}
-              className="px-3 py-1.5 rounded-lg border-2 border-ink/15 bg-white text-ink focus:border-grape focus:outline-none"
+              className="w-auto"
             >
               {[1, 2, 3, 4, 6].map((n) => (
                 <option key={n} value={n}>
                   {n === 1 ? "month" : `${n} months`}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
         </div>
       )}

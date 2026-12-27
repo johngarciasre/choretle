@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { UserCircle } from "lucide-react";
 import { PageShell, PageLoader, Card, Button, EmptyState } from "@/components/ui";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
@@ -45,6 +46,7 @@ export default function ProfileIndexPage() {
       <PageShell mode="playboard">
         <Card variant="playboard" className="mx-auto max-w-md p-8 text-center space-y-4">
           <EmptyState
+            icon={<UserCircle size={32} />}
             title="Couldn't open your profile"
             message="Try again, sign in, or head back to your chores."
           />
