@@ -53,7 +53,11 @@ describe("GET /api/auth/profiles", () => {
     const res = await picker.invokeHandler("/api/auth/profiles", "GET");
 
     expect(res.status).toBe(200);
-    expect(res.body.household).toEqual({ id: householdId, name: expect.any(String) });
+    expect(res.body.household).toEqual({
+      id: householdId,
+      name: expect.any(String),
+      theme: "coral",
+    });
     expect(res.body.profiles).toEqual([
       { id: pinnedId, name: "Emma", avatarUrl: "https://example.test/emma.png" },
     ]);

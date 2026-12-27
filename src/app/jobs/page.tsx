@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { PageShell, Loading } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, PageShell, Loading, useToast } from "@/components/ui";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 import { pointsVisibility, type PointsVisibility } from "@/lib/points/visibility";
 import { shouldShowPointsBadge } from "@/lib/points/display";
-import { Star, CheckCircle2, Clock3, ArrowRight, Trophy, Flame, Sparkles } from "lucide-react";
+import { statusStyle } from "@/lib/statusColor";
+import { Star, CheckCircle2, Clock3, ArrowRight, Trophy, Flame, AlertCircle } from "lucide-react";
 import { formatRelativeTime } from "@/lib/relativeTime";
 
 interface UpcomingJob {
@@ -14,9 +15,10 @@ interface UpcomingJob {
   name: string;
   description: string | null;
   points: number;
-  status: "todo" | "doing";
+  status: "todo" | "doing" | "under_review";
   dueDate: string | null;
   slateName: string | null;
+  verifyRequired?: boolean;
 }
 
 interface Completion {
@@ -30,12 +32,13 @@ interface KanbanData {
   recentCompletions: Completion[];
   stats: { points_total: number; weekly_done: number };
   streakDays: number;
+  canApprove: boolean;
   visibility: PointsVisibility;
 }
 
-function getAffirmation(completions: Completion[], weeklyDone: number, streakDays: number): string {
+function getAffirmation(weeklyDone: number, streakDays: number): string {
   if (streakDays >= 7) return "You're on a 7-day streak — you're unstoppable! 🌟";
-  if (streakDays >= 3) return "3 days in a row — you're doing great! 🔪";
+  if (streakDays >= 3) return "3 days in a row — you're doing great! 🔥";
   if (weeklyDone >= 5) return "5+ chores this week — amazing work! ⭐";
   if (weeklyDone >= 3) return "Great job tackling chores today! 🌟";
   if (weeklyDone >= 1) return "Nice work finishing a chore! Keep it up! 💪";
@@ -53,11 +56,12 @@ async function fetchKanban(): Promise<KanbanData> {
   if (!res.ok) throw new Error("Failed to fetch kanban data");
   const data = await res.json();
 
-  // Fetch streak days from profile API
   const userId = authData.user?.id || "";
   let streakDays = 0;
   try {
-    const profileRes = await fetch(`/api/profile/${userId}?householdId=${householdId}`, { credentials: "include" });
+    const profileRes = await fetch(`/api/profile/${userId}?householdId=${householdId}`, {
+      credentials: "include",
+    });
     if (profileRes.ok) {
       const profileData = await profileRes.json();
       streakDays = profileData?.user?.streakCount || 0;
@@ -74,6 +78,7 @@ async function fetchKanban(): Promise<KanbanData> {
       weekly_done: data.stats?.weekly_done || 0,
     },
     streakDays,
+    canApprove: Boolean(authData.canApprove),
     visibility: pointsVisibility({
       pointsEnabled: Boolean(authData.pointsEnabled),
       leaderboardEnabled: Boolean(authData.leaderboardEnabled),
@@ -83,138 +88,156 @@ async function fetchKanban(): Promise<KanbanData> {
 
 export default function JobsPage() {
   const authChecked = useAuthRedirect();
+  const { showToast } = useToast();
   const [data, setData] = useState<KanbanData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [busyJobId, setBusyJobId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (typeof window !== "undefined") document.title = "Choretle - My Chores";
-    fetchKanban()
-      .then(setData)
-      .catch(() => {})
-      .finally(() => setLoading(false));
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(false);
+    try {
+      setData(await fetchKanban());
+    } catch {
+      setData(null);
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  if (!authChecked) return <PageShell><Loading label="Checking authentication..." /></PageShell>;
-  if (loading) return <PageShell><Loading label="Loading your chores..." /></PageShell>;
-  if (!data) return <PageShell><Loading label="Something went wrong" /></PageShell>;
+  useEffect(() => {
+    if (typeof window !== "undefined") document.title = "Choretle - Today's Mission";
+    void load();
+  }, [load]);
 
-  const { upcoming, recentCompletions, stats, streakDays, visibility } = data;
+  const moveJob = async (jobId: string, nextStatus: string) => {
+    setBusyJobId(jobId);
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        showToast(body.error || "Could not update chore.", "error");
+        return;
+      }
+      showToast(
+        nextStatus === "done"
+          ? "Nice work — chore finished!"
+          : nextStatus === "under_review"
+            ? "Sent for review!"
+            : "Chore updated!",
+        "success",
+      );
+      await load();
+    } catch {
+      showToast("Could not update chore.", "error");
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
+  if (!authChecked) return <PageShell mode="playboard"><Loading label="Checking authentication..." /></PageShell>;
+  if (loading) return <PageShell mode="playboard"><Loading label="Loading your chores..." /></PageShell>;
+  if (loadError || !data) {
+    return (
+      <PageShell mode="playboard">
+        <Card variant="playboard">
+          <EmptyState
+            icon={<AlertCircle className="size-8" aria-hidden="true" />}
+            title="Couldn't load your chores"
+            message="Please check your connection and try again."
+            action={
+              <Button variant="accent" onClick={() => void load()}>
+                Try again
+              </Button>
+            }
+          />
+        </Card>
+      </PageShell>
+    );
+  }
+
+  const { upcoming, recentCompletions, stats, streakDays, canApprove, visibility } = data;
   const { showPoints } = visibility;
-  const affirmation = getAffirmation(recentCompletions, stats.weekly_done, streakDays);
+  const affirmation = getAffirmation(stats.weekly_done, streakDays);
 
   return (
-    <PageShell>
-      <main className="space-y-8">
-        {/* Hero Banner */}
-        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-grape via-bubblegum to-coral p-8 text-white shadow-xl">
-          <div className="absolute inset-0 opacity-10 bg-[radial-gradient(circle_at_70%_30%,rgba(255,255,255,0.4),transparent_60%)]" />
-          <div className="relative flex items-center justify-between gap-6">
-            <div className="flex-1 space-y-3">
-              <div className="flex items-center gap-2">
-                <Sparkles size={20} className="text-white" />
-                <h1 className="font-display text-3xl font-bold">My Chores</h1>
-              </div>
-              <p className="text-lg font-medium text-white/90">{affirmation}</p>
-              <div className="flex items-center gap-6 text-sm font-bold">
+    <PageShell mode="playboard">
+      <div className="space-y-8">
+        {/* Playboard Hero Banner */}
+        <section className="rounded-3xl bg-accent text-accent-fg border-b-4 border-accent-lip p-6 sm:p-8 shadow-md">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+            <div className="space-y-3">
+              <h1 className="font-display text-3xl sm:text-4xl font-bold leading-tight">
+                Today&apos;s Mission
+              </h1>
+              <p className="text-base sm:text-lg font-semibold opacity-95">{affirmation}</p>
+              <div className="flex flex-wrap items-center gap-4 text-sm font-bold">
                 {showPoints && (
-                  <span className="flex items-center gap-1"><Trophy size={16} /> {stats.points_total.toLocaleString()} pts</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Trophy size={16} aria-hidden="true" /> {stats.points_total.toLocaleString()} pts
+                  </span>
                 )}
-                <span className="flex items-center gap-1"><Flame size={16} /> {streakDays} day streak</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Flame size={16} aria-hidden="true" /> {streakDays} day streak
+                </span>
               </div>
-              <Link
-                href="/my-jobs"
-                className="inline-flex items-center gap-1 rounded-full bg-white/20 px-4 py-2 text-sm font-bold transition hover:bg-white/30"
-              >
-                Open my board <ArrowRight size={14} />
-              </Link>
+              <div className="pt-1">
+                <Button variant="ghost" size="sm" href="/my-jobs" className="min-h-11">
+                  Open my board <ArrowRight size={15} aria-hidden="true" />
+                </Button>
+              </div>
             </div>
-            {/* Quick stats pill */}
-            <div className="hidden sm:flex flex-col items-center gap-2 rounded-2xl bg-white/20 backdrop-blur-sm p-5">
-              <span className="font-display text-4xl font-bold">{stats.weekly_done}</span>
-              <span className="text-xs font-bold uppercase tracking-wide text-white/80">This Week</span>
+            <div className="flex sm:flex-col items-center gap-2 rounded-2xl bg-white/18 px-5 py-4 shrink-0 self-start sm:self-center">
+              <span className="font-display text-3xl sm:text-4xl font-bold">{stats.weekly_done}</span>
+              <span className="text-xs font-bold uppercase tracking-wide">This Week</span>
             </div>
           </div>
-        </div>
+        </section>
 
-        {/* Recent Completions */}
-        {recentCompletions.length > 0 && (
-          <section>
-            <h2 className="flex items-center gap-2 text-xl font-bold text-ink mb-4">
-              <CheckCircle2 size={20} className="text-teal" />
-              Recently Completed
-            </h2>
-            <div className="space-y-3">
-              {recentCompletions.slice(0, 5).map((completion, index) => (
-                <div key={index} className="flex items-center justify-between rounded-xl bg-white p-4 shadow-sm">
-                  <div className="flex items-center gap-3">
-                    <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${
-                      index === 0 ? "bg-teal text-white" : "bg-ink/10 text-ink/50"
-                    }`}>
-                      {index + 1}
-                    </div>
-                    <div>
-                      <p className="font-bold text-ink">{completion.name}</p>
-                      <p className="text-xs text-ink/50">{formatRelativeTime(completion.completedAt)}</p>
-                    </div>
-                  </div>
-                  {showPoints && shouldShowPointsBadge(completion.points) && (
-                    <span className="flex items-center gap-1 rounded-lg bg-sunny/20 px-3 py-1 text-sm font-bold text-sunny">
-                      <Star size={14} fill="currentColor" />
-                      {completion.points} pts
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* Upcoming Tasks Carousel */}
-        <section>
-          <h2 className="flex items-center gap-2 text-xl font-bold text-ink mb-4">
-            <Clock3 size={20} className="text-grape" />
+        {/* Actionable chores FIRST */}
+        <section className="space-y-4">
+          <h2 className="flex items-center gap-2 font-display text-2xl font-bold text-ink">
+            <Clock3 size={20} className="text-accent-ink" aria-hidden="true" />
             Next Up
           </h2>
           {upcoming.length === 0 ? (
-            <div className="rounded-2xl bg-white p-8 text-center shadow-sm">
-              <p className="text-lg font-bold text-ink/60">All caught up! 🎉</p>
-              <p className="mt-2 text-sm text-ink/40">No tasks pending — check back later.</p>
-            </div>
+            <Card variant="playboard" className="text-center py-10">
+              <p className="font-display text-xl font-bold text-ink">All caught up! 🎉</p>
+              <p className="mt-1 text-sm text-ink-muted">No chores pending right now — check back later.</p>
+            </Card>
           ) : (
-            <div className="flex gap-4 overflow-x-auto pb-2 snap-x">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {upcoming.map((job) => (
-                <Link key={job.id} href={`/jobs/${job.id}`} className="group shrink-0 w-[280px] rounded-2xl bg-white shadow-sm hover:shadow-lg transition-shadow">
-                  <div className={`h-3 rounded-t-2xl ${
-                    job.status === "doing"
-                      ? "bg-gradient-to-r from-sunny to-coral"
-                      : "bg-gradient-to-r from-grape to-bubblegum"
-                  }`} />
-                  <div className="p-6 space-y-4">
-                    <div className="flex items-center justify-between">
-                      {job.slateName && (
-                        <span className="rounded-lg bg-ink/5 px-3 py-1 text-xs font-bold text-ink/60">{job.slateName}</span>
-                      )}
-                      {job.status === "doing" && (
-                        <span className="flex items-center gap-1 rounded-full bg-sunny/20 px-3 py-1 text-xs font-bold text-sunny">
-                          <ArrowRight size={12} /> In Progress
-                        </span>
-                      )}
-                    </div>
-                    <div>
-                      <h3 className="font-display text-xl font-bold text-ink">{job.name}</h3>
-                      {job.description && (
-                        <p className="mt-2 text-sm text-ink/60 line-clamp-2">{job.description}</p>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between">
+                <Card key={job.id} variant="playboard" className="flex flex-col justify-between gap-4">
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Badge status={job.status}>{statusStyle(job.status).label}</Badge>
                       {showPoints && shouldShowPointsBadge(job.points) && (
-                        <span className="flex items-center gap-1 rounded-lg bg-sunny/20 px-3 py-1.5 text-sm font-bold text-sunny">
-                          <Star size={14} fill="currentColor" />
-                          {job.points} pts
-                        </span>
+                        <Badge status="points">{job.points} pts</Badge>
+                      )}
+                    </div>
+                    <Link
+                      href={`/jobs/${job.id}`}
+                      className="block font-display text-xl font-bold text-ink hover:underline"
+                    >
+                      {job.name}
+                    </Link>
+                    {job.description && (
+                      <p className="text-sm text-ink-muted line-clamp-2">{job.description}</p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted font-semibold">
+                      {job.slateName && (
+                        <span className="rounded-lg bg-cream px-2.5 py-1">{job.slateName}</span>
                       )}
                       {job.dueDate && (
-                        <span className="text-xs text-ink/50">
+                        <span>
                           {new Date(job.dueDate).toLocaleDateString("en-US", {
                             month: "short",
                             day: "numeric",
@@ -224,12 +247,77 @@ export default function JobsPage() {
                       )}
                     </div>
                   </div>
-                </Link>
+                  <div className="flex items-center gap-2 pt-1">
+                    {job.status === "todo" && (
+                      <Button
+                        variant="accent"
+                        className="flex-1 min-h-11"
+                        disabled={busyJobId === job.id}
+                        onClick={() => void moveJob(job.id, "doing")}
+                      >
+                        Start
+                      </Button>
+                    )}
+                    {job.status === "doing" && (
+                      <Button
+                        variant="primary"
+                        className="flex-1 min-h-11"
+                        disabled={busyJobId === job.id}
+                        onClick={() =>
+                          void moveJob(job.id, job.verifyRequired && !canApprove ? "under_review" : "done")
+                        }
+                      >
+                        {job.verifyRequired && !canApprove ? "Submit for review" : "Done"}
+                      </Button>
+                    )}
+                    <Button variant="ghost" size="sm" href={`/jobs/${job.id}`} className="min-h-11">
+                      Details
+                    </Button>
+                  </div>
+                </Card>
               ))}
             </div>
           )}
         </section>
-      </main>
+
+        {/* Recently Completed BELOW actionable work */}
+        {recentCompletions.length > 0 && (
+          <section className="space-y-4">
+            <h2 className="flex items-center gap-2 font-display text-2xl font-bold text-ink">
+              <CheckCircle2 size={20} className="text-coral-ink" aria-hidden="true" />
+              Recently Completed
+            </h2>
+            <div className="space-y-2.5">
+              {recentCompletions.slice(0, 5).map((completion, index) => (
+                <div
+                  key={`${completion.name}-${index}`}
+                  className="flex items-center justify-between gap-3 rounded-2xl bg-white border border-ink/10 px-4 py-3 shadow-xs"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-xs font-bold ${
+                        index === 0 ? "bg-coral text-white" : "bg-ink/10 text-ink-muted"
+                      }`}
+                    >
+                      {index + 1}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-ink truncate">{completion.name}</p>
+                      <p className="text-xs text-ink-muted">{formatRelativeTime(completion.completedAt)}</p>
+                    </div>
+                  </div>
+                  {showPoints && shouldShowPointsBadge(completion.points) && (
+                    <Badge status="points">
+                      <Star size={12} fill="currentColor" aria-hidden="true" />
+                      {completion.points} pts
+                    </Badge>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
     </PageShell>
   );
 }

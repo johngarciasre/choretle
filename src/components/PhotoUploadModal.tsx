@@ -2,94 +2,119 @@
 
 import { useState } from "react";
 import { error } from "@/lib/logger";
+import { Button, FormField, Input, Modal, useToast } from "@/components/ui";
 
 interface PhotoUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   objectType: string;
   objectId: string;
+  onUploaded?: () => void | Promise<void>;
 }
 
-export default function PhotoUploadModal({ isOpen, onClose, objectType, objectId }: PhotoUploadModalProps) {
+export default function PhotoUploadModal({
+  isOpen,
+  onClose,
+  objectType,
+  objectId,
+  onUploaded,
+}: PhotoUploadModalProps) {
+  const { showToast } = useToast();
   const [url, setUrl] = useState("");
   const [title, setTitle] = useState("");
   const [isProbative, setIsProbative] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  if (!isOpen) return null;
+  const urlId = `photo-url-${objectId}`;
+  const titleId = `photo-title-${objectId}`;
+  const proofId = `photo-proof-${objectId}`;
 
   async function handleUpload() {
-    if (!url) return;
+    if (!url.trim()) return;
     setUploading(true);
+    setFormError(null);
 
     try {
-      const householdId = localStorage.getItem("householdId") || "";
-      await fetch("/api/photos", {
+      const res = await fetch("/api/photos", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(householdId ? { "x-household-id": householdId } : {}) },
-        body: JSON.stringify({ objectType, objectId, url, title, isProbative }),
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          objectType,
+          objectId,
+          url: url.trim(),
+          title: title.trim() || undefined,
+          isProbative,
+        }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to upload photo");
+      }
       setUrl("");
       setTitle("");
       setIsProbative(true);
-      window.location.reload();
+      await onUploaded?.();
+      showToast("Photo added.", "success");
+      onClose();
     } catch (err) {
-      error({ err: err }, "Upload failed");
-      alert("Failed to upload photo");
+      error({ err }, "Upload failed");
+      setFormError(err instanceof Error ? err.message : "Failed to upload photo");
     } finally {
       setUploading(false);
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="bg-white rounded-2xl p-6 w-480 max-w-full shadow-xl">
-        <h3 className="font-display text-xl font-bold text-ink mb-4">Add Photo</h3>
+    <Modal open={isOpen} onClose={onClose} title="Add Photo" className="max-w-md">
+      <div className="space-y-4">
+        <FormField label="Photo URL" htmlFor={urlId}>
+          <Input
+            id={urlId}
+            type="url"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://example.com/photo.jpg"
+          />
+        </FormField>
 
-        <label className="block text-sm font-medium text-ink/70 mb-1">Photo URL</label>
-        <input
-          type="url"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://example.com/photo.jpg"
-          className="w-full px-4 py-2 rounded-xl border-2 border-ink/15 bg-cream focus:border-grape focus:outline-none font-bold text-ink mb-3"
-        />
+        <FormField label="Title (optional)" htmlFor={titleId}>
+          <Input
+            id={titleId}
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Give this photo a title"
+          />
+        </FormField>
 
-        <label className="block text-sm font-medium text-ink/70 mb-1">Title (optional)</label>
-        <input
-          type="text"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="Give this photo a title"
-          className="w-full px-4 py-2 rounded-xl border-2 border-ink/15 bg-cream focus:border-grape focus:outline-none font-bold text-ink mb-3"
-        />
-
-        <label className="flex items-center gap-2 cursor-pointer mb-4">
+        <label htmlFor={proofId} className="flex items-center gap-2.5 cursor-pointer min-h-10">
           <input
+            id={proofId}
             type="checkbox"
             checked={isProbative}
             onChange={(e) => setIsProbative(e.target.checked)}
-            className="mr-1 accent-grape"
+            className="size-4 accent-grape"
           />
-          <span className="text-sm text-ink/70">Probative (proof of completion)</span>
+          <span className="text-sm font-medium text-ink">Proof of completion</span>
         </label>
 
-        <div className="flex gap-3 justify-end pt-2">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 rounded-full font-bold border-2 border-ink/15 hover:bg-ink/5 transition-colors text-ink"
-          >
+        {formError && (
+          <p role="alert" className="text-sm font-bold text-coral-ink">
+            {formError}
+          </p>
+        )}
+
+        <div className="flex gap-2 justify-end pt-2">
+          <Button variant="ghost" onClick={onClose} disabled={uploading}>
             Cancel
-          </button>
-          <button
-            onClick={handleUpload}
-            disabled={!url || uploading}
-            className="px-4 py-2 rounded-full font-bold bg-grape text-white hover:bg-grape/90 transition-colors disabled:opacity-50"
-          >
+          </Button>
+          <Button variant="accent" onClick={handleUpload} disabled={!url.trim() || uploading}>
             {uploading ? "Uploading..." : "Upload"}
-          </button>
+          </Button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

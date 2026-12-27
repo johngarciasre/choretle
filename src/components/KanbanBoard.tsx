@@ -2,8 +2,8 @@
 
 import { useState, useCallback } from "react";
 import Link from "next/link";
-import { Badge } from "@/components/ui";
-import { Star, Clock, CheckCircle2, PlayCircle } from "lucide-react";
+import { Badge, useToast } from "@/components/ui";
+import { Clock, CheckCircle2, PlayCircle } from "lucide-react";
 import { statusStyle } from "@/lib/statusColor";
 import { takeoverBoardMarker } from "@/lib/reviewCopy";
 import { shouldShowPointsBadge } from "@/lib/points/display";
@@ -29,18 +29,19 @@ interface KanbanBoardProps {
 }
 
 const COLUMNS: Array<{ key: "todo" | "doing" | "done"; label: string; icon: React.ReactNode }> = [
-  { key: "todo", label: "To Do", icon: <Clock size={14} /> },
-  { key: "doing", label: "In Progress", icon: <PlayCircle size={14} /> },
-  { key: "done", label: "Done", icon: <CheckCircle2 size={14} /> },
+  { key: "todo", label: statusStyle("todo").label, icon: <Clock size={14} aria-hidden="true" /> },
+  { key: "doing", label: statusStyle("doing").label, icon: <PlayCircle size={14} aria-hidden="true" /> },
+  { key: "done", label: statusStyle("done").label, icon: <CheckCircle2 size={14} aria-hidden="true" /> },
 ];
 
 export default function KanbanBoard({ jobs, onStatusChange, showPoints = true }: KanbanBoardProps) {
+  const { showToast } = useToast();
   const [draggedJobId, setDraggedJobId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<string | null>(null);
 
   const grouped: Record<string, KanbanJob[]> = { todo: [], doing: [], done: [] };
   for (const job of jobs) {
-    // Submitted chores stay on the board next to "doing" until a parent decides.
+    // Submitted chores stay next to "doing" until a parent decides.
     const status = job.status === "under_review" ? "doing" : job.status;
     if (grouped[status]) grouped[status].push(job);
   }
@@ -49,42 +50,44 @@ export default function KanbanBoard({ jobs, onStatusChange, showPoints = true }:
     setDraggedJobId(jobId);
   }, []);
 
-  const moveJob = useCallback(async (jobId: string, newStatus: string) => {
-    setDraggedJobId(null);
-    setDragOverColumn(null);
-    try {
-      const res = await fetch(`/api/jobs/${jobId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || "Failed to update job");
+  const moveJob = useCallback(
+    async (jobId: string, newStatus: string) => {
+      setDraggedJobId(null);
+      setDragOverColumn(null);
+      try {
+        const res = await fetch(`/api/jobs/${jobId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: newStatus }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || "Failed to update job");
+        }
+      } catch (err) {
+        console.error("Failed to update job status:", err);
+        showToast(err instanceof Error ? err.message : "Failed to update job", "error");
+      } finally {
+        onStatusChange?.(jobId, newStatus);
       }
-    } catch (err) {
-      console.error("Failed to update job status:", err);
-      alert(err instanceof Error ? err.message : "Failed to update job");
-    } finally {
-      // Refetch either way so the board matches the server after a rejection.
-      onStatusChange?.(jobId, newStatus);
-    }
-  }, [onStatusChange]);
+    },
+    [onStatusChange, showToast],
+  );
 
   const totalPoints = jobs.reduce((sum, j) => sum + j.points, 0);
 
   return (
     <div>
       {/* Summary bar */}
-      <div className="flex items-center gap-4 mb-6">
-        <span className="text-sm text-ink/60 font-bold">
+      <div className="flex items-center gap-4 mb-4">
+        <span className="text-sm text-ink-muted font-bold">
           {jobs.filter((j) => j.status === "done").length} completed
           {showPoints && totalPoints > 0 ? ` · ${totalPoints} pts available` : ""}
         </span>
       </div>
 
-      {/* Kanban columns */}
-      <div className="grid grid-cols-3 gap-4 min-h-[320px]">
+      {/* Responsive columns: single column on phones, 3 columns on md+ */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 min-h-[240px]">
         {COLUMNS.map((col) => {
           const colJobs = grouped[col.key];
           const isDropTarget = dragOverColumn === col.key;
@@ -100,19 +103,17 @@ export default function KanbanBoard({ jobs, onStatusChange, showPoints = true }:
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOverColumn(null);
-                if (draggedJobId) moveJob(draggedJobId, col.key);
+                if (draggedJobId) void moveJob(draggedJobId, col.key);
               }}
-              className={`rounded-2xl p-4 space-y-3 transition-all ${
-                isDropTarget
-                  ? "bg-grape/10 ring-2 ring-grape/40"
-                  : "bg-white/60"
+              className={`rounded-2xl p-3.5 sm:p-4 space-y-3 transition-all border border-ink/10 ${
+                isDropTarget ? "bg-accent-soft ring-2 ring-accent/50" : "bg-white/70"
               }`}
             >
               {/* Column header */}
-              <div className="flex items-center gap-2 mb-2">
-                <span className="text-ink/60">{col.icon}</span>
-                <h3 className="font-display text-lg font-bold text-ink capitalize">{col.label}</h3>
-                <Badge status={col.key} className="ml-auto text-xs px-2 py-0.5">
+              <div className="flex items-center gap-2 mb-1">
+                <span className="text-ink-muted">{col.icon}</span>
+                <h3 className="font-display text-lg font-bold text-ink">{col.label}</h3>
+                <Badge status={col.key} className="ml-auto px-2.5 py-0.5">
                   {colJobs.length}
                 </Badge>
               </div>
@@ -125,14 +126,14 @@ export default function KanbanBoard({ jobs, onStatusChange, showPoints = true }:
                   columnKey={col.key}
                   showPoints={showPoints}
                   onDragStart={() => handleDragStart(job.id)}
-                  onMove={(newStatus) => moveJob(job.id, newStatus)}
+                  onMove={(newStatus) => void moveJob(job.id, newStatus)}
                 />
               ))}
 
               {/* Empty state */}
               {colJobs.length === 0 && (
-                <div className="text-center text-ink/30 text-sm py-8 font-medium">
-                  No tasks here
+                <div className="text-center text-ink-muted text-sm py-8 font-medium">
+                  No chores here
                 </div>
               )}
             </div>
@@ -152,84 +153,101 @@ interface KanbanCardProps {
 }
 
 function KanbanCard({ job, columnKey, showPoints, onDragStart, onMove }: KanbanCardProps) {
-  // Deliberately no overdue check here. `due_date` is the day's UTC midnight, and
-  // the board's rows have already been split on the household's clock by the API,
-  // so anything still on the board is *not* past due. Comparing a day key to an
-  // instant client-side could only produce a false badge; past-due work lives in
-  // the backlog, where it is labelled as context.
-  const isOverdue = false;
-  // Touch boards cannot drag, so every card also carries its next action.
+  const isReview = job.status === "under_review";
   const nextAction =
-    columnKey === "todo" ? { label: "Start", status: "doing" }
-    : columnKey === "doing" && job.status === "under_review" ? null
-    : columnKey === "doing" && job.verify_required ? { label: "Submit for review", status: "under_review" }
-    : columnKey === "doing" ? { label: "Done", status: "done" }
-    : null;
+    columnKey === "todo"
+      ? { label: "Start", status: "doing" }
+      : columnKey === "doing" && isReview
+        ? null
+        : columnKey === "doing" && job.verify_required
+          ? { label: "Submit for review", status: "under_review" }
+          : columnKey === "doing"
+            ? { label: "Done", status: "done" }
+            : null;
+  const backAction =
+    columnKey === "doing" && !isReview ? { label: "Move to To do", status: "todo" } : null;
 
   return (
     <div
       draggable
       onDragStart={() => onDragStart()}
-      className={`rounded-xl p-4 cursor-grab active:cursor-grab transition-shadow ${
-        columnKey === "todo" ? "bg-white shadow-[0_2px_8px_rgba(0,0,0,0.05)] hover:shadow-md" : ""
-      } ${columnKey === "doing" ? "bg-orange-50 ring-1 ring-orange-300" : ""} ${
-        columnKey === "done" ? "bg-coral/10 opacity-80" : ""
+      className={`rounded-2xl p-4 border-2 transition-shadow cursor-grab active:cursor-grabbing ${
+        isReview
+          ? "bg-amber-50 border-amber-300"
+          : columnKey === "done"
+            ? "bg-coral-soft/45 border-coral/25"
+            : columnKey === "doing"
+              ? "bg-orange-50/70 border-orange-300"
+              : "bg-white border-ink/10 shadow-xs hover:shadow-md"
       }`}
     >
-      <div className="flex items-center gap-2 mb-1">
-        <Link href={`/jobs/${job.id}`} className="font-bold text-ink text-sm truncate flex-1 hover:underline">
+      <div className="flex items-start justify-between gap-2 mb-1.5">
+        <Link
+          href={`/jobs/${job.id}`}
+          className="font-bold text-ink text-sm sm:text-base leading-snug hover:underline min-w-0 flex-1"
+        >
           {job.name}
         </Link>
         {showPoints && shouldShowPointsBadge(job.points) && (
-          <Badge status="points" className="text-xs px-2 py-0.5 shrink-0">
-            <Star size={8} fill="currentColor" /> {job.points}
+          <Badge status="points" className="px-2 py-0.5 shrink-0">
+            {job.points}
           </Badge>
         )}
       </div>
 
-      {isOverdue && (
-        <Badge status="error" className="text-xs px-2 py-0.5 mt-1">
-          Overdue
-        </Badge>
+      {isReview && (
+        <div className="mt-1">
+          <Badge status="under_review">{statusStyle("under_review").label}</Badge>
+        </div>
       )}
 
       {job.slate_name && columnKey !== "done" && (
-        <span className="text-xs text-ink/40 block mt-1 truncate">{job.slate_name}</span>
+        <span className="text-xs text-ink-muted block mt-1.5 truncate">{job.slate_name}</span>
       )}
 
-      {/* A quiet line, no button and no colour: the owner's decision is made on
-          the job page, and the board only says somebody asked. */}
       {job.pendingTakeoverBy && columnKey !== "done" && (
-        <span className="text-xs text-ink/40 block mt-1 truncate">
+        <span className="text-xs text-ink-muted font-semibold block mt-1 truncate">
           {takeoverBoardMarker(job.pendingTakeoverBy)}
-        </span>
-      )}
-
-      {job.status === "under_review" && (
-        <span className={`block mt-1 text-xs font-bold ${statusStyle("under_review").text}`}>
-          {statusStyle("under_review").label}
         </span>
       )}
 
       {showPoints && columnKey === "done" && shouldShowPointsBadge(job.points) && (
         <div className={`flex items-center gap-1 mt-2 font-bold text-sm ${statusStyle("done").text}`}>
-          <CheckCircle2 size={12} /> +{job.points} pts
+          <CheckCircle2 size={14} aria-hidden="true" /> +{job.points} pts
         </div>
       )}
 
-      {nextAction && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onMove(nextAction.status);
-          }}
-          className={`mt-3 w-full rounded-lg py-1.5 text-xs font-bold text-white transition ${
-            columnKey === "todo" ? "bg-grape hover:bg-grape/80" : "bg-teal hover:bg-teal/80"
-          }`}
-        >
-          {nextAction.label}
-        </button>
+      {(backAction || nextAction) && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {backAction && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMove(backAction.status);
+              }}
+              className="min-h-11 px-3 rounded-xl border-2 border-ink/15 bg-white text-xs font-bold text-ink transition hover:border-grape/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape"
+            >
+              {backAction.label}
+            </button>
+          )}
+          {nextAction && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMove(nextAction.status);
+              }}
+              className={`min-h-11 flex-1 px-3 rounded-xl text-xs font-bold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape ${
+                columnKey === "todo"
+                  ? "bg-grape hover:brightness-105"
+                  : "bg-coral hover:brightness-105"
+              }`}
+            >
+              {nextAction.label}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
