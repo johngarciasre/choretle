@@ -117,6 +117,7 @@ describe("P3 Playboard Mode II (Profiles, Seasons, Ceremony)", () => {
     expect(friBar).toBeInTheDocument();
     const satBar = screen.getByLabelText(/2026-12-26.*0 pts/i);
     expect(satBar).toBeInTheDocument();
+    expect(screen.getByText("35 pts").querySelectorAll("svg")).toHaveLength(1);
   });
 
   it("allows a member to change their own profile photo even when canAuthor is false", async () => {

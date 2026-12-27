@@ -7,7 +7,7 @@ import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 import { pointsVisibility, type PointsVisibility } from "@/lib/points/visibility";
 import { shouldShowPointsBadge } from "@/lib/points/display";
 import { statusStyle } from "@/lib/statusColor";
-import { Star, CheckCircle2, Clock3, ArrowRight, Trophy, Flame, AlertCircle } from "lucide-react";
+import { CheckCircle2, Clock3, ArrowRight, Trophy, Flame, AlertCircle } from "lucide-react";
 import { formatRelativeTime } from "@/lib/relativeTime";
 
 interface UpcomingJob {
@@ -308,7 +308,6 @@ export default function JobsPage() {
                   </div>
                   {showPoints && shouldShowPointsBadge(completion.points) && (
                     <Badge status="points">
-                      <Star size={12} fill="currentColor" aria-hidden="true" />
                       {completion.points} pts
                     </Badge>
                   )}

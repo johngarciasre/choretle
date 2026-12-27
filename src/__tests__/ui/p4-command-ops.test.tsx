@@ -97,6 +97,7 @@ describe("P4 Command Mode I (Dashboard, Reviews, Reports, Legacy Redirects, Swap
     expect(screen.queryByRole("link", { name: /Manage Tasks/i })).not.toBeInTheDocument();
     expect(screen.getByText("Under review")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Start Task" })).not.toBeInTheDocument();
+    expect(screen.getByText("10").querySelectorAll("svg")).toHaveLength(1);
   });
 
   it("DashboardPage renders Household Command Center with user_name on recent completions for authors", async () => {
@@ -165,6 +166,13 @@ describe("P4 Command Mode I (Dashboard, Reviews, Reports, Legacy Redirects, Swap
     expect(screen.getByRole("link", { name: /New Slate/i })).toHaveAttribute("href", "/slates");
     expect(screen.getByRole("link", { name: /View Jobs/i })).toHaveAttribute("href", "/my-jobs");
     expect(screen.getByText(/1 under review/i)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("●");
+    const progressBar = screen.getByRole("img", { name: /33% done/i });
+    expect(progressBar.querySelector(".bg-teal")).toBeNull();
+    expect(progressBar.querySelector(".bg-coral")).not.toBeNull();
+    expect(progressBar.querySelector(".bg-amber-400")).not.toBeNull();
+    expect(screen.getByText(/1 to do/i).querySelector(".bg-emerald-600")).not.toBeNull();
+    expect(screen.getByText(/1 done/i).querySelector(".bg-coral")).not.toBeNull();
   });
 
   it("ReviewQueuePage wraps loading in PageShell and displays points and takeover participant names", async () => {

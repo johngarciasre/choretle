@@ -390,7 +390,7 @@ export default function UserProfilePage() {
                 status={points.negative ? "warning" : "points"}
                 className="text-base sm:text-lg px-4 py-2 self-start sm:self-auto shrink-0"
               >
-                <Star size={16} fill="currentColor" />
+                {points.negative && <Star size={16} fill="currentColor" aria-hidden="true" />}
                 {stats.totalPoints.toLocaleString()} pts
               </Badge>
             )}

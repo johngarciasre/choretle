@@ -501,9 +501,12 @@ describe("P5 Command Mode II (ScheduleEditor, Tasks, Slates, Rotations, Househol
     );
 
     render(<PointsSettingsSection householdId="hh-1" canAuthor />);
-    const feesSwitch = await screen.findByLabelText(/Fees/i);
+    const feesSwitch = await screen.findByRole("switch", { name: /Charge fees/i });
+    expect(feesSwitch).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("switch", { name: /Full forgiveness/i })).toHaveAttribute("aria-checked", "false");
     expect(screen.queryByLabelText(/Assignment fee/i)).not.toBeInTheDocument();
     fireEvent.click(feesSwitch);
+    expect(feesSwitch).toHaveAttribute("aria-checked", "true");
     expect(await screen.findByLabelText(/Assignment fee/i)).toBeInTheDocument();
   });
 });

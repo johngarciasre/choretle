@@ -128,6 +128,7 @@ describe("P2 Playboard Mode I (PIN picker, Today's Mission, Touch Board, Job Det
     const nextUp = screen.getByRole("heading", { name: /Next Up/i });
     const recent = screen.getByRole("heading", { name: /Recently Completed/i });
     expect(nextUp.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("5 pts").querySelectorAll("svg")).toHaveLength(1);
 
     // Error state shows Try again instead of spinner
     cleanup();

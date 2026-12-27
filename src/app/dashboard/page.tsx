@@ -381,9 +381,13 @@ function ParentDashboard({
         ) : (
           <div className="space-y-3">
             {data.activeLists.map((list) => {
-              const pct = list.total_jobs > 0 ? Math.round((list.done_count / list.total_jobs) * 100) : 0;
+              const total = list.total_jobs;
+              const pct = total > 0 ? Math.round((list.done_count / total) * 100) : 0;
+              const donePct = total > 0 ? (list.done_count / total) * 100 : 0;
+              const reviewPct = total > 0 ? ((list.under_review_count ?? 0) / total) * 100 : 0;
+              const doingPct = total > 0 ? (list.doing_count / total) * 100 : 0;
               return (
-                <Card key={list.id} variant="command" accent="teal" className="p-5">
+                <Card key={list.id} variant="command" accent="accent" className="p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <div>
                       <h3 className="font-display text-lg font-bold text-ink">{list.name}</h3>
@@ -392,30 +396,64 @@ function ParentDashboard({
                         {list.end_date ? ` – ${formatDate(list.end_date)}` : ""}
                       </span>
                     </div>
-                    <Badge status={pct === 100 ? "success" : "info"}>
+                    <Badge status={pct === 100 ? "done" : "neutral"}>
                       {pct}% complete
                     </Badge>
                   </div>
 
-                  <div className="bg-ink/10 rounded-full h-2.5 mb-3 overflow-hidden">
-                    <div
-                      className="h-2.5 bg-teal rounded-full transition-all"
-                      style={{ width: `${pct}%` }}
-                    />
+                  <div
+                    className="bg-ink/10 rounded-full h-2.5 mb-3 overflow-hidden flex"
+                    role="img"
+                    aria-label={`${pct}% done, ${list.done_count} done, ${list.under_review_count ?? 0} under review, ${list.doing_count} doing, ${list.todo_count} to do`}
+                  >
+                    {list.done_count > 0 && (
+                      <div
+                        className={`h-full transition-all ${STATUS_STYLES.done.dot}`}
+                        style={{ width: `${donePct}%` }}
+                        title={`${list.done_count} done`}
+                      />
+                    )}
+                    {(list.under_review_count ?? 0) > 0 && (
+                      <div
+                        className={`h-full transition-all ${STATUS_STYLES.under_review.dot}`}
+                        style={{ width: `${reviewPct}%` }}
+                        title={`${list.under_review_count} under review`}
+                      />
+                    )}
+                    {list.doing_count > 0 && (
+                      <div
+                        className={`h-full transition-all ${STATUS_STYLES.doing.dot}`}
+                        style={{ width: `${doingPct}%` }}
+                        title={`${list.doing_count} doing`}
+                      />
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-bold">
-                      <span className={STATUS_STYLES.todo.text}>● {list.todo_count} to do</span>
-                      <span className={STATUS_STYLES.doing.text}>● {list.doing_count} doing</span>
+                      <span className={`inline-flex items-center gap-1.5 ${STATUS_STYLES.todo.text}`}>
+                        <span className={`size-2.5 rounded-full shrink-0 ${STATUS_STYLES.todo.dot}`} aria-hidden="true" />
+                        {list.todo_count} to do
+                      </span>
+                      <span className={`inline-flex items-center gap-1.5 ${STATUS_STYLES.doing.text}`}>
+                        <span className={`size-2.5 rounded-full shrink-0 ${STATUS_STYLES.doing.dot}`} aria-hidden="true" />
+                        {list.doing_count} doing
+                      </span>
                       {(list.under_review_count ?? 0) > 0 && (
-                        <span className={STATUS_STYLES.under_review.text}>
-                          ● {list.under_review_count} under review
+                        <span className={`inline-flex items-center gap-1.5 ${STATUS_STYLES.under_review.text}`}>
+                          <span className={`size-2.5 rounded-full shrink-0 ${STATUS_STYLES.under_review.dot}`} aria-hidden="true" />
+                          {list.under_review_count} under review
                         </span>
                       )}
-                      <span className={STATUS_STYLES.done.text}>● {list.done_count} done</span>
+                      <span className={`inline-flex items-center gap-1.5 ${STATUS_STYLES.done.text}`}>
+                        <span className={`size-2.5 rounded-full shrink-0 ${STATUS_STYLES.done.dot}`} aria-hidden="true" />
+                        {list.done_count} done
+                      </span>
                       {list.lost_count > 0 && (
-                        <span className={STATUS_STYLES.lost.text}>● {list.lost_count} lost</span>
+                        <span className={`inline-flex items-center gap-1.5 ${STATUS_STYLES.lost.text}`}>
+                          <span className={`size-2.5 rounded-full shrink-0 ${STATUS_STYLES.lost.dot}`} aria-hidden="true" />
+                          {list.lost_count} lost
+                        </span>
                       )}
                     </div>
 
@@ -516,7 +554,7 @@ function KidDashboard({ data, showPoints }: { data: KidData; showPoints: boolean
                     </div>
                     {showPoints && shouldShowPointsBadge(job.points) && (
                       <Badge status="points" className="shrink-0">
-                        <Star size={12} fill="currentColor" /> {job.points}
+                        {job.points}
                       </Badge>
                     )}
                   </div>
@@ -569,7 +607,7 @@ function KidDashboard({ data, showPoints }: { data: KidData; showPoints: boolean
                   )}
                   {showPoints && shouldShowPointsBadge(item.points) && (
                     <Badge status="points">
-                      <Star size={12} fill="currentColor" /> {item.points}
+                      {item.points}
                     </Badge>
                   )}
                 </div>

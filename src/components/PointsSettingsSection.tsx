@@ -11,7 +11,7 @@
 
 import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
-import { Button, Card, Modal } from "@/components/ui";
+import { Button, Card, Modal, Switch } from "@/components/ui";
 import { error } from "@/lib/logger";
 import type { HouseholdPointsSettings } from "@/lib/points/settings";
 import { POINTS_SETTINGS_COPY as COPY } from "@/lib/points/display";
@@ -74,25 +74,26 @@ function SwitchRow({
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <label
-      htmlFor={id}
-      className={`flex items-start gap-3 rounded-lg px-2 py-1.5 ${
-        disabled ? "opacity-50" : "cursor-pointer hover:bg-ink/5"
+    <div
+      className={`flex items-start gap-3 rounded-lg px-2 py-2 ${
+        disabled ? "opacity-50" : "hover:bg-ink/5"
       }`}
     >
-      <input
+      <Switch
         id={id}
-        type="checkbox"
         checked={checked}
         disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-        className="mt-0.5 size-5 shrink-0 accent-grape"
+        onCheckedChange={onChange}
+        className="mt-0.5"
       />
-      <span>
+      <label
+        htmlFor={id}
+        className={disabled ? "flex-1" : "flex-1 cursor-pointer"}
+      >
         <span className="block text-sm font-bold text-ink">{label}</span>
         <span className="block text-xs text-ink-muted">{help}</span>
-      </span>
-    </label>
+      </label>
+    </div>
   );
 }
 
