@@ -231,6 +231,7 @@ async function POST(request: NextRequest) {
         userId: user.id,
         email: user.email || "",
         role,
+        canAuthor: role === "parent",
         householdId,
         household_id: householdId,
         message: requiresEmailConfirmation

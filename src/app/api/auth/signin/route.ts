@@ -34,12 +34,14 @@ async function POST(request: NextRequest) {
 
       clearAttempts(attemptKey);
       const membership = await getMembership(userRow.id);
+      const role = membership?.role ?? "child";
       const response = NextResponse.json({
         ok: true,
         userId: userRow.id,
         email: userRow.email,
         name: userRow.name,
-        role: membership?.role ?? "child",
+        role,
+        canAuthor: role === "parent",
         householdId: membership?.householdId ?? null,
         household_id: membership?.householdId ?? null,
       });
@@ -48,7 +50,7 @@ async function POST(request: NextRequest) {
           id: userRow.id,
           email: userRow.email || "",
           name: userRow.name || "",
-          role: membership?.role ?? "child",
+          role,
           householdId: membership?.householdId ?? null,
         },
       });
@@ -123,6 +125,7 @@ async function POST(request: NextRequest) {
       email: user.email,
       name: user.user_metadata?.name || "",
       role,
+      canAuthor: role === "parent",
       householdId,
       household_id: householdId,
     });

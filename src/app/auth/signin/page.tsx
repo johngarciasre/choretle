@@ -1,35 +1,29 @@
 "use client";
 
-import { useEffect } from "react";
-import { useState } from "react";
-import { PageShell } from "@/components/ui/PageShell";
-import { Card } from "@/components/ui/Card";
-import { Button } from "@/components/ui/Button";
-import { AlertCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { AlertCircle, CheckCircle2 } from "lucide-react";
+import { Button, Card, FormField, Input, PageShell } from "@/components/ui";
 import { info, error as logError } from "@/lib/logger";
 import { summarizeAuthResponse } from "./auth-response-summary";
 
 type Mode = "signin" | "signup";
 
 export default function AuthPage() {
-  useEffect(() => {
-    if (typeof window !== "undefined") document.title = "Choretle - Sign In";
-  }, []);
-
   const [mode, setMode] = useState<Mode>(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== "undefined") {
       return (localStorage.getItem("choretle_mode") as Mode) || "signin";
     }
     return "signin";
   });
   const [rememberEmail, setRememberEmail] = useState(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== "undefined") {
       return localStorage.getItem("choretle_remember_email") === "true";
     }
     return false;
   });
   const [savedEmail] = useState(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== "undefined") {
       return localStorage.getItem("choretle_saved_email") || "";
     }
     return "";
@@ -44,11 +38,14 @@ export default function AuthPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== "undefined") {
+      document.title = mode === "signin" ? "Choretle - Sign In" : "Choretle - Sign Up";
       localStorage.setItem("choretle_mode", mode);
       localStorage.setItem("choretle_remember_email", String(rememberEmail));
       if (rememberEmail && email) {
         localStorage.setItem("choretle_saved_email", email);
+      } else if (!rememberEmail) {
+        localStorage.removeItem("choretle_saved_email");
       }
     }
   }, [mode, rememberEmail, email]);
@@ -84,9 +81,13 @@ export default function AuthPage() {
           setMode("signin");
           return;
         }
-        // Kids land on their chores; adults on the dashboard, or the household
-        // page when their account still needs a household.
-        const target = data.role === "child" ? "/jobs" : data.householdId ? "/dashboard" : "/household";
+        const canAuthorFlag =
+          typeof data.canAuthor === "boolean" ? data.canAuthor : data.role !== "child";
+        const target = !data.householdId
+          ? "/household"
+          : canAuthorFlag
+            ? "/dashboard"
+            : "/jobs";
         window.location.href = target;
       } else {
         setError(data.error || `${mode === "signin" ? "Sign in" : "Sign up"} failed`);
@@ -100,88 +101,138 @@ export default function AuthPage() {
   }
 
   return (
-    <PageShell>
-      <main className="flex items-center justify-center min-h-[60vh]">
-        <Card accent="bubblegum" className="w-full max-w-md p-8">
-          <h1 className="font-display text-3xl font-bold text-center text-ink mb-6">
-            {mode === "signin" ? "Sign In" : "Sign Up"}
-          </h1>
+    <PageShell mode="frontdoor">
+      <div className="flex items-center justify-center min-h-[62vh]">
+        <Card variant="command" className="w-full max-w-md p-6 sm:p-8 shadow-sm">
+          <div className="text-center mb-6">
+            <h1 className="font-display text-3xl font-bold text-ink">
+              {mode === "signin" ? "Sign In" : "Sign Up"}
+            </h1>
+            <p className="text-sm text-ink-muted mt-1">
+              {mode === "signin"
+                ? "Sign in with your adult account to manage your household."
+                : "Create an adult account to start or join a household."}
+            </p>
+          </div>
+
           {notice && (
-            <div className="flex items-center gap-2 text-teal bg-teal/10 px-4 py-3 rounded-xl mb-4">
+            <div
+              role="status"
+              className="flex items-start gap-2 text-teal-ink bg-teal-soft px-4 py-3 rounded-xl mb-4"
+            >
+              <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
               <p className="text-sm font-bold">{notice}</p>
             </div>
           )}
+
           {error && (
-            <div className="flex items-center gap-2 text-coral bg-coral/10 px-4 py-3 rounded-xl mb-4">
-              <AlertCircle size={18} />
+            <div
+              role="alert"
+              className="flex items-start gap-2 text-coral-ink bg-coral-soft px-4 py-3 rounded-xl mb-4"
+            >
+              <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
               <p className="text-sm font-bold">{error}</p>
             </div>
           )}
+
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === "signup" && (
-              <input
-                type="text"
-                placeholder="Name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+              <FormField label="Full name" htmlFor="auth-name">
+                <Input
+                  id="auth-name"
+                  name="name"
+                  type="text"
+                  autoComplete="name"
+                  placeholder="Name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                />
+              </FormField>
+            )}
+
+            <FormField label="Email address" htmlFor="auth-email">
+              <Input
+                id="auth-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                placeholder="Email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
                 required
-                className="w-full rounded-xl border-2 border-ink/15 bg-white px-4 py-2.5 font-bold text-ink placeholder:text-ink/40 focus:border-grape focus:outline-none"
               />
-            )}
-            <input
-              type="email"
-              placeholder="Email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              className="w-full rounded-xl border-2 border-ink/15 bg-white px-4 py-2.5 font-bold text-ink placeholder:text-ink/40 focus:border-grape focus:outline-none"
-            />
-            <input
-              type="password"
-              placeholder="Password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              className="w-full rounded-xl border-2 border-ink/15 bg-white px-4 py-2.5 font-bold text-ink placeholder:text-ink/40 focus:border-grape focus:outline-none"
-            />
+            </FormField>
+
+            <FormField label="Password" htmlFor="auth-password">
+              <Input
+                id="auth-password"
+                name="password"
+                type="password"
+                autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                placeholder="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+            </FormField>
+
             {mode === "signup" && (
-              <input
-                type="text"
-                placeholder="Household code (from your parent)"
-                value={inviteCode}
-                onChange={(e) => setInviteCode(e.target.value)}
-                className="w-full rounded-xl border-2 border-ink/15 bg-white px-4 py-2.5 font-bold text-ink placeholder:text-ink/40 focus:border-grape focus:outline-none"
-              />
+              <FormField
+                label="Household invite code (optional)"
+                htmlFor="auth-invite"
+                helperText="Leave blank to start a new household. Kids under 13 sign in with picture PINs on a shared tablet."
+              >
+                <Input
+                  id="auth-invite"
+                  name="inviteCode"
+                  type="text"
+                  placeholder="Household code (from your parent)"
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value)}
+                />
+              </FormField>
             )}
-            <label className="flex items-center gap-2 text-sm font-bold text-ink/70 cursor-pointer">
+
+            <label className="flex items-center gap-2 text-sm font-bold text-ink cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={rememberEmail}
                 onChange={(e) => setRememberEmail(e.target.checked)}
-                className="size-5 accent-grape"
+                className="size-4.5 accent-grape rounded"
               />
               Remember my email
             </label>
-            <Button type="submit" variant="primary" size="lg" className="w-full" disabled={loading}>
+
+            <Button type="submit" variant="accent" size="lg" className="w-full" disabled={loading}>
               {loading ? "Loading..." : mode === "signin" ? "Sign In" : "Sign Up"}
             </Button>
           </form>
-          <div className="text-center mt-6">
-            <p className="text-ink/60 text-sm">
-              {mode === "signin"
-                ? "Don't have an account? "
-                : "Already have an account? "}
+
+          <div className="text-center mt-6 space-y-3">
+            <p className="text-ink-muted text-sm">
+              {mode === "signin" ? "Don't have an account? " : "Already have an account? "}
               <button
                 type="button"
-                onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
-                className="text-grape hover:text-grape/80 font-bold underline"
+                onClick={() => {
+                  setError("");
+                  setNotice("");
+                  setMode(mode === "signin" ? "signup" : "signin");
+                }}
+                className="text-grape-ink hover:underline font-bold underline cursor-pointer"
               >
                 {mode === "signin" ? "Sign up" : "Sign in"}
               </button>
             </p>
+            <div className="border-t border-ink/10 pt-3 text-xs text-ink-muted">
+              Using a shared household tablet?{" "}
+              <Link href="/profiles" className="font-bold text-accent-ink underline">
+                Open Profile Picker
+              </Link>
+            </div>
           </div>
         </Card>
-      </main>
+      </div>
     </PageShell>
   );
 }
