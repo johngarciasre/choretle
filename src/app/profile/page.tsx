@@ -1,24 +1,19 @@
 "use client";
 
-/**
- * `/profile` — resolve the viewer's own id and hand off to `/profile/<id>`.
- *
- * This exists so notification links can use the stable, household-agnostic
- * `/profile` href (see `src/lib/notifications/copy.ts`). No data of its own.
- */
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { PageShell, PageLoader, Card, Button } from "@/components/ui";
+import { PageShell, PageLoader, Card, Button, EmptyState } from "@/components/ui";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
 export default function ProfileIndexPage() {
   const authChecked = useAuthRedirect();
   const router = useRouter();
   const [failed, setFailed] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (typeof window !== "undefined") document.title = "Choretle - Profile";
+    let cancelled = false;
     async function redirect() {
       try {
         const res = await fetch("/api/auth/me", { credentials: "include" });
@@ -26,17 +21,20 @@ export default function ProfileIndexPage() {
         const data = await res.json();
         const userId = data.user?.id;
         if (!userId) throw new Error("No user id");
-        router.replace(`/profile/${userId}`);
+        if (!cancelled) router.replace(`/profile/${userId}`);
       } catch {
-        setFailed(true);
+        if (!cancelled) setFailed(true);
       }
     }
     void redirect();
-  }, [router]);
+    return () => {
+      cancelled = true;
+    };
+  }, [router, reloadKey]);
 
   if (!authChecked) {
     return (
-      <PageShell>
+      <PageShell mode="playboard">
         <PageLoader label="Checking authentication..." />
       </PageShell>
     );
@@ -44,20 +42,36 @@ export default function ProfileIndexPage() {
 
   if (failed) {
     return (
-      <PageShell>
-        <Card className="mx-auto max-w-md p-8 text-center space-y-4">
-          <h2 className="font-display text-2xl font-bold text-ink">Couldn&apos;t open your profile</h2>
-          <p className="text-ink/60">Try signing in again, or head back to the dashboard.</p>
-          <Link href="/dashboard">
-            <Button variant="ghost">Back to Dashboard</Button>
-          </Link>
+      <PageShell mode="playboard">
+        <Card variant="playboard" className="mx-auto max-w-md p-8 text-center space-y-4">
+          <EmptyState
+            title="Couldn't open your profile"
+            message="Try again, sign in, or head back to your chores."
+          />
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button
+              variant="accent"
+              onClick={() => {
+                setFailed(false);
+                setReloadKey((k) => k + 1);
+              }}
+            >
+              Try again
+            </Button>
+            <Button variant="ghost" href="/jobs">
+              Back to Chores
+            </Button>
+            <Button variant="ghost" href="/auth/signin">
+              Sign in
+            </Button>
+          </div>
         </Card>
       </PageShell>
     );
   }
 
   return (
-    <PageShell>
+    <PageShell mode="playboard">
       <PageLoader label="Opening your profile..." />
     </PageShell>
   );

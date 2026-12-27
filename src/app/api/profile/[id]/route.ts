@@ -3,7 +3,7 @@ import { withRoute } from "@/lib/metrics";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { error } from "@/lib/logger.server";
-import { isRestrictedSession, verifyAuth } from "@/lib/auth";
+import { canAuthor, isRestrictedSession, verifyAuth } from "@/lib/auth";
 import { currentStreakFromDays } from "@/lib/streak";
 import { todayIn } from "@/lib/schedule";
 import { splitBacklog } from "@/lib/backlog";
@@ -211,7 +211,7 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ id: str
     if (!householdId) return NextResponse.json({ error: "Household ID required" }, { status: 400 });
 
     const targetUserId = (await params).id;
-    if (targetUserId !== auth.userId && auth.role !== "parent") {
+    if (targetUserId !== auth.userId && !canAuthor(auth)) {
       return NextResponse.json({ error: "You can only change your own photo" }, { status: 403 });
     }
 
