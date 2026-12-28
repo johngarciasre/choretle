@@ -11,11 +11,7 @@ export const PIN_ITERATIONS = 210_000;
 export const PIN_DIGEST = "sha256";
 
 export const PIN_EMOJI_IDS = [
-  "smile", "grin", "wink", "cool", "starstruck", "party", "heart", "rainbow",
-  "star", "sparkle", "sun", "moon", "cloud", "flower", "clover", "tree",
-  "cat", "dog", "panda", "fox", "turtle", "butterfly", "whale", "unicorn",
-  "apple", "watermelon", "cookie", "pizza", "soccer", "basketball", "bike",
-  "kite", "puzzle", "paint", "music", "rocket",
+  "smile", "star", "heart", "cat", "dog", "moon", "pizza", "bike", "rocket", "rainbow",
 ];
 
 /** Same format `src/lib/pin.ts` produces, so the app can verify seeded PINs. */

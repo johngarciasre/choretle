@@ -37,6 +37,7 @@ describe("UAT UI regressions", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    window.sessionStorage.clear();
     Object.defineProperty(window, "location", {
       configurable: true,
       value: originalLocation,
@@ -302,6 +303,10 @@ describe("UAT UI regressions", () => {
     fireEvent.click(screen.getByRole("button", { name: /Sign Out/i }));
     await waitFor(() => {
       expect(window.location.href).toBe("/profiles");
+    });
+    expect(JSON.parse(window.sessionStorage.getItem("choretle:picker-notice") || "null")).toEqual({
+      kind: "signed_out",
+      name: "Carol Brady",
     });
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/signout",
