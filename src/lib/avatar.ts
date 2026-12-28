@@ -1,29 +1,28 @@
 // Curated list of fun, household-friendly emojis for profile avatars
 const AVATAR_EMOJIS = [
-  "\u{1F60A}", // smiley face
+  "\u{1F60A}", // smiling face
   "\u{1F60E}", // smiling face with sunglasses
-  "\u{1F973}", // child
-  "\u{1F468}", // book
-  "\u{1F384}", // house
-  "\u{1F3A0}", // gear
-  "\u{1F3E0}", // globe
-  "\u{1F3E8}", // droplet
-  "\u{1F31F}", // sun with rays
-  "\u{1F33F}", // rocket
+  "\u{1F973}", // partying face
+  "\u{1F680}", // rocket
+  "\u{1F3E0}", // house
+  "\u{1F31F}", // glowing star
+  "\u{1F308}", // rainbow
+  "\u{1F436}", // dog
+  "\u{1F431}", // cat
+  "\u{1F984}", // unicorn
   "\u{1F525}", // fire
-  "\u{1F3C6}", // medal
-  "\u{1F3C9}", // trophy
-  "\u{1F4AF}", // keycap
+  "\u{1F3C6}", // trophy
+  "\u{1F3A8}", // artist palette
+  "\u{26A1}", // lightning bolt
 ];
 
 // Background color classes for emoji avatars
 const BG_CLASSES = [
-  "bg-coral/20",
-  "bg-teal/20",
-  "bg-sunny/20",
-  "bg-grape/20",
-  "bg-purple-300/20",
-  "bg-blue-300/20",
+  "bg-coral-soft",
+  "bg-teal-soft",
+  "bg-sunny-soft",
+  "bg-grape-soft",
+  "bg-bubblegum-soft",
 ];
 
 /**

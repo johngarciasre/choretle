@@ -88,9 +88,18 @@ async function PUT(request: NextRequest, { params }: { params: Promise<{ slateId
     // `undefined` and fail the whole update with a 500.
     const dueOffset = defaultDueDateOffset ?? existing.default_due_date_offset ?? 0;
 
+    const nextName = name !== undefined ? name : existing.name;
+    const nextDesc = description !== undefined ? (description || null) : (existing.description ?? null);
+    const nextRoom = roomLocation !== undefined ? (roomLocation || null) : (existing.room_location ?? null);
+    const nextFreq = frequency !== undefined ? frequency : (existing.frequency ?? "weekly");
+    const nextInterval = interval !== undefined ? interval : (existing.interval ?? 1);
+    const nextActive = isActive !== undefined
+      ? (isActive !== false ? 1 : 0)
+      : (existing.is_active === 1 || existing.is_active === true ? 1 : 0);
+
     await rawDb.prepare(
       `UPDATE slates SET name = ?, description = ?, room_location = ?, frequency = ?, interval = ?, schedule = ?, assignment_mode = ?, default_due_date_offset = ?, is_active = ? WHERE id = ? AND household_id = ?`
-    ).run(name, description || null, roomLocation || null, frequency, interval, scheduleStr || null, mode, dueOffset, (isActive !== false) ? 1 : 0, slateId, auth.householdId);
+    ).run(nextName, nextDesc, nextRoom, nextFreq, nextInterval, scheduleStr || null, mode, dueOffset, nextActive, slateId, auth.householdId);
 
     const updated = await ownedSlate(rawDb, slateId, auth.householdId);
 

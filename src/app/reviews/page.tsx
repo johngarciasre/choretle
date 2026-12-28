@@ -1,25 +1,33 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import Link from "next/link";
-import { PageShell, Card, Badge, EmptyState, PageLoader } from "@/components/ui";
-import { Button } from "@/components/ui";
+import { useState, useEffect, useCallback } from "react";
+import {
+  PageShell,
+  PageHeader,
+  Card,
+  Badge,
+  EmptyState,
+  PageLoader,
+  Button,
+  Tabs,
+  SegmentedControl,
+  Textarea,
+  useToast,
+} from "@/components/ui";
 import { error } from "@/lib/logger";
 import {
   isRequester,
   rejectActionLabel,
   takeoverDeadlineLabel,
 } from "@/lib/reviewCopy";
+import { shouldShowPointsBadge } from "@/lib/points/display";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
-/**
- * The flat camelCase row `GET /api/reviews` sends. `requestedByName` is the
- * asker; `reviewerName` is the decider (`null` while the row is pending).
- */
 interface ReviewItem {
   id: string;
   jobId: string;
   jobName: string | null;
+  jobPoints?: number | null;
   jobStatus: string | null;
   jobAssignedTo: string | null;
   kind: "completion" | "takeover";
@@ -30,7 +38,9 @@ interface ReviewItem {
   reviewerId: string | null;
   reviewerName: string | null;
   fromAssignee: string | null;
+  fromAssigneeName?: string | null;
   toAssignee: string | null;
+  toAssigneeName?: string | null;
   decisionSource: string | null;
   decidedAt: string | null;
   createdAt: string;
@@ -42,18 +52,29 @@ interface Session {
   userId: string;
   canAuthor: boolean;
   canApprove: boolean;
+  showPoints: boolean;
 }
 
-const KIND_TABS = [
-  { value: "", label: "All" },
-  { value: "completion", label: "Completions" },
-  { value: "takeover", label: "Takeovers" },
-] as const;
+type KindFilter = "all" | "completion" | "takeover";
+type StatusFilter = "pending" | "approved" | "rejected" | "cancelled" | "expired";
 
-const STATUS_FILTERS = ["pending", "approved", "rejected", "cancelled", "expired"] as const;
+const KIND_TABS: Array<{ id: KindFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "completion", label: "Completions" },
+  { id: "takeover", label: "Takeovers" },
+];
 
-/** Review statuses are not job statuses; these are the neutral tones only. */
-function statusTone(status: ReviewItem["status"]): "warning" | "success" | "error" | "neutral" | "lost" {
+const STATUS_OPTIONS: Array<{ id: StatusFilter; label: string }> = [
+  { id: "pending", label: "Pending" },
+  { id: "approved", label: "Approved" },
+  { id: "rejected", label: "Rejected" },
+  { id: "cancelled", label: "Cancelled" },
+  { id: "expired", label: "Expired" },
+];
+
+function statusTone(
+  status: ReviewItem["status"],
+): "warning" | "success" | "error" | "neutral" | "lost" {
   switch (status) {
     case "pending":
       return "warning";
@@ -68,7 +89,6 @@ function statusTone(status: ReviewItem["status"]): "warning" | "success" | "erro
   }
 }
 
-/** One calendar date for the row; the queue is not a scheduling surface. */
 function displayDate(value: string | null): string {
   if (!value) return "";
   return new Date(value).toLocaleDateString();
@@ -76,13 +96,14 @@ function displayDate(value: string | null): string {
 
 export default function ReviewQueuePage() {
   const authChecked = useAuthRedirect();
+  const { showToast } = useToast();
   const [me, setMe] = useState<Session | null>(null);
   const [reviews, setReviews] = useState<ReviewItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<(typeof STATUS_FILTERS)[number]>("pending");
-  const [kindFilter, setKindFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("pending");
+  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
@@ -97,21 +118,16 @@ export default function ReviewQueuePage() {
           userId: data.user?.id || "",
           canAuthor: Boolean(data.canAuthor),
           canApprove: Boolean(data.canApprove),
+          showPoints: Boolean(data.pointsEnabled),
         });
       })
-      .catch(() => setMe({ userId: "", canAuthor: false, canApprove: false }));
+      .catch(() => setMe({ userId: "", canAuthor: false, canApprove: false, showPoints: true }));
   }, []);
 
-  useEffect(() => {
-    if (me) fetchReviews();
-    // fetchReviews closes over the filters and `me`, the real triggers.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [me, kindFilter, statusFilter]);
-
-  async function fetchReviews() {
+  const fetchReviews = useCallback(async () => {
     try {
       const params = new URLSearchParams({ status: statusFilter });
-      if (kindFilter) params.set("kind", kindFilter);
+      if (kindFilter !== "all") params.set("kind", kindFilter);
       const res = await fetch(`/api/reviews?${params.toString()}`, { credentials: "include" });
 
       if (res.status === 403) {
@@ -133,7 +149,11 @@ export default function ReviewQueuePage() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [kindFilter, statusFilter]);
+
+  useEffect(() => {
+    if (me) void fetchReviews();
+  }, [me, fetchReviews]);
 
   async function decide(reviewId: string, status: "approved" | "rejected", note?: string) {
     setBusyId(reviewId);
@@ -141,6 +161,7 @@ export default function ReviewQueuePage() {
     try {
       const res = await fetch(`/api/reviews/${reviewId}`, {
         method: "PUT",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status, ...(note?.trim() ? { notes: note.trim() } : {}) }),
       });
@@ -148,13 +169,13 @@ export default function ReviewQueuePage() {
 
       if (!res.ok) {
         setActionError(data.error || "Failed to update this review.");
-        // A 409 means somebody else decided first; the queue is stale either way.
         if (res.status === 409) await fetchReviews();
         return;
       }
 
       setRejectingId(null);
       setNotes("");
+      showToast(status === "approved" ? "Approved." : "Sent back.", "success");
       await fetchReviews();
     } catch (err) {
       error({ err }, "Review action failed");
@@ -180,6 +201,7 @@ export default function ReviewQueuePage() {
       }
       setRejectingId(null);
       setNotes("");
+      showToast("Request withdrawn.", "info");
       await fetchReviews();
     } catch (err) {
       error({ err }, "Withdraw failed");
@@ -189,128 +211,139 @@ export default function ReviewQueuePage() {
     }
   }
 
-  if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
-  if (loading) return <PageLoader label="Loading review queue..." />;
+  if (!authChecked) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Checking authentication..." />
+      </PageShell>
+    );
+  }
+  if (loading) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Loading review queue..." />
+      </PageShell>
+    );
+  }
 
   if (forbidden) {
     return (
-      <PageShell>
-        <EmptyState
-          icon={<span className="text-2xl">🔒</span>}
-          title="Not available"
-          message="The review queue is for parents and helpers."
-        />
+      <PageShell mode="command">
+        <Card variant="command">
+          <EmptyState
+            icon={<span className="text-2xl">🔒</span>}
+            title="Not available"
+            message="The review queue is for parents and helpers."
+          />
+        </Card>
       </PageShell>
     );
   }
 
   return (
-    <PageShell>
-      <Card accent="coral" className="space-y-6">
-        <div className="space-y-4">
-          <h1 className="font-display text-3xl font-bold text-ink">Review Queue</h1>
+    <PageShell mode="command">
+      <PageHeader
+        title="Review Queue"
+        subtitle="Approve completed chores and manage takeover requests."
+      />
 
-          {/* Kind tabs: one queue, two proposals (O1). */}
-          <div className="flex gap-2" role="tablist" aria-label="Review kind">
-            {KIND_TABS.map((tab) => (
-              <button
-                key={tab.value || "all"}
-                role="tab"
-                aria-selected={kindFilter === tab.value}
-                onClick={() => setKindFilter(tab.value)}
-                className={`px-3 py-1 rounded-full text-sm font-bold transition-colors ${
-                  kindFilter === tab.value
-                    ? "bg-coral text-white"
-                    : "bg-cream border-2 border-ink/15 hover:border-coral/40 text-ink/70"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Status filters, including the two outcomes that are not a decision. */}
-          <div className="flex flex-wrap gap-2">
-            {STATUS_FILTERS.map((status) => (
-              <button
-                key={status}
-                onClick={() => setStatusFilter(status)}
-                className={`px-3 py-1 rounded-full text-sm font-bold transition-colors ${
-                  statusFilter === status
-                    ? "bg-grape text-white"
-                    : "bg-cream border-2 border-ink/15 hover:border-grape/40 text-ink/70"
-                }`}
-              >
-                {status.charAt(0).toUpperCase() + status.slice(1)}
-              </button>
-            ))}
-          </div>
+      <div className="space-y-5">
+        <div className="flex flex-col gap-3">
+          <Tabs
+            ariaLabel="Review kind"
+            options={KIND_TABS}
+            value={kindFilter}
+            onChange={setKindFilter}
+          />
+          <SegmentedControl
+            ariaLabel="Review status"
+            options={STATUS_OPTIONS}
+            value={statusFilter}
+            onChange={setStatusFilter}
+          />
         </div>
 
-        {actionError && <p className="text-sm text-coral font-medium">{actionError}</p>}
-        {loadError && <p className="text-sm text-coral font-medium">{loadError}</p>}
+        {actionError && (
+          <p role="alert" className="text-sm text-coral-ink font-bold">
+            {actionError}
+          </p>
+        )}
+        {loadError && (
+          <p role="alert" className="text-sm text-coral-ink font-bold">
+            {loadError}
+          </p>
+        )}
 
         {reviews.length === 0 ? (
-          <EmptyState
-            icon={<span className="text-2xl">✓</span>}
-            title="Nothing here"
-            message="No reviews match this filter."
-          />
+          <Card variant="command">
+            <EmptyState
+              icon={<span className="text-2xl">✓</span>}
+              title="Nothing here"
+              message="No reviews match this filter."
+            />
+          </Card>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-3">
             {reviews.map((review) => {
-              // A completion is decided by an adult approver who is not the
-              // person who submitted it; a takeover is authoring (`canAuthor`).
-              // The owner's release lives on the job page, never here.
               const canDecide =
                 review.kind === "completion"
                   ? me?.canApprove === true && review.jobAssignedTo !== me?.userId
                   : me?.canAuthor === true;
               const canWithdraw = isRequester(review.requestedBy, me?.userId);
               const pending = review.status === "pending";
+              const takeoverPair =
+                review.kind === "takeover" && (review.fromAssigneeName || review.toAssigneeName)
+                  ? `${review.fromAssigneeName || "Current owner"} → ${review.toAssigneeName || review.requestedByName || "Requester"}`
+                  : null;
 
               return (
-                <Card key={review.id} accent="sunny" className="p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="font-display text-lg font-bold text-ink">
-                        {review.jobName || "Unknown Job"}
-                      </h3>
-                      <p className="text-sm text-ink/60">
-                        Asked by {review.requestedByName || "Someone"} •{" "}
-                        {displayDate(review.createdAt)}
+                <Card key={review.id} variant="command" accent="sunny" className="p-4 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-display text-lg font-bold text-ink">
+                          {review.jobName || "Unknown Job"}
+                        </h2>
+                        {me?.showPoints && shouldShowPointsBadge(review.jobPoints ?? 0) && (
+                          <Badge status="points">{review.jobPoints} pts</Badge>
+                        )}
+                      </div>
+                      <p className="text-sm text-ink-muted">
+                        Asked by {review.requestedByName || "Someone"} • {displayDate(review.createdAt)}
                       </p>
+                      {takeoverPair && (
+                        <p className="text-sm font-bold text-ink mt-1">{takeoverPair}</p>
+                      )}
                     </div>
-                    <div className="flex flex-col items-end gap-1">
-                      <span className="rounded-full bg-cream px-3 py-1 text-xs font-bold text-ink/70">
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Badge status="neutral">
                         {review.kind === "takeover" ? "Takeover" : "Completion"}
-                      </span>
+                      </Badge>
                       <Badge status={statusTone(review.status)}>{review.status}</Badge>
                     </div>
                   </div>
 
                   {review.kind === "takeover" && review.expiresAt && (
-                    <p className="text-xs text-ink/50">
+                    <p className="text-xs text-ink-muted">
                       {takeoverDeadlineLabel(review.status)} {displayDate(review.expiresAt)}
                     </p>
                   )}
 
                   {review.decidedAt && (
-                    <p className="text-xs text-ink/50">
-                      Decided by {review.reviewerName || "the system"} •{" "}
-                      {displayDate(review.decidedAt)}
+                    <p className="text-xs text-ink-muted">
+                      Decided by {review.reviewerName || "the system"} • {displayDate(review.decidedAt)}
                     </p>
                   )}
 
                   {review.notes && (
-                    <p className="text-sm text-ink/70 italic bg-cream p-3 rounded-xl">
+                    <p className="text-sm text-ink italic bg-alabaster px-3 py-2 rounded-lg border border-ink/10">
                       &quot;{review.notes}&quot;
                     </p>
                   )}
 
                   {pending && rejectingId === review.id ? (
                     <div className="space-y-2 pt-2 border-t border-ink/10">
-                      <textarea
+                      <Textarea
                         value={notes}
                         onChange={(e) => setNotes(e.target.value)}
                         placeholder={
@@ -318,12 +351,12 @@ export default function ReviewQueuePage() {
                             ? "Why decline this request? (optional, recorded in history)"
                             : "Why is this going back? (optional, recorded in history)"
                         }
-                        className="w-full px-4 py-2 rounded-xl border-2 border-ink/15 bg-white focus:border-grape focus:outline-none font-bold text-ink"
                         rows={3}
                       />
                       <div className="flex gap-2">
                         <Button
                           variant="warning"
+                          size="sm"
                           disabled={busyId === review.id}
                           onClick={() => decide(review.id, "rejected", notes)}
                         >
@@ -331,6 +364,7 @@ export default function ReviewQueuePage() {
                         </Button>
                         <Button
                           variant="ghost"
+                          size="sm"
                           onClick={() => {
                             setRejectingId(null);
                             setNotes("");
@@ -341,11 +375,12 @@ export default function ReviewQueuePage() {
                       </div>
                     </div>
                   ) : (
-                    <div className="flex flex-wrap gap-2 pt-2">
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-ink/10">
                       {pending && canDecide && (
                         <>
                           <Button
                             variant="success"
+                            size="sm"
                             disabled={busyId === review.id}
                             onClick={() => decide(review.id, "approved")}
                           >
@@ -353,6 +388,7 @@ export default function ReviewQueuePage() {
                           </Button>
                           <Button
                             variant="warning"
+                            size="sm"
                             disabled={busyId === review.id}
                             onClick={() => {
                               setRejectingId(review.id);
@@ -366,18 +402,16 @@ export default function ReviewQueuePage() {
                       {pending && canWithdraw && (
                         <Button
                           variant="ghost"
+                          size="sm"
                           disabled={busyId === review.id}
                           onClick={() => withdraw(review.id)}
                         >
                           Withdraw
                         </Button>
                       )}
-                      <Link
-                        href={`/jobs/${review.jobId}`}
-                        className="px-4 py-2 rounded-full font-bold border-2 border-ink/15 hover:border-grape/40 transition-colors text-ink"
-                      >
+                      <Button variant="ghost" size="sm" href={`/jobs/${review.jobId}`}>
                         View Job
-                      </Link>
+                      </Button>
                     </div>
                   )}
                 </Card>
@@ -385,7 +419,7 @@ export default function ReviewQueuePage() {
             })}
           </div>
         )}
-      </Card>
+      </div>
     </PageShell>
   );
 }

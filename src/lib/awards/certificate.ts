@@ -97,20 +97,51 @@ export function renderCertificateHtml(data: CertificateData): string {
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    background: #f6f1e7;
-    color: #2b2433;
+    background: #FFF8EC;
+    color: #2D234E;
     font-family: Georgia, "Times New Roman", serif;
   }
-  .sheet {
-    width: 210mm;
-    min-height: 297mm;
+  .no-print {
+    max-width: 210mm;
     margin: 0 auto;
+    padding: 16px 16px 0;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .print-btn {
+    border: 2px solid #6D35C7;
+    background: #6D35C7;
+    color: #FFFFFF;
+    border-radius: 999px;
+    padding: 10px 20px;
+    font-family: "Trebuchet MS", sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .print-btn:hover { opacity: 0.92; }
+  .sheet {
+    width: 100%;
+    max-width: 210mm;
+    min-height: 297mm;
+    margin: 16px auto;
     padding: 22mm 18mm;
-    background: #fffdf8;
-    border: 12px double #7a5af8;
+    background: #FFFDF9;
+    border: 12px double #6D35C7;
     display: flex;
     flex-direction: column;
     gap: 18mm;
+  }
+  @media (max-width: 640px) {
+    .sheet {
+      margin: 12px auto;
+      padding: 24px 18px;
+      border-width: 8px;
+      min-height: auto;
+      gap: 28px;
+    }
+    .headline { font-size: 48pt; }
+    h1 { font-size: 26pt; }
   }
   .eyebrow {
     margin: 0;
@@ -118,7 +149,7 @@ export function renderCertificateHtml(data: CertificateData): string {
     font-size: 12pt;
     letter-spacing: 0.24em;
     text-transform: uppercase;
-    color: #7a5af8;
+    color: #6D35C7;
   }
   h1 {
     margin: 2mm 0 0;
@@ -128,7 +159,7 @@ export function renderCertificateHtml(data: CertificateData): string {
   .season {
     margin: 4mm 0 0;
     font-size: 13pt;
-    color: #6b6273;
+    color: #5B507A;
   }
   .score { text-align: center; }
   .score .label {
@@ -137,24 +168,24 @@ export function renderCertificateHtml(data: CertificateData): string {
     font-size: 11pt;
     letter-spacing: 0.18em;
     text-transform: uppercase;
-    color: #6b6273;
+    color: #5B507A;
   }
   .headline {
     margin: 3mm 0;
     font-size: 72pt;
     font-weight: 700;
     line-height: 1;
-    color: #7a5af8;
+    color: #6D35C7;
   }
   .secondary {
     margin: 0;
     font-size: 15pt;
-    color: #2b2433;
+    color: #2D234E;
   }
   .tasks {
     margin: 2mm 0 0;
     font-size: 13pt;
-    color: #6b6273;
+    color: #5B507A;
   }
   .awards {
     list-style: none;
@@ -173,33 +204,38 @@ export function renderCertificateHtml(data: CertificateData): string {
     font-size: 11pt;
     font-weight: 700;
   }
-  .award-gold { color: #a97400; background: #fff3c4; }
-  .award-silver { color: #555b66; background: #eef1f5; }
-  .award-bronze { color: #8a4b1f; background: #f8e3d2; }
-  .award-unicorn { color: #7a5af8; background: #f0ecff; }
-  .award-participation { color: #2f7d6f; background: #e7f5f0; }
+  .award-gold { color: #7A4F00; background: #FFF3C4; }
+  .award-silver { color: #475569; background: #EEF1F5; }
+  .award-bronze { color: #8A4B1F; background: #F8E3D2; }
+  .award-unicorn { color: #5626A3; background: #EFE7FD; }
+  .award-participation { color: #086353; background: #E0FAF4; }
   footer {
     margin-top: auto;
     border-top: 1px solid #d8d0c4;
     padding-top: 4mm;
     font-family: "Trebuchet MS", sans-serif;
     font-size: 10pt;
-    color: #6b6273;
+    color: #5B507A;
   }
   @media print {
     body { background: #ffffff; }
+    .no-print { display: none; }
     .sheet {
       width: auto;
+      max-width: none;
       min-height: auto;
       margin: 0;
       padding: 18mm;
-      border-color: #7a5af8;
+      border-color: #6D35C7;
     }
     @page { size: A4 portrait; margin: 0; }
   }
 </style>
 </head>
 <body>
+<div class="no-print">
+  <button type="button" class="print-btn" onclick="window.print()">Print certificate</button>
+</div>
 <main class="sheet">
   <header>
     <p class="eyebrow">${household}</p>

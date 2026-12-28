@@ -17,8 +17,8 @@ async function GET(request: NextRequest) {
 
     const db = getDb();
     const household = (await db
-      .prepare(`select id, name from households where id = ?`)
-      .get(picker.householdId)) as { id: string; name: string } | undefined;
+      .prepare(`select id, name, theme from households where id = ?`)
+      .get(picker.householdId)) as { id: string; name: string; theme?: string } | undefined;
     if (!household) return NextResponse.json({ error: "Household not found" }, { status: 404 });
 
     const profiles = (await db
@@ -33,7 +33,7 @@ async function GET(request: NextRequest) {
 
     return noCache(
       NextResponse.json({
-        household: { id: household.id, name: household.name },
+        household: { id: household.id, name: household.name, theme: household.theme || "coral" },
         profiles: profiles.map((profile) => ({
           id: profile.id,
           name: profile.name,

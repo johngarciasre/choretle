@@ -248,9 +248,10 @@ export async function proxy(request: NextRequest) {
       );
     }
 
-    // No Supabase session — optional-auth endpoints (`/api/auth/me`, `/api/kiosk`)
-    // and PIN/picker cookie holders pass through with forged auth headers stripped.
-    if (isOptionalAuthApiRoute || hasSessionCookie(request)) {
+    // No Supabase session — optional-auth endpoints (`/api/auth/me`, `/api/kiosk`),
+    // exact public landing page `/`, and PIN/picker cookie holders pass through
+    // with forged auth headers stripped.
+    if (pathname === "/" || isOptionalAuthApiRoute || hasSessionCookie(request)) {
       return applySupabaseCookies(passthroughWithoutAuthHeaders(request), pendingCookies);
     }
 
@@ -270,6 +271,9 @@ export async function proxy(request: NextRequest) {
   }
 
   let devUser = await getDevUserFromRequest(request);
+  if (!devUser && pathname === "/") {
+    return passthroughWithoutAuthHeaders(request);
+  }
   if (isOptionalAuthApiRoute) {
     if (!devUser) return passthroughWithoutAuthHeaders(request);
     return nextWithAuth(request, {
@@ -288,9 +292,9 @@ export async function proxy(request: NextRequest) {
     devUser = newSession.user;
   }
 
-  // Redirect dev users from landing page to household
+  // Redirect dev users from landing page to dashboard or household setup
   if (pathname === "/") {
-    const redirectUrl = devUser.householdId ? `/household/${devUser.householdId}` : "/household";
+    const redirectUrl = devUser.householdId ? "/dashboard" : "/household";
     const redirect = NextResponse.redirect(new URL(redirectUrl, request.url));
     setNoCacheHeaders(redirect);
     if (newSession) await setDevSessionCookie(redirect.headers, newSession);

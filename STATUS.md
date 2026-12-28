@@ -2,6 +2,43 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
+**UI/UX design pass (P0–P5 + polish) on `feat/design-pass` (27 Dec 2026 UTC, on top of `c0f12ed`).**
+Implemented the split-personality design pass (Playboard Mode for kid/PIN surfaces, Command Mode for
+leader authoring, and Front Door public/auth flows) across six committed phases with failing-first
+tests: **P0** (`ae5864f`) AA 3-tier color tokens and `data-household-theme` engine (`globals.css`,
+`statusColor.ts`, `avatar.ts`, `/api/auth/me` theme/tz, `AuthSessionProvider`), shared UI primitives
+(`Input`/`Textarea`/`Select`/`FormField`/`Switch`/`Modal`/`ConfirmDialog`/`Toast`/`Tabs`/`SegmentedControl`/`Avatar`),
+and responsive `NavBar`/`PageShell` (`pb-24` for PIN sessions); **P1** (`07c9bd3`) exact `/` public
+landing in `src/proxy.ts`, accessible `/auth/signin`, Strict-Mode-safe `/enroll`, and tablet-aware
+`use-auth-redirect.ts`; **P2** (`a26d8a6`) Playboard `/profiles`, `/jobs` ("Today's Mission"),
+`/my-jobs` ("Household Board"), `KanbanBoard`, `/jobs/[jobId]`, `PhotoCarousel`/`PhotoUploadModal`,
+and `IdleGuard`; **P3** (`cb34d51`) Playboard `/profile/[id]` (`!canAuthor` PUT guard + TZ-safe
+7-day chart using `schedule.ts` helpers), `/profile`, `/seasons` podiums, `Leaderboard`, and AA
+printable `certificate.ts`; **P4** (`d328bd6`) Command `/dashboard`, `/reviews` (points + takeover
+names), `/reports` (D12 pills + household-TZ defaults), server `redirect()` pages for legacy
+`/dashboard/{tasks,rotations,profile}` and `/household/[slug]`, and honest `/swap-meet` stub;
+**P5** (`025e3ca`) Command authoring across `ScheduleEditor`, `/tasks`, `/tasks/new`, `/tasks/[taskId]`,
+`/slates` (PUT coalescing, unlocked 0-tag builder, `Modal`/`ConfirmDialog`), `/rotations` &
+`RotationBoard`/`AssignmentCard` (removed mock fallback, Helpers section, touch reorder), and the
+5-tab `/household` hub (removed DEBUG auth skip, theme swatch picker, 3-role `Select` + `ConfirmDialog`,
+progressive-disclosure `PointsSettingsSection`, `canAuthor`-gated `HouseholdAccessPanel` with copy
+toast and PIN keyboard shortcuts, `MemberBoostInput` validation, and zero `alert()`/`confirm()`);
+**Live walkthrough polish** (`bf88b20`) D12 segmented progress bar and circular `.dot` legend on
+`/dashboard` Active Task Lists (leaving `statusColor.ts` intact: green `todo`, orange `doing`, amber
+`under_review`, coral `done`, gray `lost`), deduplicated `<Star />` icons inside
+`<Badge status="points">` (`/profile/[id]`, `/jobs`, `/dashboard`), and pill `<Switch>` toggles in
+`PointsSettingsSection` (`Full forgiveness` visually OFF / `aria-checked="false"`).
+Verified: **1325 tests across 131 files**, green in all four timezones on `025e3ca`
+(`America/Los_Angeles`, `Asia/Tokyo`, `UTC`, `Australia/Sydney`) and re-verified green in
+`America/Los_Angeles` and `Asia/Tokyo` on `bf88b20`; lint `0` errors (`31` warnings); `next build`
+clean (70/70 pages, 3 known Turbopack edge warnings + `ƒ Proxy (Middleware)`); live browser
+walkthrough against seeded PGlite demo data confirmed zero console/network errors across `/`,
+`/auth/signin`, Command Mode (`/dashboard`, `/household` 5 tabs, `/tasks`, `/slates`, `/rotations`,
+`/reviews`, `/reports`), and Playboard Mode (`/jobs`, `/my-jobs`, `/seasons`, `/profile/[id]`).
+Known follow-up before/after merge: `UTC`/`Australia/Sydney` can be re-run if desired on the final
+HEAD, and ESLint still has 31 pre-existing/non-blocking warnings (mostly `react-hooks/set-state-in-effect`).
+`feat/design-pass` pushed to `origin` without merging; `main` (`c0f12ed`) and `production` untouched.
+
 **UAT readiness polish on `fix/uat-readiness-polish` (25 Dec 2026 UTC, on top of `bc590b5`).**
 Fixed remaining UAT defects with failing-first tests: preserved `cs-device` on sign-out unless
 `clearDevice: true` while clearing `webserversudo-session` and `ch-household`; gated `NavBar` links

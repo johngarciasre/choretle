@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import qrcode from "qrcode-generator";
 import { Check, KeyRound, Link2, Plus, Smartphone, Trash2 } from "lucide-react";
-import { Button, Card, EmptyState } from "@/components/ui";
+import { Button, Card, EmptyState, useToast } from "@/components/ui";
 import { PinKeypad } from "@/components/PinKeypad";
 import { PIN_EMOJI, PIN_LENGTH } from "@/lib/pin-emoji";
 
@@ -41,6 +41,7 @@ interface LinkRow {
 interface Props {
   householdId: string;
   members: Member[];
+  canAuthor?: boolean;
   onChanged?: () => void | Promise<void>;
 }
 
@@ -62,7 +63,7 @@ function QrCode({ value }: { value: string }) {
 
   return (
     <div
-      className="inline-grid gap-0 rounded-xl bg-white p-3"
+      className="inline-grid gap-0 rounded-xl bg-white p-3 border border-ink/10"
       style={{ gridTemplateColumns: `repeat(${modules.length}, 6px)` }}
       role="img"
       aria-label="Setup QR code"
@@ -80,7 +81,8 @@ function QrCode({ value }: { value: string }) {
   );
 }
 
-export function HouseholdAccessPanel({ householdId, members, onChanged }: Props) {
+export function HouseholdAccessPanel({ householdId, members, canAuthor = true, onChanged }: Props) {
+  const { showToast } = useToast();
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [links, setLinks] = useState<LinkRow[] | null>(null);
   const [enrollment, setEnrollment] = useState<{ code: string; url: string; forName: string } | null>(null);
@@ -107,6 +109,22 @@ export function HouseholdAccessPanel({ householdId, members, onChanged }: Props)
   useEffect(() => {
     void refresh();
   }, [refresh, householdId]);
+
+  useEffect(() => {
+    if (!pinTarget) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Backspace") {
+        event.preventDefault();
+        setPin((current) => current.slice(0, -1));
+      } else if (event.key === "Escape") {
+        setPinTarget(null);
+        setPin([]);
+        setFormError(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pinTarget]);
 
   const post = async (url: string, body: unknown, method = "POST") => {
     setFormError(null);
@@ -184,224 +202,257 @@ export function HouseholdAccessPanel({ householdId, members, onChanged }: Props)
     await refresh();
   };
 
+  const copySetupLink = async () => {
+    if (!enrollment) return;
+    try {
+      await navigator.clipboard?.writeText(enrollment.url);
+      showToast("Copied!", "success");
+    } catch {
+      showToast("Could not copy link.", "error");
+    }
+  };
+
   return (
     <section className="space-y-4">
       <div className="flex items-center gap-2">
-        <Smartphone size={20} className="text-ink" />
-        <h2 className="font-display text-xl font-bold text-ink">Tablets, codes &amp; links</h2>
+        <Smartphone size={20} className="text-ink" aria-hidden="true" />
+        <h2 className="font-display text-lg font-bold text-ink">Tablets, codes &amp; links</h2>
       </div>
 
-      {message ? <p className="text-sm font-medium text-ink/70">{message}</p> : null}
-      {formError ? (
-        <p className="text-sm font-medium text-coral" role="status">
+      {!canAuthor && (
+        <Card variant="command">
+          <p className="text-sm text-ink-muted">
+            Only a leader can manage tablets, members, picture codes, and shared report links.
+          </p>
+        </Card>
+      )}
+
+      {message ? (
+        <p className="text-sm font-bold text-teal-ink" role="status">
+          {message}
+        </p>
+      ) : null}
+      {formError && !pinTarget ? (
+        <p className="text-sm font-bold text-coral-ink" role="alert">
           {formError}
         </p>
       ) : null}
 
-      <Card className="p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-display text-lg font-bold text-ink">Enrol this tablet</h3>
-            <p className="text-sm text-ink/60">Creates a single-use code. The tablet stays signed in as a picker.</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <select
-              value={enrollFor}
-              onChange={(event) => setEnrollFor(event.target.value)}
-              className="rounded-xl border border-ink/10 bg-white px-3 py-2 text-sm"
-              aria-label="Enrol for"
-            >
-              <option value="">A shared tablet</option>
-              {members.map((member) => (
-                <option key={member.id} value={member.id}>
-                  {member.name}&apos;s own device
-                </option>
-              ))}
-            </select>
-            <Button onClick={enrol} disabled={busy} size="sm">
-              <Plus size={14} className="inline mr-1" />
-              Create code
-            </Button>
-          </div>
-        </div>
-
-        {enrollment ? (
-          <div className="flex flex-wrap items-center gap-5 rounded-2xl bg-cream p-4">
-            <QrCode value={enrollment.url} />
-            <div className="min-w-0">
-              <p className="text-sm text-ink/60">For {enrollment.forName}. Expires in five minutes.</p>
-              <p className="mt-2 break-all font-mono text-sm text-ink">{enrollment.url}</p>
-              <button
-                type="button"
-                onClick={() => navigator.clipboard?.writeText(enrollment.url)}
-                className="mt-2 text-sm font-medium text-coral hover:underline"
+      {canAuthor && (
+        <Card variant="command" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-bold text-ink">Enrol this tablet</h3>
+              <p className="text-sm text-ink-muted">Creates a single-use code. The tablet stays signed in as a picker.</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={enrollFor}
+                onChange={(event) => setEnrollFor(event.target.value)}
+                className="rounded-lg border border-ink/15 bg-white px-3 py-2 text-sm text-ink focus:border-grape focus:outline-none"
+                aria-label="Enrol for"
               >
-                Copy the setup link
-              </button>
+                <option value="">A shared tablet</option>
+                {members.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.name}&apos;s own device
+                  </option>
+                ))}
+              </select>
+              <Button onClick={enrol} disabled={busy} size="sm" variant="accent">
+                <Plus size={14} className="inline mr-1" />
+                Create code
+              </Button>
             </div>
           </div>
-        ) : null}
-      </Card>
 
-      <Card className="p-5 space-y-3">
-        <h3 className="font-display text-lg font-bold text-ink">Signed-in devices</h3>
+          {enrollment ? (
+            <div className="flex flex-wrap items-center gap-5 rounded-xl border border-ink/10 bg-alabaster p-4">
+              <QrCode value={enrollment.url} />
+              <div className="min-w-0">
+                <p className="text-sm text-ink-muted">For {enrollment.forName}. Expires in five minutes.</p>
+                <p className="mt-2 break-all font-mono text-sm text-ink">{enrollment.url}</p>
+                <button
+                  type="button"
+                  onClick={copySetupLink}
+                  className="mt-2 text-sm font-bold text-coral-ink hover:underline"
+                >
+                  Copy the setup link
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </Card>
+      )}
+
+      <Card variant="command" className="space-y-3">
+        <h3 className="font-display text-base font-bold text-ink">Signed-in devices</h3>
         {devices === null ? (
-          <p className="text-sm text-ink/60">Loading.</p>
+          <p className="text-sm text-ink-muted">Loading.</p>
         ) : devices.length === 0 ? (
           <EmptyState icon={<Smartphone size={28} />} title="No devices yet" message="Enrol a tablet to keep a picker signed in." />
         ) : (
-          <ul className="divide-y divide-ink/5">
+          <ul className="divide-y divide-ink/10">
             {devices.map((device) => (
               <li key={device.id} className="flex items-center justify-between gap-3 py-3">
                 <div className="min-w-0">
-                  <p className="font-medium text-ink">
+                  <p className="font-bold text-ink text-sm">
                     {device.userName ?? "Shared tablet"}
-                    <span className="ml-2 text-xs uppercase tracking-wide text-ink/40">{device.kind}</span>
+                    <span className="ml-2 text-xs uppercase tracking-wide text-ink-muted">{device.kind}</span>
                   </p>
-                  <p className="truncate text-xs text-ink/50">
+                  <p className="truncate text-xs text-ink-muted">
                     {device.label || "Unknown device"} · last used {new Date(device.lastSeenAt).toLocaleString()}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => revoke(device.id)}
-                  disabled={busy}
-                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-sm font-medium text-coral hover:bg-coral/10"
-                >
-                  <Trash2 size={14} />
-                  Revoke
-                </button>
+                {canAuthor && (
+                  <button
+                    type="button"
+                    onClick={() => revoke(device.id)}
+                    disabled={busy}
+                    className="flex items-center gap-1 rounded-lg px-2 py-1 text-sm font-bold text-coral-ink hover:bg-coral-soft"
+                  >
+                    <Trash2 size={14} />
+                    Revoke
+                  </button>
+                )}
               </li>
             ))}
           </ul>
         )}
       </Card>
 
-      <Card className="p-5 space-y-3">
-        <h3 className="font-display text-lg font-bold text-ink">Add someone</h3>
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex-1 min-w-40">
-            <span className="mb-1 block text-xs uppercase tracking-wide text-ink/50">Name</span>
-            <input
-              value={newName}
-              onChange={(event) => setNewName(event.target.value)}
-              className="w-full rounded-xl border border-ink/10 bg-white px-3 py-2"
-              placeholder="Emma"
-            />
-          </label>
-          <label>
-            <span className="mb-1 block text-xs uppercase tracking-wide text-ink/50">Role</span>
-            <select
-              value={newRole}
-              onChange={(event) => setNewRole(event.target.value)}
-              className="rounded-xl border border-ink/10 bg-white px-3 py-2"
-            >
-              <option value="child">Child</option>
-              <option value="parent">Parent</option>
-              <option value="helper">Helper</option>
-            </select>
-          </label>
-          <label className="flex-1 min-w-48">
-            <span className="mb-1 block text-xs uppercase tracking-wide text-ink/50">
-              Email (13 and over only)
-            </span>
-            <input
-              value={newEmail}
-              onChange={(event) => setNewEmail(event.target.value)}
-              className="w-full rounded-xl border border-ink/10 bg-white px-3 py-2"
-              placeholder="Optional"
-              type="email"
-            />
-          </label>
-          <Button onClick={addMember} disabled={busy || !newName.trim()} size="sm">
-            Add
-          </Button>
-        </div>
-        <p className="text-xs text-ink/50">
-          Under-13 members never need an email. Set a picture code so they can use the picker.
-        </p>
-        <div className="flex flex-wrap gap-2 pt-1">
-          {members.map((member) => (
-            <button
-              key={member.id}
-              type="button"
-              onClick={() => {
-                setPinTarget(member);
-                setPin([]);
-              }}
-              className="flex items-center gap-1 rounded-full bg-cream px-3 py-1 text-sm font-medium text-ink/70 hover:text-ink"
-            >
-              <KeyRound size={13} />
-              {member.name}
-            </button>
-          ))}
-        </div>
-      </Card>
+      {canAuthor && (
+        <Card variant="command" className="space-y-3">
+          <h3 className="font-display text-base font-bold text-ink">Add someone</h3>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex-1 min-w-40">
+              <span className="mb-1 block text-xs font-bold uppercase tracking-wide text-ink-muted">Name</span>
+              <input
+                value={newName}
+                onChange={(event) => setNewName(event.target.value)}
+                className="w-full rounded-lg border border-ink/15 bg-white px-3 py-2 text-sm text-ink focus:border-grape focus:outline-none"
+                placeholder="Emma"
+              />
+            </label>
+            <label>
+              <span className="mb-1 block text-xs font-bold uppercase tracking-wide text-ink-muted">Role</span>
+              <select
+                value={newRole}
+                onChange={(event) => setNewRole(event.target.value)}
+                className="rounded-lg border border-ink/15 bg-white px-3 py-2 text-sm text-ink focus:border-grape focus:outline-none"
+              >
+                <option value="child">Child</option>
+                <option value="parent">Parent</option>
+                <option value="helper">Helper</option>
+              </select>
+            </label>
+            <label className="flex-1 min-w-48">
+              <span className="mb-1 block text-xs font-bold uppercase tracking-wide text-ink-muted">
+                Email (13 and over only)
+              </span>
+              <input
+                value={newEmail}
+                onChange={(event) => setNewEmail(event.target.value)}
+                className="w-full rounded-lg border border-ink/15 bg-white px-3 py-2 text-sm text-ink focus:border-grape focus:outline-none"
+                placeholder="Optional"
+                type="email"
+              />
+            </label>
+            <Button onClick={addMember} disabled={busy || !newName.trim()} size="sm" variant="accent">
+              Add
+            </Button>
+          </div>
+          <p className="text-xs text-ink-muted">
+            Under-13 members never need an email. Set a picture code so they can use the picker.
+          </p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            {members.map((member) => (
+              <button
+                key={member.id}
+                type="button"
+                onClick={() => {
+                  setFormError(null);
+                  setPinTarget(member);
+                  setPin([]);
+                }}
+                className="flex items-center gap-1.5 rounded-full border border-ink/15 bg-alabaster px-3 py-1.5 text-sm font-bold text-ink hover:border-grape"
+              >
+                <KeyRound size={13} aria-hidden="true" />
+                {member.name}
+              </button>
+            ))}
+          </div>
+        </Card>
+      )}
 
-      <Card className="p-5 space-y-3">
+      <Card variant="command" className="space-y-3">
         <div className="flex items-center gap-2">
-          <Link2 size={18} />
-          <h3 className="font-display text-lg font-bold text-ink">Shared reports</h3>
+          <Link2 size={18} aria-hidden="true" />
+          <h3 className="font-display text-base font-bold text-ink">Shared reports</h3>
         </div>
-        <p className="text-sm text-ink/60">
+        <p className="text-sm text-ink-muted">
           A link shares totals only: points, streaks, completion rates. Never chores, comments or photos.
         </p>
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="flex-1 min-w-48">
-            <span className="mb-1 block text-xs uppercase tracking-wide text-ink/50">Household id</span>
-            <input
-              value={linkTarget}
-              onChange={(event) => setLinkTarget(event.target.value)}
-              className="w-full rounded-xl border border-ink/10 bg-white px-3 py-2 font-mono text-sm"
-              placeholder="household-…"
-            />
-          </label>
-          <Button onClick={requestLink} disabled={busy || !linkTarget.trim()} size="sm">
-            Request
-          </Button>
-        </div>
+        {canAuthor && (
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex-1 min-w-48">
+              <span className="mb-1 block text-xs font-bold uppercase tracking-wide text-ink-muted">Household id</span>
+              <input
+                value={linkTarget}
+                onChange={(event) => setLinkTarget(event.target.value)}
+                className="w-full rounded-lg border border-ink/15 bg-white px-3 py-2 font-mono text-sm text-ink focus:border-grape focus:outline-none"
+                placeholder="household-…"
+              />
+            </label>
+            <Button onClick={requestLink} disabled={busy || !linkTarget.trim()} size="sm" variant="accent">
+              Request
+            </Button>
+          </div>
+        )}
 
         {links === null ? (
-          <p className="text-sm text-ink/60">Loading.</p>
+          <p className="text-sm text-ink-muted">Loading.</p>
         ) : links.length === 0 ? (
-          <p className="text-sm text-ink/60">No links yet.</p>
+          <p className="text-sm text-ink-muted">No links yet.</p>
         ) : (
-          <ul className="divide-y divide-ink/5">
+          <ul className="divide-y divide-ink/10">
             {links.map((link) => (
               <li key={link.id} className="flex items-center justify-between gap-3 py-3">
                 <div>
-                  <p className="font-medium text-ink">{link.householdName}</p>
-                  <p className="text-xs uppercase tracking-wide text-ink/40">
+                  <p className="font-bold text-ink text-sm">{link.householdName}</p>
+                  <p className="text-xs uppercase tracking-wide text-ink-muted">
                     {link.status} · {link.direction}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  {link.direction === "incoming" && link.status === "pending" ? (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (await post(`/api/household/links/${link.id}`, {})) await refresh();
-                      }}
-                      disabled={busy}
-                      className="flex items-center gap-1 rounded-lg px-2 py-1 text-sm font-medium text-green-700 hover:bg-green-50"
-                    >
-                      <Check size={14} />
-                      Approve
-                    </button>
-                  ) : null}
-                  {link.status !== "revoked" ? (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (await post(`/api/household/links/${link.id}`, null, "DELETE")) await refresh();
-                      }}
-                      disabled={busy}
-                      className="rounded-lg px-2 py-1 text-sm font-medium text-coral hover:bg-coral/10"
-                    >
-                      Revoke
-                    </button>
-                  ) : null}
-                </div>
+                {canAuthor && (
+                  <div className="flex items-center gap-2">
+                    {link.direction === "incoming" && link.status === "pending" ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (await post(`/api/household/links/${link.id}`, {})) await refresh();
+                        }}
+                        disabled={busy}
+                        className="flex items-center gap-1 rounded-lg px-2 py-1 text-sm font-bold text-teal-ink hover:bg-teal-soft"
+                      >
+                        <Check size={14} />
+                        Approve
+                      </button>
+                    ) : null}
+                    {link.status !== "revoked" ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (await post(`/api/household/links/${link.id}`, null, "DELETE")) await refresh();
+                        }}
+                        disabled={busy}
+                        className="rounded-lg px-2 py-1 text-sm font-bold text-coral-ink hover:bg-coral-soft"
+                      >
+                        Revoke
+                      </button>
+                    ) : null}
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -410,21 +461,28 @@ export function HouseholdAccessPanel({ householdId, members, onChanged }: Props)
 
       {pinTarget ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 backdrop-blur-[2px] p-4"
           role="dialog"
           aria-modal="true"
           aria-label={`Set a picture code for ${pinTarget.name}`}
         >
-          <div className="w-full max-w-md rounded-3xl bg-cream p-6">
+          <div className="w-full max-w-md rounded-2xl border border-ink/15 bg-cream p-6 shadow-2xl">
             <h3 className="font-display text-xl font-bold text-ink">Picture code for {pinTarget.name}</h3>
-            <p className="mt-1 text-sm text-ink/60">Pick four pictures. Tap them in the same order next time.</p>
+            <p className="mt-1 text-sm text-ink-muted">
+              Pick four pictures. Tap them in the same order next time.
+            </p>
+            {formError ? (
+              <p className="mt-3 rounded-lg bg-coral-soft px-3 py-2 text-sm font-bold text-coral-ink" role="alert">
+                {formError}
+              </p>
+            ) : null}
             <div className="mt-4 flex justify-center gap-2">
               {Array.from({ length: PIN_LENGTH }).map((_, index) => {
                 const chosen = PIN_EMOJI.find((entry) => entry.id === pin[index]);
                 return (
                   <span
                     key={index}
-                    className="flex size-12 items-center justify-center rounded-xl bg-white text-xl shadow-sm"
+                    className="flex size-12 items-center justify-center rounded-xl border-2 border-ink/12 bg-white text-xl shadow-sm"
                   >
                     {chosen ? chosen.glyph : ""}
                   </span>
@@ -448,6 +506,7 @@ export function HouseholdAccessPanel({ householdId, members, onChanged }: Props)
                 onClick={() => {
                   setPinTarget(null);
                   setPin([]);
+                  setFormError(null);
                 }}
               >
                 Cancel

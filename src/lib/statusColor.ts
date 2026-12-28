@@ -30,42 +30,42 @@ export interface StatusStyle {
  */
 export const STATUS_STYLES: Record<JobStatus, StatusStyle> = {
   todo: {
-    badge: "bg-emerald-500 text-white",
-    dot: "bg-emerald-500",
-    text: "text-emerald-600",
+    badge: "bg-emerald-700 text-white",
+    dot: "bg-emerald-600",
+    text: "text-emerald-800",
     label: "To do",
   },
   doing: {
-    badge: "bg-orange-500 text-white",
-    dot: "bg-orange-500",
-    text: "text-orange-600",
+    badge: "bg-orange-700 text-white",
+    dot: "bg-orange-600",
+    text: "text-orange-800",
     label: "Doing",
   },
   under_review: {
     badge: "bg-amber-200 text-ink",
-    dot: "bg-amber-300",
-    text: "text-amber-700",
+    dot: "bg-amber-400",
+    text: "text-amber-900",
     label: "Under review",
   },
   done: {
     badge: "bg-coral text-white",
     dot: "bg-coral",
-    text: "text-coral",
+    text: "text-coral-ink",
     label: "Done",
   },
   lost: {
-    badge: "bg-ink/10 text-ink/60",
-    dot: "bg-ink/30",
-    text: "text-ink/50",
+    badge: "bg-ink/12 text-ink-muted",
+    dot: "bg-ink/35",
+    text: "text-ink-muted",
     label: "Lost",
   },
 };
 
 /** Neutral, for a value the database should never contain. */
 const UNKNOWN_STATUS_STYLE: StatusStyle = {
-  badge: "bg-ink/10 text-ink/60",
-  dot: "bg-ink/30",
-  text: "text-ink/50",
+  badge: "bg-ink/12 text-ink-muted",
+  dot: "bg-ink/35",
+  text: "text-ink-muted",
   label: "Unknown",
 };
 

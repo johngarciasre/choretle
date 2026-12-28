@@ -2,12 +2,40 @@
 
 @theme inline {
   --color-cream: #FFF8EC;
-  --color-ink: #3B2F63;
-  --color-coral: #FF6B6B;
-  --color-teal: #0FC4A8;
-  --color-sunny: #FFD166;
-  --color-grape: #9B5DE5;
-  --color-bubblegum: #F15BB5;
+  --color-alabaster: #F7F6F2;
+  --color-ink: #2D234E;
+  --color-ink-muted: #5B507A;
+
+  --color-coral: #D9383A;
+  --color-coral-vivid: #FF6B6B;
+  --color-coral-soft: #FFE8E8;
+  --color-coral-ink: #9E2123;
+
+  --color-teal: #0B7A68;
+  --color-teal-vivid: #12B89D;
+  --color-teal-soft: #E0FAF4;
+  --color-teal-ink: #086353;
+
+  --color-sunny: #FFC947;
+  --color-sunny-vivid: #FFD166;
+  --color-sunny-soft: #FFF3C4;
+  --color-sunny-ink: #7A4F00;
+
+  --color-grape: #6D35C7;
+  --color-grape-vivid: #9B5DE5;
+  --color-grape-soft: #EFE7FD;
+  --color-grape-ink: #5626A3;
+
+  --color-bubblegum: #C2257C;
+  --color-bubblegum-vivid: #F15BB5;
+  --color-bubblegum-soft: #FDE7F3;
+  --color-bubblegum-ink: #9C1961;
+
+  --color-accent: var(--theme-accent);
+  --color-accent-lip: var(--theme-accent-lip);
+  --color-accent-fg: var(--theme-accent-fg);
+  --color-accent-soft: var(--theme-accent-soft);
+  --color-accent-ink: var(--theme-accent-ink);
 
   --font-sans: var(--font-nunito);
   --font-display: var(--font-baloo);
@@ -16,10 +44,77 @@
   --color-foreground: var(--color-ink);
 }
 
+:root,
+[data-household-theme="coral"] {
+  --theme-accent: #D9383A;
+  --theme-accent-lip: #AD2426;
+  --theme-accent-fg: #FFFFFF;
+  --theme-accent-soft: #FFE8E8;
+  --theme-accent-ink: #9E2123;
+}
+
+[data-household-theme="teal"] {
+  --theme-accent: #0B7A68;
+  --theme-accent-lip: #07574A;
+  --theme-accent-fg: #FFFFFF;
+  --theme-accent-soft: #E0FAF4;
+  --theme-accent-ink: #086353;
+}
+
+[data-household-theme="sunny"] {
+  --theme-accent: #FFC947;
+  --theme-accent-lip: #D99B16;
+  --theme-accent-fg: #2D234E;
+  --theme-accent-soft: #FFF3C4;
+  --theme-accent-ink: #7A4F00;
+}
+
+[data-household-theme="grape"] {
+  --theme-accent: #6D35C7;
+  --theme-accent-lip: #4F2299;
+  --theme-accent-fg: #FFFFFF;
+  --theme-accent-soft: #EFE7FD;
+  --theme-accent-ink: #5626A3;
+}
+
+[data-household-theme="bubblegum"] {
+  --theme-accent: #C2257C;
+  --theme-accent-lip: #94185C;
+  --theme-accent-fg: #FFFFFF;
+  --theme-accent-soft: #FDE7F3;
+  --theme-accent-ink: #9C1961;
+}
+
 body {
   background: var(--color-cream);
   color: var(--color-ink);
   font-family: var(--font-sans), system-ui, sans-serif;
+}
+
+.ch-keycap {
+  background: var(--theme-accent);
+  color: var(--theme-accent-fg);
+  border-bottom: 4px solid var(--theme-accent-lip);
+  transition: transform 80ms ease, border-bottom-width 80ms ease, filter 120ms ease;
+}
+.ch-keycap:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+.ch-keycap:active:not(:disabled) {
+  transform: translateY(2px);
+  border-bottom-width: 2px;
+}
+
+.ch-play-card {
+  background: #FFFFFF;
+  border: 2px solid rgba(45, 35, 78, 0.1);
+  box-shadow: 0 5px 0 rgba(45, 35, 78, 0.06), 0 10px 24px rgba(45, 35, 78, 0.06);
+}
+
+.ch-cmd-panel {
+  background: #FFFFFF;
+  border: 1px solid rgba(45, 35, 78, 0.13);
+  box-shadow: 0 1px 2px rgba(45, 35, 78, 0.04);
 }
 
 /* Season ceremony podium entrance. Played once on mount and restarted by
@@ -37,4 +132,10 @@ body {
 
 .podium-rise {
   animation: podium-rise 0.65s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .podium-rise {
+    animation: none;
+  }
 }

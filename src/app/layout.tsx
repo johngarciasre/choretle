@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { Baloo_2, Nunito } from "next/font/google";
 import "./globals.css";
 import { IdleGuard } from "@/components/IdleGuard";
+import { AuthSessionProvider } from "@/components/AuthSessionProvider";
+import { ToastProvider } from "@/components/ui/Toast";
 
 const baloo = Baloo_2({
   variable: "--font-baloo",
@@ -25,8 +27,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       className={`${baloo.variable} ${nunito.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
-        {children}
-        <IdleGuard />
+        <AuthSessionProvider>
+          <ToastProvider>
+            {children}
+            <IdleGuard />
+          </ToastProvider>
+        </AuthSessionProvider>
       </body>
     </html>
   );

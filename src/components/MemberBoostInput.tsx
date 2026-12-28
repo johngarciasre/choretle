@@ -57,37 +57,45 @@ export function MemberBoostInput({ userId, boostPct, onSaved }: Props) {
   }
 
   return (
-    <div className="flex justify-between items-start gap-2">
-      <div>
-        <label htmlFor={`boost-${userId}`} className="text-ink/60">
-          Boost:
-        </label>
-        <p className="text-sm text-ink/60">Applied to this member&apos;s completed work</p>
+    <div className="space-y-1">
+      <div className="flex justify-between items-start gap-2">
+        <div>
+          <label htmlFor={`boost-${userId}`} className="text-sm font-medium text-ink-muted">
+            Boost:
+          </label>
+          <p className="text-xs text-ink-muted">Applied to this member&apos;s completed work</p>
+        </div>
+        <div className="flex items-center gap-1">
+          <input
+            id={`boost-${userId}`}
+            type="number"
+            min={0}
+            max={MAX_BOOST_PCT}
+            step={1}
+            value={value}
+            disabled={saving}
+            onChange={(e) => {
+              setValue(e.target.value);
+              setInvalid(false);
+            }}
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+            }}
+            className={`w-16 rounded-lg border bg-white px-2 py-1 text-right text-sm font-bold text-ink tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-grape/30 ${
+              invalid ? "border-coral" : "border-ink/15 focus:border-grape"
+            }`}
+            aria-invalid={invalid}
+            aria-describedby={invalid ? `boost-error-${userId}` : undefined}
+          />
+          <span className="text-sm font-bold text-ink-muted">%</span>
+        </div>
       </div>
-      <div className="flex items-center gap-1">
-        <input
-          id={`boost-${userId}`}
-          type="number"
-          min={0}
-          max={MAX_BOOST_PCT}
-          step={1}
-          value={value}
-          disabled={saving}
-          onChange={(e) => {
-            setValue(e.target.value);
-            setInvalid(false);
-          }}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-          }}
-          className={`w-16 rounded-lg border-2 bg-white px-2 py-1 text-right font-bold text-ink focus:outline-none ${
-            invalid ? "border-coral" : "border-ink/15 focus:border-grape"
-          }`}
-          aria-invalid={invalid}
-        />
-        <span className="text-sm font-bold text-ink/60">%</span>
-      </div>
+      {invalid && (
+        <p id={`boost-error-${userId}`} role="alert" className="text-xs font-bold text-coral-ink">
+          Enter a whole number between 0 and {MAX_BOOST_PCT}.
+        </p>
+      )}
     </div>
   );
 }

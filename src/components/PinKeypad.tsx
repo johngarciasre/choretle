@@ -28,12 +28,12 @@ export function PinKeypad({
   const canEdit = !disabled && value.length > 0;
 
   const keyClass = cn(
-    "flex aspect-square items-center justify-center rounded-2xl bg-white shadow-sm hover:bg-white/70 focus:outline-none focus-visible:ring-4 focus-visible:ring-coral/40 disabled:opacity-50",
+    "flex aspect-square items-center justify-center rounded-2xl border-2 border-ink/12 border-b-4 border-b-ink/20 bg-white shadow-xs transition hover:border-accent active:translate-y-0.5 active:border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape disabled:opacity-50",
     compact ? "text-2xl" : "text-3xl",
   );
 
   const actionClass = cn(
-    "flex aspect-square flex-col items-center justify-center rounded-2xl bg-white/80 text-ink/80 shadow-sm hover:bg-white hover:text-ink focus:outline-none focus-visible:ring-4 focus-visible:ring-coral/40 disabled:opacity-40",
+    "flex aspect-square flex-col items-center justify-center rounded-2xl border-2 border-ink/12 bg-cream text-ink-muted shadow-xs transition hover:bg-white hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape disabled:opacity-40",
     compact ? "p-1" : "p-2",
   );
 

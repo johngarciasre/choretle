@@ -1,14 +1,28 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import Link from "next/link";
-import { PageShell, Card, Badge, EmptyState, PageLoader } from "@/components/ui";
-import { TagPill, Button } from "@/components/ui";
+import { useState, useEffect, useCallback } from "react";
+import { useParams, useRouter } from "next/navigation";
+import {
+  PageShell,
+  Card,
+  Badge,
+  EmptyState,
+  PageLoader,
+  TagPill,
+  Button,
+  Input,
+  Textarea,
+  FormField,
+  Modal,
+  ConfirmDialog,
+  useToast,
+} from "@/components/ui";
 import { ScheduleEditor } from "@/components/ScheduleEditor";
-import { X, Trash2, Edit } from "lucide-react";
+import { Trash2, Edit } from "lucide-react";
 import { error } from "@/lib/logger";
 import { formatPoints, isNoPoints, shouldShowPointsBadge } from "@/lib/points/display";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
+import type { Schedule } from "@/lib/schedule";
 
 interface Task {
   id: string;
@@ -21,15 +35,6 @@ interface Task {
   verifyRequired?: boolean;
   schedule?: string | null;
   tagIds?: string[];
-}
-
-interface Schedule {
-  type: "weekly" | "monthly-day" | "monthly-week-pattern";
-  daysOfWeek?: number[];
-  interval?: number;
-  monthDays?: number[];
-  weekOfMonth?: number;
-  dayOfWeek?: number;
 }
 
 interface Tag {
@@ -54,66 +59,24 @@ interface TaskFormData {
   schedule: Schedule | null;
 }
 
-const fetchTask = async (id: string) => {
-  try {
-    const authRes = await fetch("/api/auth/me", { credentials: "include" });
-    if (!authRes.ok) throw new Error("Not authenticated");
-    const authData = await authRes.json();
-    const householdId = authData.householdId;
-    if (!householdId) throw new Error("No household ID");
-
-    const res = await fetch(`/api/tasks/${id}?householdId=${householdId}`, { credentials: "include" });
-    if (!res.ok) throw new Error("Failed to fetch task");
-    return await res.json();
-  } catch (err) {
-    error({ err: err }, "Fetch task failed");
-    return null;
-  }
-};
-
-const fetchTags = async () => {
-  try {
-    const authRes = await fetch("/api/auth/me", { credentials: "include" });
-    if (!authRes.ok) throw new Error("Not authenticated");
-    const authData = await authRes.json();
-    const householdId = authData.householdId;
-    if (!householdId) throw new Error("No household ID");
-
-    const res = await fetch(`/api/tags?householdId=${householdId}`, { credentials: "include" });
-    if (!res.ok) throw new Error("Failed to fetch tags");
-    return await res.json();
-  } catch (err) {
-    error({ err: err }, "Fetch tags failed");
-    return [];
-  }
-};
-
-const fetchSubtasks = async (taskId: string) => {
-  try {
-    const authRes = await fetch("/api/auth/me", { credentials: "include" });
-    if (!authRes.ok) throw new Error("Not authenticated");
-    const authData = await authRes.json();
-    const householdId = authData.householdId;
-    if (!householdId) throw new Error("No household ID");
-
-    const res = await fetch(`/api/tasks/subtasks?taskId=${taskId}&householdId=${householdId}`, { credentials: "include" });
-    if (!res.ok) throw new Error("Failed to fetch subtasks");
-    return await res.json();
-  } catch (err) {
-    error({ err: err }, "Fetch subtasks failed");
-    return [];
-  }
-};
-
 export default function TaskPage() {
   const authChecked = useAuthRedirect();
-  const taskId = typeof window !== "undefined" ? new URL(window.location.href).pathname.split("/")[2] : "";
+  const params = useParams<{ taskId: string }>();
+  const router = useRouter();
+  const { showToast } = useToast();
+  const taskId = typeof params?.taskId === "string" ? params.taskId : "";
 
   const [task, setTask] = useState<Task | null>(null);
   const [tags, setTags] = useState<Tag[]>([]);
   const [subtasks, setSubtasks] = useState<Subtask[]>([]);
+  const [householdId, setHouseholdId] = useState("");
+  const [canAuthor, setCanAuthor] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showEditModal, setShowEditModal] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [formData, setFormData] = useState<TaskFormData>({
     name: "",
     description: "",
@@ -123,28 +86,55 @@ export default function TaskPage() {
     schedule: null,
   });
 
-  // New subtask form state
   const [newSubtaskName, setNewSubtaskName] = useState("");
   const [newSubtaskPoints, setNewSubtaskPoints] = useState(0);
+  const [addingSubtask, setAddingSubtask] = useState(false);
   const [showPoints, setShowPoints] = useState(true);
 
   useEffect(() => {
-    if (!taskId) return;
-    if (typeof window !== "undefined") document.title = "Choretle - Task Details";
-    fetch("/api/auth/me", { credentials: "include" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((auth) => {
-        if (auth) setShowPoints(Boolean(auth.pointsEnabled));
-      })
-      .catch(() => {});
-    Promise.all([fetchTask(taskId), fetchTags(), fetchSubtasks(taskId)]).then(([taskData, tagsData, subtasksData]) => {
-      if (taskData) {
-        setTask(taskData);
-      }
-      setTags(tagsData || []);
-      setSubtasks(subtasksData || []);
+    if (!taskId) {
       setLoading(false);
-    });
+      return;
+    }
+    if (typeof window !== "undefined") document.title = "Choretle - Task Details";
+    let cancelled = false;
+    setLoading(true);
+
+    (async () => {
+      try {
+        const authRes = await fetch("/api/auth/me", { credentials: "include" });
+        if (!authRes.ok) throw new Error("Not authenticated");
+        const auth = await authRes.json();
+        const hid = auth.householdId;
+        if (!hid) throw new Error("No household ID");
+        if (cancelled) return;
+        setHouseholdId(hid);
+        setShowPoints(Boolean(auth.pointsEnabled));
+        setCanAuthor(Boolean(auth.canAuthor));
+
+        const [taskRes, tagsRes, subtasksRes] = await Promise.all([
+          fetch(`/api/tasks/${taskId}?householdId=${hid}`, { credentials: "include" }),
+          fetch(`/api/tags?householdId=${hid}`, { credentials: "include" }),
+          fetch(`/api/tasks/subtasks?taskId=${taskId}&householdId=${hid}`, {
+            credentials: "include",
+          }),
+        ]);
+        if (cancelled) return;
+        if (taskRes.ok) setTask(await taskRes.json());
+        else setTask(null);
+        if (tagsRes.ok) setTags((await tagsRes.json()) || []);
+        if (subtasksRes.ok) setSubtasks((await subtasksRes.json()) || []);
+      } catch (err) {
+        error({ err }, "Fetch task details failed");
+        if (!cancelled) setTask(null);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [taskId]);
 
   function openEditModal() {
@@ -154,7 +144,7 @@ export default function TaskPage() {
       try {
         parsedSchedule = JSON.parse(task.schedule);
       } catch {
-        // ignore parse errors
+        // ignore invalid schedule JSON
       }
     }
     setFormData({
@@ -165,24 +155,27 @@ export default function TaskPage() {
       tagIds: task.tagIds || [],
       schedule: parsedSchedule,
     });
+    setEditError(null);
     setShowEditModal(true);
   }
 
+  const handleScheduleChange = useCallback((schedule: Schedule) => {
+    setFormData((prev) => ({ ...prev, schedule }));
+  }, []);
+
   async function handleUpdateTask() {
-    if (!task || !taskId) return;
+    if (!task || !taskId || saving) return;
+    setSaving(true);
+    setEditError(null);
 
     try {
-      const authRes = await fetch("/api/auth/me", { credentials: "include" });
-      if (!authRes.ok) throw new Error("Not authenticated");
-      const authData = await authRes.json();
-      const householdId = authData.householdId;
-
       const res = await fetch(`/api/tasks/${taskId}?householdId=${householdId}`, {
         method: "PUT",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: task.id,
-          name: formData.name,
+          name: formData.name.trim(),
           description: formData.description,
           points: formData.points,
           verifyRequired: formData.verifyRequired,
@@ -191,52 +184,56 @@ export default function TaskPage() {
         }),
       });
 
-      if (!res.ok) throw new Error("Failed to update task");
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to update task");
+      }
 
       const updated = await res.json();
       setTask(updated);
       setShowEditModal(false);
+      showToast("Task updated.", "success");
     } catch (err) {
-      error({ err: err }, "Update task failed");
-      alert("Failed to save changes");
+      error({ err }, "Update task failed");
+      const msg = err instanceof Error ? err.message : "Failed to save changes";
+      setEditError(msg);
+      showToast(msg, "error");
+    } finally {
+      setSaving(false);
     }
   }
 
   async function handleDeleteTask() {
-    if (!task || !taskId) return;
-    if (!confirm(`Are you sure you want to delete "${task.name}"?`)) {
-      return;
-    }
+    if (!task || !taskId || deleting) return;
+    setDeleting(true);
 
     try {
-      const authRes = await fetch("/api/auth/me", { credentials: "include" });
-      if (!authRes.ok) throw new Error("Not authenticated");
-      const authData = await authRes.json();
-      const householdId = authData.householdId;
-
       const res = await fetch(`/api/tasks/${taskId}?householdId=${householdId}`, {
         method: "DELETE",
+        credentials: "include",
       });
-
-      if (!res.ok) throw new Error("Failed to delete task");
-      window.location.href = "/tasks";
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to delete task");
+      }
+      showToast("Task deleted.", "info");
+      router.push("/tasks");
     } catch (err) {
-      error({ err: err }, "Delete task failed");
-      alert("Failed to delete task");
+      error({ err }, "Delete task failed");
+      showToast(err instanceof Error ? err.message : "Failed to delete task", "error");
+      setDeleting(false);
+      setShowDeleteConfirm(false);
     }
   }
 
   async function handleAddSubtask() {
-    if (!taskId || !newSubtaskName.trim()) return;
+    if (!taskId || !newSubtaskName.trim() || addingSubtask) return;
+    setAddingSubtask(true);
 
     try {
-      const authRes = await fetch("/api/auth/me", { credentials: "include" });
-      if (!authRes.ok) throw new Error("Not authenticated");
-      const authData = await authRes.json();
-      const householdId = authData.householdId;
-
       const res = await fetch(`/api/tasks/subtasks?householdId=${householdId}`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           taskId,
@@ -248,262 +245,302 @@ export default function TaskPage() {
       if (!res.ok) throw new Error("Failed to add subtask");
 
       const added = await res.json();
-      setSubtasks([...subtasks, added]);
+      setSubtasks((prev) => [...prev, added]);
       setNewSubtaskName("");
       setNewSubtaskPoints(0);
+      showToast("Subtask added.", "success");
     } catch (err) {
-      error({ err: err }, "Add subtask failed");
-      alert("Failed to add subtask");
+      error({ err }, "Add subtask failed");
+      showToast("Failed to add subtask.", "error");
+    } finally {
+      setAddingSubtask(false);
     }
   }
 
   async function handleDeleteSubtask(subtaskId: string) {
     try {
-      const authRes = await fetch("/api/auth/me", { credentials: "include" });
-      if (!authRes.ok) throw new Error("Not authenticated");
-      const authData = await authRes.json();
-      const householdId = authData.householdId;
-
       const res = await fetch(`/api/tasks/subtasks/${subtaskId}?householdId=${householdId}`, {
         method: "DELETE",
+        credentials: "include",
       });
-
       if (!res.ok) throw new Error("Failed to delete subtask");
-      setSubtasks(subtasks.filter((s) => s.id !== subtaskId));
+      setSubtasks((prev) => prev.filter((s) => s.id !== subtaskId));
+      showToast("Subtask removed.", "info");
     } catch (err) {
-      error({ err: err }, "Delete subtask failed");
-      alert("Failed to delete subtask");
+      error({ err }, "Delete subtask failed");
+      showToast("Failed to delete subtask.", "error");
     }
   }
 
-  if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
-
-  if (loading) return <PageLoader label="Loading task..." />;
-  if (!task) return <EmptyState icon={<span className="text-2xl">📋</span>} title="Task not found" message="The task you're looking for doesn't exist." />;
+  if (!authChecked) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Checking authentication..." />
+      </PageShell>
+    );
+  }
+  if (loading) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Loading task..." />
+      </PageShell>
+    );
+  }
+  if (!task) {
+    return (
+      <PageShell mode="command">
+        <Card variant="command">
+          <EmptyState
+            icon={<span className="text-2xl">📋</span>}
+            title="Task not found"
+            message="The task you're looking for doesn't exist."
+            action={
+              <Button variant="ghost" href="/tasks">
+                Back to Tasks
+              </Button>
+            }
+          />
+        </Card>
+      </PageShell>
+    );
+  }
 
   return (
-    <PageShell>
-      <Card accent="coral" className="space-y-6">
-        {/* Task Header */}
-        <section className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-3xl font-bold text-ink">{task.name}</h2>
-            <div className="flex gap-2">
-              <Button variant="ghost" onClick={openEditModal}>
-                <Edit size={16} /> Edit
-              </Button>
-              <Button variant="ghost" onClick={handleDeleteTask}>
-                <Trash2 size={16} /> Delete
-              </Button>
-            </div>
-          </div>
-
-          {task.description && (
-            <p className="text-ink/60">{task.description}</p>
-          )}
-
-          <div className="flex items-center gap-4">
-            {showPoints && isNoPoints(task.points) ? (
-              <span className="text-sm text-ink/60">{formatPoints(task.points)}</span>
-            ) : showPoints && shouldShowPointsBadge(task.points) ? (
-              <Badge status="points">{formatPoints(task.points)}</Badge>
-            ) : null}
-            {task.archtype && (
-              <Badge status="neutral" className="text-xs px-2 py-0.5">{task.archtype}</Badge>
-            )}
-            {task.tagIds && task.tagIds.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {task.tagIds.map(tagId => {
-                  const tag = tags.find(t => t.id === tagId);
-                  return tag ? (
-                    <Badge key={tag.id} status="neutral" className="text-xs px-2 py-0.5">{tag.name}</Badge>
-                  ) : null;
-                })}
+    <PageShell mode="command">
+      <div className="space-y-6">
+        <Card variant="command" accent="coral" className="space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink">{task.name}</h1>
+            {canAuthor && (
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={openEditModal} icon={<Edit size={16} />}>
+                  Edit
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowDeleteConfirm(true)}
+                  icon={<Trash2 size={16} />}
+                >
+                  Delete
+                </Button>
               </div>
             )}
           </div>
-        </section>
 
-        {/* Subtasks Section */}
-        <Card accent="teal" className="pt-6 space-y-4">
-          <h3 className="font-display text-lg font-bold text-ink">Subtasks ({subtasks.length})</h3>
+          {task.description && <p className="text-ink-muted">{task.description}</p>}
+
+          <div className="flex flex-wrap items-center gap-3">
+            {showPoints && isNoPoints(task.points) ? (
+              <span className="text-sm text-ink-muted">{formatPoints(task.points)}</span>
+            ) : showPoints && shouldShowPointsBadge(task.points) ? (
+              <Badge status="points">{formatPoints(task.points)}</Badge>
+            ) : null}
+            {task.archtype && <Badge status="neutral">{task.archtype}</Badge>}
+            {(task.tagIds || []).map((tagId) => {
+              const tag = tags.find((t) => t.id === tagId);
+              return tag ? (
+                <Badge key={tag.id} status="neutral">
+                  {tag.name}
+                </Badge>
+              ) : null;
+            })}
+          </div>
+        </Card>
+
+        <Card variant="command" accent="teal" className="space-y-4">
+          <h2 className="font-display text-lg font-bold text-ink">
+            Subtasks ({subtasks.length})
+          </h2>
 
           {subtasks.length === 0 ? (
-            <p className="text-sm text-ink/60">No subtasks yet.</p>
+            <p className="text-sm text-ink-muted">No subtasks yet.</p>
           ) : (
             <ul className="space-y-2">
               {subtasks.map((subtask) => (
-                <li key={subtask.id} className="flex items-center justify-between p-3 bg-white rounded-xl">
-                  <div className="flex items-center gap-3">
-                    <span className="w-2 h-2 rounded-full bg-grape flex-shrink-0" />
-                    <div>
-                      <span className="font-medium text-ink">{subtask.name}</span>
+                <li
+                  key={subtask.id}
+                  className="flex items-center justify-between p-3 bg-alabaster rounded-xl border border-ink/10"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="size-2 rounded-full bg-grape shrink-0" aria-hidden="true" />
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="font-medium text-ink truncate">{subtask.name}</span>
                       {showPoints && subtask.points > 0 && (
-                        <Badge status="points" className="ml-2 text-xs">{subtask.points} pts</Badge>
+                        <Badge status="points">{subtask.points} pts</Badge>
                       )}
                     </div>
                   </div>
-                  <button
-                    onClick={() => handleDeleteSubtask(subtask.id)}
-                    className="text-red-600/70 hover:text-red-600 transition-colors text-sm font-bold"
-                  >
-                    ✕
-                  </button>
+                  {canAuthor && (
+                    <button
+                      type="button"
+                      aria-label={`Delete subtask ${subtask.name}`}
+                      onClick={() => handleDeleteSubtask(subtask.id)}
+                      className="size-9 rounded-lg inline-flex items-center justify-center text-coral-ink hover:bg-coral-soft transition-colors text-sm font-bold"
+                    >
+                      ✕
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
           )}
 
-          {/* Add Subtask Form */}
-          <div className="pt-3 border-t border-ink/10">
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={newSubtaskName}
-                onChange={(e) => setNewSubtaskName(e.target.value)}
-                placeholder="New subtask name..."
-                onKeyDown={(e) => e.key === "Enter" && handleAddSubtask()}
-                className="flex-1 px-4 py-2 rounded-xl border-2 border-ink/15 bg-white focus:border-grape focus:outline-none font-bold text-ink"
-              />
-              <input
-                type="number"
-                value={newSubtaskPoints}
-                onChange={(e) => setNewSubtaskPoints(parseInt(e.target.value) || 0)}
-                placeholder="Pts"
-                className="w-80 px-4 py-2 rounded-xl border-2 border-ink/15 bg-white focus:border-grape focus:outline-none font-bold text-ink"
-              />
-              <Button variant="primary" onClick={handleAddSubtask}>
-                Add
-              </Button>
+          {canAuthor && (
+            <div className="pt-3 border-t border-ink/10">
+              <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                <Input
+                  type="text"
+                  value={newSubtaskName}
+                  onChange={(e) => setNewSubtaskName(e.target.value)}
+                  placeholder="New subtask name..."
+                  onKeyDown={(e) => e.key === "Enter" && handleAddSubtask()}
+                  className="flex-1 min-w-44"
+                />
+                <Input
+                  type="number"
+                  value={newSubtaskPoints}
+                  onChange={(e) => setNewSubtaskPoints(parseInt(e.target.value, 10) || 0)}
+                  placeholder="Pts"
+                  aria-label="Subtask points"
+                  className="w-20 shrink-0"
+                />
+                <Button
+                  variant="accent"
+                  onClick={handleAddSubtask}
+                  disabled={!newSubtaskName.trim() || addingSubtask}
+                >
+                  {addingSubtask ? "Adding..." : "Add"}
+                </Button>
+              </div>
             </div>
-          </div>
+          )}
         </Card>
 
-        {/* Back Link */}
-        <section className="flex justify-end pt-4 border-t border-ink/10">
-          <Link href="/tasks" className="px-6 py-2 rounded-full font-bold border-2 border-ink/15 hover:bg-grape/5 hover:border-grape/40 transition-colors text-ink">
+        <div className="flex justify-end">
+          <Button variant="ghost" href="/tasks">
             Back to Tasks
-          </Link>
-        </section>
-      </Card>
+          </Button>
+        </div>
+      </div>
 
-      {/* Edit Task Modal */}
-      {showEditModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center px-4">
-          <div className="bg-white rounded-2xl shadow-lg max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-xl font-bold text-ink">Edit Task</h3>
-              <button onClick={() => setShowEditModal(false)} className="text-ink/40 hover:text-ink transition">
-                <X size={20} />
-              </button>
-            </div>
+      <Modal open={showEditModal} onClose={() => setShowEditModal(false)} title="Edit Task">
+        <div className="space-y-3">
+          <FormField label="Task Name *" htmlFor="task-name">
+            <Input
+              id="task-name"
+              type="text"
+              value={formData.name}
+              onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
+            />
+          </FormField>
 
-            <div className="space-y-3">
-              <div>
-                <label htmlFor="task-name" className="block text-sm font-bold text-ink mb-1">
-                  Task Name *
-                </label>
-                <input
-                  id="task-name"
-                  type="text"
-                  value={formData.name}
-                  onChange={(e) => setFormData(prev => ({ ...prev, name: e.target.value }))}
-                  className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none"
-                />
+          <FormField label="Description" htmlFor="task-desc">
+            <Textarea
+              id="task-desc"
+              value={formData.description}
+              onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
+              placeholder="Describe what needs to be done..."
+              rows={3}
+            />
+          </FormField>
+
+          <FormField
+            label="Points"
+            htmlFor="task-points"
+            helperText="Leave blank for a task worth no points."
+          >
+            <Input
+              id="task-points"
+              type="number"
+              min={0}
+              value={formData.points ?? ""}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (raw === "") {
+                  setFormData((prev) => ({ ...prev, points: null }));
+                } else {
+                  const value = Number(raw);
+                  if (Number.isFinite(value)) setFormData((prev) => ({ ...prev, points: value }));
+                }
+              }}
+              placeholder="No points"
+            />
+          </FormField>
+
+          <div className="space-y-1.5">
+            <span className="block text-sm font-bold text-ink">Tags</span>
+            {tags.length === 0 ? (
+              <p className="text-sm text-ink-muted">No tags available.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {tags.map((tag) => (
+                  <TagPill
+                    key={tag.id}
+                    active={formData.tagIds.includes(tag.id)}
+                    onClick={() => {
+                      const newTagIds = formData.tagIds.includes(tag.id)
+                        ? formData.tagIds.filter((id) => id !== tag.id)
+                        : [...formData.tagIds, tag.id];
+                      setFormData((prev) => ({ ...prev, tagIds: newTagIds }));
+                    }}
+                  >
+                    {tag.name}
+                  </TagPill>
+                ))}
               </div>
+            )}
+          </div>
 
-              <div>
-                <label htmlFor="task-desc" className="block text-sm font-bold text-ink mb-1">
-                  Description
-                </label>
-                <textarea
-                  id="task-desc"
-                  value={formData.description}
-                  onChange={(e) => setFormData(prev => ({ ...prev, description: e.target.value }))}
-                  placeholder="Describe what needs to be done..."
-                  rows={3}
-                  className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none resize-y"
-                />
-              </div>
+          <label htmlFor="task-verify" className="flex items-center gap-2 cursor-pointer">
+            <input
+              id="task-verify"
+              type="checkbox"
+              checked={formData.verifyRequired}
+              onChange={(e) =>
+                setFormData((prev) => ({ ...prev, verifyRequired: e.target.checked }))
+              }
+              className="size-4 accent-grape"
+            />
+            <span className="text-sm font-medium text-ink">
+              Require verification on completion
+            </span>
+          </label>
 
-              <div>
-                <label htmlFor="task-points" className="block text-sm font-bold text-ink mb-1">
-                  Points
-                </label>
-                <input
-                  id="task-points"
-                  type="number"
-                  min={0}
-                  value={formData.points ?? ""}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    if (raw === "") {
-                      setFormData(prev => ({ ...prev, points: null }));
-                    } else {
-                      const value = Number(raw);
-                      if (Number.isFinite(value)) setFormData(prev => ({ ...prev, points: value }));
-                    }
-                  }}
-                  placeholder="No points"
-                  className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none"
-                />
-                <p className="mt-1 text-sm text-ink/60">Leave blank for a task worth no points.</p>
-              </div>
+          <ScheduleEditor value={formData.schedule} onChange={handleScheduleChange} />
 
-              <div>
-                <label className="block text-sm font-bold text-ink mb-2">Tags</label>
-                {tags.length === 0 ? (
-                  <p className="text-sm text-ink/60">No tags available.</p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {tags.map(tag => (
-                      <TagPill
-                        key={tag.id}
-                        active={formData.tagIds.includes(tag.id)}
-                        onClick={() => {
-                          const newTagIds = formData.tagIds.includes(tag.id)
-                            ? formData.tagIds.filter(id => id !== tag.id)
-                            : [...formData.tagIds, tag.id];
-                          setFormData(prev => ({ ...prev, tagIds: newTagIds }));
-                        }}
-                      >
-                        {tag.name}
-                      </TagPill>
-                    ))}
-                  </div>
-                )}
-              </div>
+          {editError && (
+            <p role="alert" className="text-sm font-bold text-coral-ink">
+              {editError}
+            </p>
+          )}
 
-              <div className="flex items-center gap-2">
-                <input
-                  id="task-verify"
-                  type="checkbox"
-                  checked={formData.verifyRequired}
-                  onChange={(e) => setFormData(prev => ({ ...prev, verifyRequired: e.target.checked }))}
-                  className="accent-grape"
-                />
-                <label htmlFor="task-verify" className="text-sm font-medium text-ink">
-                  Require verification on completion
-                </label>
-              </div>
-
-              <ScheduleEditor
-                value={formData.schedule}
-                onChange={(schedule) => setFormData(prev => ({ ...prev, schedule }))}
-              />
-            </div>
-
-            <div className="flex gap-3 pt-2">
-              <Button variant="primary" onClick={handleUpdateTask} className="flex-1 justify-center">
-                Update Task
-              </Button>
-              <Button variant="ghost" onClick={() => setShowEditModal(false)}>
-                Cancel
-              </Button>
-            </div>
+          <div className="flex gap-2 pt-2">
+            <Button
+              variant="accent"
+              onClick={handleUpdateTask}
+              disabled={!formData.name.trim() || saving}
+              className="flex-1"
+            >
+              {saving ? "Saving..." : "Update Task"}
+            </Button>
+            <Button variant="ghost" onClick={() => setShowEditModal(false)} disabled={saving}>
+              Cancel
+            </Button>
           </div>
         </div>
-      )}
+      </Modal>
+
+      <ConfirmDialog
+        open={showDeleteConfirm}
+        title="Delete task?"
+        message={`Are you sure you want to delete "${task.name}"?`}
+        confirmLabel="Delete"
+        destructive
+        busy={deleting}
+        onConfirm={() => void handleDeleteTask()}
+        onCancel={() => setShowDeleteConfirm(false)}
+      />
     </PageShell>
   );
 }

@@ -1,12 +1,25 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import Link from "next/link";
-import { PageShell, Card, PageLoader } from "@/components/ui";
-import { TagPill, Button } from "@/components/ui";
+import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { Lock } from "lucide-react";
+import {
+  PageShell,
+  PageHeader,
+  Card,
+  PageLoader,
+  TagPill,
+  Button,
+  Input,
+  Textarea,
+  FormField,
+  EmptyState,
+  useToast,
+} from "@/components/ui";
 import { ScheduleEditor } from "@/components/ScheduleEditor";
 import { error } from "@/lib/logger";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
+import type { Schedule } from "@/lib/schedule";
 
 interface Tag {
   id: string;
@@ -14,35 +27,16 @@ interface Tag {
   color?: string;
 }
 
-interface Schedule {
-  type: "weekly" | "monthly-day" | "monthly-week-pattern";
-  daysOfWeek?: number[];
-  interval?: number;
-  monthDays?: number[];
-  weekOfMonth?: number;
-  dayOfWeek?: number;
-}
-
-async function getHouseholdId(): Promise<string> {
-  const res = await fetch("/api/auth/me", { credentials: "include" });
-  if (!res.ok) throw new Error("Not authenticated");
-  const data = await res.json();
-  if (data.authenticated === false) throw new Error("Not authenticated");
-  if (!data.householdId) throw new Error(data.authenticated ? "No household ID" : "Not authenticated");
-  return data.householdId;
-}
-
-const fetchTags = async () => {
-  const fid = await getHouseholdId();
-  const res = await fetch(`/api/tags?householdId=${fid}`, { credentials: "include" });
-  if (!res.ok) throw new Error("Failed to fetch tags");
-  return await res.json();
-};
-
 export default function NewTaskPage() {
   const authChecked = useAuthRedirect();
+  const router = useRouter();
+  const { showToast } = useToast();
   const [tags, setTags] = useState<Tag[]>([]);
+  const [householdId, setHouseholdId] = useState("");
+  const [canAuthor, setCanAuthor] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [formData, setFormData] = useState<{
     name: string;
     description: string;
@@ -59,23 +53,50 @@ export default function NewTaskPage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") document.title = "Choretle - New Task";
-    Promise.all([fetchTags()]).then(([tagsData]) => {
-      setTags(tagsData || []);
-      setLoading(false);
-    });
+    let cancelled = false;
+    (async () => {
+      try {
+        const authRes = await fetch("/api/auth/me", { credentials: "include" });
+        if (!authRes.ok) throw new Error("Not authenticated");
+        const auth = await authRes.json();
+        const author = Boolean(auth.canAuthor);
+        if (cancelled) return;
+        setCanAuthor(author);
+        if (!author || !auth.householdId) return;
+        setHouseholdId(auth.householdId);
+        const res = await fetch(`/api/tags?householdId=${auth.householdId}`, {
+          credentials: "include",
+        });
+        if (!cancelled && res.ok) {
+          setTags((await res.json()) || []);
+        }
+      } catch (err) {
+        error({ err }, "Load new task page failed");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleScheduleChange = useCallback((schedule: Schedule) => {
+    setFormData((prev) => ({ ...prev, schedule }));
   }, []);
 
   async function handleCreateTask() {
-    if (!formData.name.trim()) return;
+    if (!formData.name.trim() || saving) return;
+    setSaving(true);
+    setFormError(null);
 
     try {
-      const householdId = await getHouseholdId();
-
       const res = await fetch(`/api/tasks?householdId=${householdId}`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: formData.name,
+          name: formData.name.trim(),
           description: formData.description,
           points: formData.points,
           tagIds: formData.tagIds,
@@ -83,58 +104,96 @@ export default function NewTaskPage() {
         }),
       });
 
-      if (!res.ok) throw new Error("Failed to create task");
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to create task");
+      }
 
       const data = await res.json();
-      window.location.href = `/tasks/${data.id}`;
+      showToast("Task created.", "success");
+      router.push(`/tasks/${data.id}`);
     } catch (err) {
-      error({ err: err }, "Create task failed");
-      alert("Failed to create task");
+      error({ err }, "Create task failed");
+      const msg = err instanceof Error ? err.message : "Failed to create task";
+      setFormError(msg);
+      showToast(msg, "error");
+      setSaving(false);
     }
   }
 
-  if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
-  if (loading) return <PageShell><PageLoader label="Loading..." /></PageShell>;
+  if (!authChecked) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Checking authentication..." />
+      </PageShell>
+    );
+  }
+  if (loading) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Loading..." />
+      </PageShell>
+    );
+  }
+  if (canAuthor === false) {
+    return (
+      <PageShell mode="command">
+        <PageHeader title="Create New Task" />
+        <Card variant="command">
+          <EmptyState
+            icon={<Lock className="size-8" />}
+            title="Leader access required"
+            message="Only household leaders can create tasks."
+            action={
+              <Button variant="accent" href="/jobs">
+                Back to Chores
+              </Button>
+            }
+          />
+        </Card>
+      </PageShell>
+    );
+  }
 
   return (
-    <PageShell>
-      <div className="max-w-md mx-auto space-y-6">
-        <h1 className="font-display text-3xl font-bold text-ink">Create New Task</h1>
+    <PageShell mode="command">
+      <div className="max-w-xl mx-auto space-y-6">
+        <PageHeader
+          title="Create New Task"
+          actions={
+            <Button variant="ghost" href="/tasks">
+              Back to Tasks
+            </Button>
+          }
+        />
 
-        <Card accent="coral" className="space-y-4">
-          <div>
-            <label htmlFor="task-name" className="block text-sm font-bold text-ink mb-1">
-              Task Name *
-            </label>
-            <input
+        <Card variant="command" accent="coral" className="space-y-4">
+          <FormField label="Task Name *" htmlFor="task-name">
+            <Input
               id="task-name"
               type="text"
               value={formData.name}
-              onChange={(e) => setFormData(prev => ({ ...prev, name: e.target.value }))}
+              onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
               placeholder="e.g., Clean the kitchen"
-              className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none"
             />
-          </div>
+          </FormField>
 
-          <div>
-            <label htmlFor="task-desc" className="block text-sm font-bold text-ink mb-1">
-              Description
-            </label>
-            <textarea
+          <FormField label="Description" htmlFor="task-desc">
+            <Textarea
               id="task-desc"
               value={formData.description}
-              onChange={(e) => setFormData(prev => ({ ...prev, description: e.target.value }))}
+              onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
               placeholder="Describe what needs to be done..."
               rows={3}
-              className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none resize-y"
             />
-          </div>
+          </FormField>
 
-          <div>
-            <label htmlFor="task-points" className="block text-sm font-bold text-ink mb-1">
-              Points
-            </label>
-            <input
+          <FormField
+            label="Points"
+            htmlFor="task-points"
+            helperText="Leave blank for a task worth no points."
+          >
+            <Input
               id="task-points"
               type="number"
               min={0}
@@ -142,33 +201,31 @@ export default function NewTaskPage() {
               onChange={(e) => {
                 const raw = e.target.value;
                 if (raw === "") {
-                  setFormData(prev => ({ ...prev, points: null }));
+                  setFormData((prev) => ({ ...prev, points: null }));
                 } else {
                   const value = Number(raw);
-                  if (Number.isFinite(value)) setFormData(prev => ({ ...prev, points: value }));
+                  if (Number.isFinite(value)) setFormData((prev) => ({ ...prev, points: value }));
                 }
               }}
               placeholder="No points"
-              className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none"
             />
-            <p className="mt-1 text-sm text-ink/60">Leave blank for a task worth no points.</p>
-          </div>
+          </FormField>
 
-          <div>
-            <label className="block text-sm font-bold text-ink mb-2">Tags</label>
+          <div className="space-y-1.5">
+            <span className="block text-sm font-bold text-ink">Tags</span>
             {tags.length === 0 ? (
-              <p className="text-sm text-ink/60">No tags available.</p>
+              <p className="text-sm text-ink-muted">No tags available.</p>
             ) : (
               <div className="flex flex-wrap gap-2">
-                {tags.map(tag => (
+                {tags.map((tag) => (
                   <TagPill
                     key={tag.id}
                     active={formData.tagIds.includes(tag.id)}
                     onClick={() => {
                       const newTagIds = formData.tagIds.includes(tag.id)
-                        ? formData.tagIds.filter(id => id !== tag.id)
+                        ? formData.tagIds.filter((id) => id !== tag.id)
                         : [...formData.tagIds, tag.id];
-                      setFormData(prev => ({ ...prev, tagIds: newTagIds }));
+                      setFormData((prev) => ({ ...prev, tagIds: newTagIds }));
                     }}
                   >
                     {tag.name}
@@ -178,26 +235,28 @@ export default function NewTaskPage() {
             )}
           </div>
 
-          <ScheduleEditor
-            value={formData.schedule}
-            onChange={(schedule) => setFormData(prev => ({ ...prev, schedule }))}
-          />
+          <ScheduleEditor value={formData.schedule} onChange={handleScheduleChange} />
+
+          {formError && (
+            <p role="alert" className="text-sm font-bold text-coral-ink">
+              {formError}
+            </p>
+          )}
 
           <div className="flex gap-3 pt-2">
-            <Button variant="primary" onClick={handleCreateTask} className="flex-1 justify-center">
-              Create Task
+            <Button
+              variant="accent"
+              onClick={handleCreateTask}
+              disabled={!formData.name.trim() || saving}
+              className="flex-1"
+            >
+              {saving ? "Creating..." : "Create Task"}
             </Button>
-            <Button variant="ghost" onClick={() => window.history.back()}>
+            <Button variant="ghost" href="/tasks" disabled={saving}>
               Cancel
             </Button>
           </div>
         </Card>
-
-        <section className="flex justify-end">
-          <Link href="/tasks" className="px-6 py-2 rounded-full font-bold border-2 border-ink/15 hover:bg-grape/5 hover:border-grape/40 transition-colors text-ink">
-            Back to Tasks
-          </Link>
-        </section>
       </div>
     </PageShell>
   );

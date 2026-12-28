@@ -1,35 +1,45 @@
 import { cn } from "@/lib/utils";
+import { Card } from "./Card";
 
-type Accent = "coral" | "teal" | "sunny" | "grape" | "bubblegum";
+type Accent = "coral" | "teal" | "sunny" | "grape" | "bubblegum" | "accent";
 
 interface StatCardProps {
   icon: React.ReactNode;
   label: string;
   value: string | number;
   accent?: Accent;
+  className?: string;
 }
 
-export function StatCard({ icon, label, value, accent = "coral" }: StatCardProps) {
-  const accentColors = {
-    coral: "bg-coral/15 text-coral",
-    teal: "bg-teal/15 text-teal",
-    sunny: "bg-sunny/15 text-sunny",
-    grape: "bg-grape/15 text-grape",
-    bubblegum: "bg-bubblegum/15 text-bubblegum",
+export function StatCard({ icon, label, value, accent = "coral", className }: StatCardProps) {
+  const accentColors: Record<Accent, string> = {
+    coral: "bg-coral-soft text-coral-ink",
+    teal: "bg-teal-soft text-teal-ink",
+    sunny: "bg-sunny-soft text-sunny-ink",
+    grape: "bg-grape-soft text-grape-ink",
+    bubblegum: "bg-bubblegum-soft text-bubblegum-ink",
+    accent: "bg-accent-soft text-accent-ink",
   };
 
   return (
-    <div className="bg-white rounded-2xl shadow-[0_8px_30px_rgba(59,47,99,0.08)] p-6">
+    <Card className={cn("p-5", className)}>
       <div className="flex items-center gap-4">
-        <div className={cn("rounded-xl w-14 h-14 flex items-center justify-center", accentColors[accent])}>
+        <div
+          className={cn(
+            "rounded-xl w-12 h-12 shrink-0 flex items-center justify-center",
+            accentColors[accent],
+          )}
+        >
           {icon}
         </div>
-        <div>
-          <div className="font-display text-3xl font-bold text-ink">{value}</div>
-          <div className="text-ink/60 text-sm mt-1">{label}</div>
+        <div className="min-w-0">
+          <div className="font-display text-2xl sm:text-3xl font-bold text-ink leading-tight">
+            {value}
+          </div>
+          <div className="text-ink-muted text-sm mt-0.5 truncate">{label}</div>
         </div>
       </div>
-    </div>
+    </Card>
   );
 }
 

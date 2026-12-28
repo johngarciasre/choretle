@@ -15,7 +15,7 @@ export function useAuthRedirect() {
           }
           const data = await res.json().catch(() => null);
           if (!data?.authenticated) {
-            window.location.href = "/auth/signin";
+            window.location.href = data?.picker?.householdId ? "/profiles" : "/auth/signin";
             return;
           }
           setAuthChecked(true);

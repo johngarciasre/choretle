@@ -93,4 +93,13 @@ describe("renderCertificateHtml", () => {
     // One <li> per distinct award, even when the snapshot repeats one.
     expect(html.match(/<li class="award/g)).toHaveLength(2);
   });
+
+  it("uses Choretle AA palette, responsive max-width sheet, and a no-print toolbar button", () => {
+    const html = renderCertificateHtml(data());
+    expect(html).toContain("max-width: 210mm");
+    expect(html).toContain("#FFF8EC");
+    expect(html).toContain("#2D234E");
+    expect(html).toContain("no-print");
+    expect(html).toContain("window.print()");
+  });
 });

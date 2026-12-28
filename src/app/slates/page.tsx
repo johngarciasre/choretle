@@ -1,16 +1,30 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import Link from "next/link";
-import { PageShell, PageHeader, EmptyState, PageLoader, Card, Badge } from "@/components/ui";
-import { TagPill, Button } from "@/components/ui";
+import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  PageShell,
+  PageHeader,
+  EmptyState,
+  PageLoader,
+  Card,
+  Badge,
+  TagPill,
+  Button,
+  Input,
+  FormField,
+  Modal,
+  ConfirmDialog,
+  useToast,
+} from "@/components/ui";
 import { ScheduleEditor } from "@/components/ScheduleEditor";
-import { Trash2, Plus, X, AlertTriangle, ListChecks } from "lucide-react";
+import { Trash2, Plus, AlertTriangle, ListChecks, Settings, ChevronDown } from "lucide-react";
 import { error } from "@/lib/logger";
 import { formatPoints, isNoPoints, shouldShowPointsBadge } from "@/lib/points/display";
 import { ASSIGNMENT_MODES, normaliseAssignmentMode, type AssignmentMode } from "@/lib/slateMode";
 import type { SlateTaskConflict } from "@/lib/slateConflicts";
 import type { ReconcileSummary } from "@/lib/reconcile";
+import type { Schedule } from "@/lib/schedule";
+import { scheduleLabel } from "@/lib/schedule";
 import { useAuthRedirect } from "@/hooks/use-auth-redirect";
 
 interface Task {
@@ -37,15 +51,6 @@ interface Tag {
   color?: string;
 }
 
-interface Schedule {
-  type: "weekly" | "monthly-day" | "monthly-week-pattern";
-  daysOfWeek?: number[];
-  interval?: number;
-  monthDays?: number[];
-  weekOfMonth?: number;
-  dayOfWeek?: number;
-}
-
 interface Slate {
   id: string;
   name: string;
@@ -53,12 +58,21 @@ interface Slate {
   roomLocation?: string;
   frequency: string;
   interval: number;
+  schedule?: string | null;
   isActive: boolean;
   assignmentMode?: AssignmentMode;
   taskCount?: number;
 }
 
-/** P4b-i rule: null = "No points", 0 = hidden, positive = badge. */
+function parseSchedule(raw?: string | null): Schedule | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as Schedule;
+  } catch {
+    return null;
+  }
+}
+
 function TaskPoints({
   points,
   showPoints,
@@ -70,7 +84,7 @@ function TaskPoints({
 }) {
   if (!showPoints) return null;
   if (isNoPoints(points)) {
-    return <span className={`text-xs text-ink/60 ${className ?? ""}`}>{formatPoints(points)}</span>;
+    return <span className={`text-xs text-ink-muted ${className ?? ""}`}>{formatPoints(points)}</span>;
   }
   if (!shouldShowPointsBadge(points)) return null;
   return (
@@ -80,153 +94,211 @@ function TaskPoints({
   );
 }
 
-async function getHouseholdId(): Promise<string> {
-  const res = await fetch("/api/auth/me", { credentials: "include" });
-  if (!res.ok) throw new Error("Not authenticated");
-  const data = await res.json();
-  if (data.authenticated === false) throw new Error("Not authenticated");
-  if (!data.householdId) throw new Error(data.authenticated ? "No household ID" : "Not authenticated");
-  return data.householdId;
-}
-
-const fetchSlates = async () => {
-  const fid = await getHouseholdId();
-  const res = await fetch(`/api/slates?householdId=${fid}`, { credentials: "include" });
-  if (!res.ok) throw new Error("Failed to fetch slates");
-  return await res.json();
-};
-
-const fetchTasks = async () => {
-  const fid = await getHouseholdId();
-  const res = await fetch(`/api/tasks?householdId=${fid}`, { credentials: "include" });
-  if (!res.ok) throw new Error("Failed to fetch tasks");
-  return await res.json();
-};
-
-const fetchTags = async () => {
-  const fid = await getHouseholdId();
-  const res = await fetch(`/api/tags?householdId=${fid}`, { credentials: "include" });
-  if (!res.ok) throw new Error("Failed to fetch tags");
-  return await res.json();
-};
-
 export default function SlatesPage() {
   const authChecked = useAuthRedirect();
+  const { showToast } = useToast();
   const [slates, setSlates] = useState<Slate[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
+  const [householdId, setHouseholdId] = useState("");
+  const [canAuthor, setCanAuthor] = useState(true);
   const [loading, setLoading] = useState(true);
-  const [notAuthenticated, setNotAuthenticated] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [showPoints, setShowPoints] = useState(true);
 
+  // Create modal state
+  const [showCreateModal, setShowCreateModal] = useState(false);
   const [newSlateName, setNewSlateName] = useState("");
   const [newSlateSchedule, setNewSlateSchedule] = useState<Schedule | null>(null);
   const [newSlateMode, setNewSlateMode] = useState<AssignmentMode>("rotate");
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
+  // Edit settings modal state
+  const [editingSlate, setEditingSlate] = useState<Slate | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editSchedule, setEditSchedule] = useState<Schedule | null>(null);
+  const [editMode, setEditMode] = useState<AssignmentMode>("rotate");
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+
+  // Delete confirm state
+  const [deleteTarget, setDeleteTarget] = useState<Slate | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Builder state
   const [buildingSlateId, setBuildingSlateId] = useState<string | null>(null);
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [showPoints, setShowPoints] = useState(true);
-
   const [buildingSlateExplicitTaskIds, setBuildingSlateExplicitTaskIds] = useState<string[]>([]);
   const [buildingSlateAutoIncludeTagIds, setBuildingSlateAutoIncludeTagIds] = useState<string[]>([]);
-  // Per-task points overrides (`null` inherits the task, `0` is explicit zero).
   const [buildingSlateOverrides, setBuildingSlateOverrides] = useState<Record<string, number | null>>({});
   const [dirtyOverrideTaskIds, setDirtyOverrideTaskIds] = useState<string[]>([]);
   const [buildingSlateTaskInfo, setBuildingSlateTaskInfo] = useState<Record<string, SlateTaskInfo>>({});
-  // Per-(slate task, user) adjustments, keyed `slateTaskId|userId`.
   const [buildingSlateAdjustments, setBuildingSlateAdjustments] = useState<Record<string, number | null>>({});
   const [dirtyAdjustmentKeys, setDirtyAdjustmentKeys] = useState<string[]>([]);
   const [buildingSlateCast, setBuildingSlateCast] = useState<CastMember[]>([]);
-  // Same-day duplicate warning (D24): shown inline, never blocks the save.
   const [slateConflicts, setSlateConflicts] = useState<SlateTaskConflict[]>([]);
   const [conflictsCheckedOn, setConflictsCheckedOn] = useState<string | null>(null);
   const [reconcileFailed, setReconcileFailed] = useState(false);
-  // What the save did to today's list (P6, §8): also inline, also a confirmation.
   const [slateReconcile, setSlateReconcile] = useState<ReconcileSummary | null>(null);
-
-  // Slate builder search/filter state
+  const [savingBuilder, setSavingBuilder] = useState(false);
 
   const dataLoadedRef = useRef(false);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const authRes = await fetch("/api/auth/me", { credentials: "include" });
+      if (!authRes.ok) throw new Error("Not authenticated");
+      const auth = await authRes.json();
+      if (!auth.householdId) throw new Error("No household ID");
+      setHouseholdId(auth.householdId);
+      setCanAuthor(Boolean(auth.canAuthor));
+      setShowPoints(Boolean(auth.pointsEnabled));
+
+      const fid = auth.householdId;
+      const [slatesRes, tasksRes, tagsRes] = await Promise.all([
+        fetch(`/api/slates?householdId=${fid}`, { credentials: "include" }),
+        fetch(`/api/tasks?householdId=${fid}`, { credentials: "include" }),
+        fetch(`/api/tags?householdId=${fid}`, { credentials: "include" }),
+      ]);
+      if (!slatesRes.ok || !tasksRes.ok || !tagsRes.ok) {
+        throw new Error("Failed to load slates");
+      }
+      setSlates((await slatesRes.json()) || []);
+      setTasks((await tasksRes.json()) || []);
+      setTags((await tagsRes.json()) || []);
+    } catch (err) {
+      error({ err }, "Load slates failed");
+      setLoadError(err instanceof Error ? err.message : "Failed to load slates");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!authChecked) return;
     if (dataLoadedRef.current) return;
     dataLoadedRef.current = true;
     if (typeof window !== "undefined") document.title = "Choretle - Slates";
-    fetch("/api/auth/me", { credentials: "include" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((auth) => {
-        if (auth) setShowPoints(Boolean(auth.pointsEnabled));
-      })
-      .catch(() => {});
-    Promise.all([fetchSlates(), fetchTasks(), fetchTags()]).then(([slates, tasks, tags]) => {
-      if (!slates || !tasks || !tags) {
-        setNotAuthenticated(true);
-        return;
-      }
-      setSlates(slates);
-      setTasks(tasks);
-      setTags(tags);
-      setLoading(false);
-    }).catch(() => {
-      setNotAuthenticated(true);
-    });
-  }, [authChecked]);
+    void loadAll();
+  }, [authChecked, loadAll]);
+
+  const handleNewScheduleChange = useCallback((schedule: Schedule) => {
+    setNewSlateSchedule(schedule);
+  }, []);
+
+  const handleEditScheduleChange = useCallback((schedule: Schedule) => {
+    setEditSchedule(schedule);
+  }, []);
 
   async function handleCreateSlate() {
-    if (!newSlateName.trim()) return;
+    if (!newSlateName.trim() || creating) return;
+    setCreating(true);
+    setCreateError(null);
 
     try {
-      const fid = await getHouseholdId();
-      const res = await fetch(`/api/slates?householdId=${fid}`, {
+      const res = await fetch(`/api/slates?householdId=${householdId}`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: newSlateName,
+          name: newSlateName.trim(),
           schedule: newSlateSchedule,
           assignmentMode: newSlateMode,
         }),
-        credentials: "include",
       });
 
-      if (!res.ok) throw new Error("Failed to create slate");
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || "Failed to create slate");
+      }
 
       const data = await res.json();
-      setSlates(prev => [...prev, data]);
+      setSlates((prev) => [...prev, data]);
       setNewSlateName("");
+      setNewSlateSchedule(null);
       setNewSlateMode("rotate");
+      setShowCreateModal(false);
+      showToast("Slate created.", "success");
     } catch (err) {
-      error({ err: err }, "Create slate failed");
-      alert("Failed to create slate");
+      error({ err }, "Create slate failed");
+      setCreateError(err instanceof Error ? err.message : "Failed to create slate");
+    } finally {
+      setCreating(false);
     }
   }
 
-  async function handleDeleteSlate(slateId: string, slateName: string) {
-    if (!confirm(`Are you sure you want to delete "${slateName}"? This will also remove all associated rotations and task assignments.`)) {
-      return;
-    }
+  function openEditSettings(slate: Slate) {
+    setEditingSlate(slate);
+    setEditName(slate.name);
+    setEditSchedule(parseSchedule(slate.schedule));
+    setEditMode(normaliseAssignmentMode(slate.assignmentMode));
+    setSettingsError(null);
+  }
+
+  async function handleSaveSettings() {
+    if (!editingSlate || !editName.trim() || savingSettings) return;
+    setSavingSettings(true);
+    setSettingsError(null);
 
     try {
-      const res = await fetch(`/api/slates/${slateId}`, {
+      const res = await fetch(`/api/slates/${editingSlate.id}`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: editName.trim(),
+          schedule: editSchedule ?? undefined,
+          assignmentMode: editMode,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || "Failed to update slate");
+      }
+      const updated = await res.json();
+      setSlates((prev) =>
+        prev.map((s) => (s.id === editingSlate.id ? { ...s, ...updated } : s)),
+      );
+      setEditingSlate(null);
+      showToast("Slate settings updated.", "success");
+    } catch (err) {
+      error({ err }, "Update slate settings failed");
+      setSettingsError(err instanceof Error ? err.message : "Failed to update slate");
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  async function handleConfirmDeleteSlate() {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+
+    try {
+      const res = await fetch(`/api/slates/${deleteTarget.id}`, {
         method: "DELETE",
         credentials: "include",
       });
-
       if (!res.ok) throw new Error("Failed to delete slate");
-
-      setSlates(prev => prev.filter(s => s.id !== slateId));
+      setSlates((prev) => prev.filter((s) => s.id !== deleteTarget.id));
+      showToast("Slate deleted.", "info");
+      setDeleteTarget(null);
     } catch (err) {
-      error({ err: err }, "Delete slate failed");
-      alert("Failed to delete slate");
+      error({ err }, "Delete slate failed");
+      showToast("Failed to delete slate.", "error");
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   }
 
   async function handleStartBuilding(slateId: string) {
     try {
-      const fid = await getHouseholdId();
       const [tasksRes, adjustmentsRes, rotationsRes] = await Promise.all([
-        fetch(`/api/slates/${slateId}/tasks?householdId=${fid}`, { credentials: "include" }),
-        fetch(`/api/slates/${slateId}/adjustments?householdId=${fid}`, { credentials: "include" }),
-        fetch(`/api/rotations?householdId=${fid}&slateId=${slateId}`, { credentials: "include" }),
+        fetch(`/api/slates/${slateId}/tasks?householdId=${householdId}`, { credentials: "include" }),
+        fetch(`/api/slates/${slateId}/adjustments?householdId=${householdId}`, { credentials: "include" }),
+        fetch(`/api/rotations?householdId=${householdId}&slateId=${slateId}`, { credentials: "include" }),
       ]);
       if (!tasksRes.ok) throw new Error("Failed to fetch slate tasks");
       const data = await tasksRes.json();
@@ -274,13 +346,14 @@ export default function SlatesPage() {
       setDirtyAdjustmentKeys([]);
       setBuildingSlateCast(cast);
     } catch (err) {
-      error({ err: err }, "Start building failed");
-      alert("Failed to load slate for editing");
+      error({ err }, "Start building failed");
+      showToast("Failed to load slate for editing.", "error");
     }
   }
 
   async function handleSaveSlate() {
-    if (!buildingSlateId) return;
+    if (!buildingSlateId || savingBuilder) return;
+    setSavingBuilder(true);
 
     try {
       const body: {
@@ -292,8 +365,6 @@ export default function SlatesPage() {
         autoIncludeTagIds: buildingSlateAutoIncludeTagIds,
       };
 
-      // Only the rows the leader touched: an untouched override must keep its
-      // stored value (the route leaves an unnamed key alone).
       if (dirtyOverrideTaskIds.length > 0) {
         const pointsOverrides: Record<string, number | null> = {};
         for (const taskId of dirtyOverrideTaskIds) {
@@ -306,22 +377,20 @@ export default function SlatesPage() {
 
       const res = await fetch(`/api/slates/${buildingSlateId}/tasks`, {
         method: "PUT",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-        credentials: "include",
       });
 
       if (!res.ok) {
         const respBody = await res.text().catch(() => "");
         error({ status: res.status, body: respBody }, "Save slate failed");
-        alert(`Failed to save slate (${res.status}): ${respBody || "Unknown error"}`);
+        showToast(`Failed to save slate (${res.status}).`, "error");
         return;
       }
 
       setDirtyOverrideTaskIds([]);
 
-      // Adjustments are a separate resource; send only what changed. Rows for
-      // tasks added in this edit do not exist yet and so have no adjustment.
       if (dirtyAdjustmentKeys.length > 0) {
         const adjustments = dirtyAdjustmentKeys.map((key) => {
           const [slateTaskId, userId] = key.split("|");
@@ -329,14 +398,13 @@ export default function SlatesPage() {
         });
         const adjustmentsRes = await fetch(`/api/slates/${buildingSlateId}/adjustments`, {
           method: "PUT",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ adjustments }),
-          credentials: "include",
         });
         if (!adjustmentsRes.ok) {
-          const respBody = await adjustmentsRes.text().catch(() => "");
-          error({ status: adjustmentsRes.status, body: respBody }, "Save adjustments failed");
-          alert(`Slate saved, but points adjustments failed (${adjustmentsRes.status}): ${respBody || "Unknown error"}`);
+          error({ status: adjustmentsRes.status }, "Save adjustments failed");
+          showToast("Slate saved, but points adjustments failed.", "error");
           return;
         }
         setDirtyAdjustmentKeys([]);
@@ -346,26 +414,17 @@ export default function SlatesPage() {
       const conflicts: SlateTaskConflict[] = Array.isArray(saved?.conflicts) ? saved.conflicts : [];
       setSlateConflicts(conflicts);
       setConflictsCheckedOn(saved?.checkedOn ?? null);
-      // `null` means today's list could not be converged. Nothing else closes
-      // that gap — the tick and "Generate now" never top up an existing list —
-      // so the save must not read as "and the day is current".
       const failed = saved?.reconcile == null;
       setReconcileFailed(failed);
-
-      // The save already reached today's list (§8). Say what it changed, and keep
-      // the builder open long enough to read it — a warning is not a reason to
-      // throw the leader's work away, and neither is a confirmation.
       const summary: ReconcileSummary | null = saved?.reconcile ?? null;
       setSlateReconcile(summary);
-      // Stay open when there is something to read: a warning, a confirmation, or
-      // the failure line (a closed panel is how "saved" silently meant "stale").
-      if (conflicts.length === 0 && !failed && !reconciledSomething(summary)) setBuildingSlateId(null);
-      fetchTasks();
-      // A task added in this save now has a slate_tasks row; refresh the map so
-      // the adjustment controls stop saying "Save the slate once...".
+      showToast("Slate saved.", "success");
+      if (conflicts.length === 0 && !failed && !reconciledSomething(summary)) {
+        setBuildingSlateId(null);
+      }
+
       try {
-        const fid = await getHouseholdId();
-        const infoRes = await fetch(`/api/slates/${buildingSlateId}/tasks?householdId=${fid}`, {
+        const infoRes = await fetch(`/api/slates/${buildingSlateId}/tasks?householdId=${householdId}`, {
           credentials: "include",
         });
         if (infoRes.ok) {
@@ -377,21 +436,72 @@ export default function SlatesPage() {
           setBuildingSlateTaskInfo(taskInfo);
         }
       } catch {
-        // The save already succeeded; the map refreshes on reopen regardless.
+        // Refreshes on reopen.
       }
     } catch (err) {
       error({ err: String(err) }, "Save slate failed");
-      alert(`Failed to save slate configuration: ${String(err)}`);
+      showToast("Failed to save slate configuration.", "error");
+    } finally {
+      setSavingBuilder(false);
     }
   }
 
-  if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
-  if (loading) return <PageShell><PageLoader label="Loading slates..." /></PageShell>;
+  if (!authChecked) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Checking authentication..." />
+      </PageShell>
+    );
+  }
+  if (loading) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Loading slates..." />
+      </PageShell>
+    );
+  }
+  if (loadError) {
+    return (
+      <PageShell mode="command">
+        <PageHeader title="Slates" />
+        <Card variant="command">
+          <EmptyState
+            icon={<AlertTriangle size={32} />}
+            title="Couldn't load slates"
+            message={loadError}
+            action={
+              <Button variant="accent" onClick={() => void loadAll()}>
+                Try again
+              </Button>
+            }
+          />
+        </Card>
+      </PageShell>
+    );
+  }
+
+  const buildingSlate = slates.find((s) => s.id === buildingSlateId) ?? null;
 
   if (buildingSlateId) {
     return (
-      <PageShell>
-        <SlateBuilderPage
+      <PageShell mode="command">
+        <PageHeader
+          title={buildingSlate ? `Configure ${buildingSlate.name}` : "Configure Slate"}
+          subtitle="Pick explicit tasks, optional tag rules, and per-person point adjustments."
+          actions={
+            buildingSlate && canAuthor ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<Settings size={16} />}
+                onClick={() => openEditSettings(buildingSlate)}
+              >
+                Edit settings
+              </Button>
+            ) : undefined
+          }
+        />
+        <SlateBuilderPanel
           tasks={tasks}
           tags={tags}
           explicitTaskIds={buildingSlateExplicitTaskIds}
@@ -401,6 +511,7 @@ export default function SlatesPage() {
           adjustments={buildingSlateAdjustments}
           adjustmentCast={buildingSlateCast}
           showPoints={showPoints}
+          saving={savingBuilder}
           onChangePointsOverride={(taskId, value) => {
             setBuildingSlateOverrides((prev) => ({ ...prev, [taskId]: value }));
             setDirtyOverrideTaskIds((prev) => (prev.includes(taskId) ? prev : [...prev, taskId]));
@@ -411,13 +522,13 @@ export default function SlatesPage() {
             setDirtyAdjustmentKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
           }}
           onToggleTask={(taskId) =>
-            setBuildingSlateExplicitTaskIds(prev =>
-              prev.includes(taskId) ? prev.filter(id => id !== taskId) : [...prev, taskId]
+            setBuildingSlateExplicitTaskIds((prev) =>
+              prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId],
             )
           }
           onToggleTag={(tagId) =>
-            setBuildingSlateAutoIncludeTagIds(prev =>
-              prev.includes(tagId) ? prev.filter(id => id !== tagId) : [...prev, tagId]
+            setBuildingSlateAutoIncludeTagIds((prev) =>
+              prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId],
             )
           }
           conflicts={slateConflicts}
@@ -433,177 +544,299 @@ export default function SlatesPage() {
             setDirtyAdjustmentKeys([]);
           }}
         />
+        {editingSlate && (
+          <Modal
+            open={Boolean(editingSlate)}
+            onClose={() => setEditingSlate(null)}
+            title="Edit Slate Settings"
+          >
+            <SlateSettingsForm
+              name={editName}
+              setName={setEditName}
+              schedule={editSchedule}
+              onScheduleChange={handleEditScheduleChange}
+              mode={editMode}
+              setMode={setEditMode}
+              error={settingsError}
+              busy={savingSettings}
+              submitLabel="Save Settings"
+              onSubmit={handleSaveSettings}
+              onCancel={() => setEditingSlate(null)}
+            />
+          </Modal>
+        )}
       </PageShell>
     );
   }
 
   return (
-    <PageShell>
-      {notAuthenticated ? (
-        <main className="flex items-center justify-center min-h-[60vh]">
-          <Card accent="coral" className="w-full max-w-md p-8 space-y-4">
-            <h1 className="font-display text-2xl font-bold text-center text-ink">Not Signed In</h1>
-            <p className="text-sm text-ink/60 text-center">
-              You need to sign in to view slates. Please sign up or sign in first.
-            </p>
-            <div className="text-center mt-4">
-              <Link href="/auth/signin">
-                <Button variant="primary" size="lg" className="w-full">Sign In / Sign Up</Button>
-              </Link>
-            </div>
-          </Card>
-        </main>
-      ) : loading ? (
-        <PageLoader />
-      ) : (
-        <>
-          <PageHeader title="Slates" subtitle="Create and configure chore slates with tasks and tags" />
+    <PageShell mode="command">
+      <PageHeader
+        title="Slates"
+        subtitle="Create and configure chore slates with tasks, schedules, and assignment rules."
+        actions={
+          canAuthor ? (
+            <Button
+              variant="accent"
+              icon={<Plus size={16} />}
+              onClick={() => {
+                setCreateError(null);
+                setShowCreateModal(true);
+              }}
+            >
+              New Slate
+            </Button>
+          ) : undefined
+        }
+      />
 
-          <main className="space-y-8">
-        {/* Create Slate */}
-        <section>
-          <Card accent="coral" className="p-6 space-y-4">
-            <h2 className="font-display text-xl font-bold text-ink mb-2">Create New Slate</h2>
-            {slates.length === 0 && (
-              <p className="text-sm text-ink/60">Click the + button below to create your first slate.</p>
-            )}
-          </Card>
-        </section>
-
-        {/* Slates List */}
-        <section>
-          <h2 className="font-display text-xl font-bold text-ink mb-4">Your Slates ({slates.length})</h2>
-          {slates.length === 0 ? (
-            <EmptyState icon={<span className="text-2xl">📋</span>} title="No slates yet" message="Create a slate to organize your chores!" />
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {slates.map(slate => (
-                <Card key={slate.id} accent="sunny" className="p-6 space-y-4 relative group">
-                  <button
-                    onClick={() => handleDeleteSlate(slate.id, slate.name)}
-                    className="absolute top-3 right-3 text-ink/20 hover:text-coral transition opacity-0 group-hover:opacity-100"
-                    title={`Delete ${slate.name}`}
-                    aria-label={`Delete slate: ${slate.name}`}
+      <section className="space-y-4">
+        <h2 className="font-display text-lg font-bold text-ink">
+          Your Slates ({slates.length})
+        </h2>
+        {slates.length === 0 ? (
+          <Card variant="command">
+            <EmptyState
+              icon={<span className="text-2xl">📋</span>}
+              title="No slates yet"
+              message="Create a slate to organize recurring chores!"
+              action={
+                canAuthor ? (
+                  <Button
+                    variant="accent"
+                    icon={<Plus size={16} />}
+                    onClick={() => {
+                      setCreateError(null);
+                      setShowCreateModal(true);
+                    }}
                   >
-                    <Trash2 size={16} />
-                  </button>
+                    New Slate
+                  </Button>
+                ) : undefined
+              }
+            />
+          </Card>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {slates.map((slate) => {
+              const sched = parseSchedule(slate.schedule);
+              return (
+                <Card key={slate.id} variant="command" accent="sunny" className="p-5 flex flex-col gap-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="font-display text-lg font-bold text-ink truncate">
+                        {slate.name}
+                      </h3>
+                      {slate.description && (
+                        <p className="text-sm text-ink-muted mt-0.5 line-clamp-2">
+                          {slate.description}
+                        </p>
+                      )}
+                    </div>
+                    {canAuthor && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(slate)}
+                        className="size-9 shrink-0 rounded-lg inline-flex items-center justify-center text-ink-muted hover:text-coral-ink hover:bg-coral-soft transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape"
+                        title={`Delete ${slate.name}`}
+                        aria-label={`Delete slate: ${slate.name}`}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    )}
+                  </div>
 
-                  <h3 className="font-display text-xl font-bold text-ink pr-4">{slate.name}</h3>
-                  {slate.description && (
-                    <p className="text-sm text-ink/60 mb-2">{slate.description}</p>
-                  )}
-                  <div className="flex items-center gap-2">
-                    <Badge status="neutral" className="text-xs px-2 py-0.5">{slate.frequency}</Badge>
-                    <Badge status="points" className="text-xs px-2 py-0.5">Every {slate.interval} day{slate.interval > 1 ? "s" : ""}</Badge>
-                    <Badge status="neutral" className="text-xs px-2 py-0.5">
-                      {ASSIGNMENT_MODES.find(m => m.value === normaliseAssignmentMode(slate.assignmentMode))?.label}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge status="neutral">
+                      {sched ? scheduleLabel(sched) : `${slate.frequency} · every ${slate.interval}d`}
+                    </Badge>
+                    <Badge status="info">
+                      {ASSIGNMENT_MODES.find(
+                        (m) => m.value === normaliseAssignmentMode(slate.assignmentMode),
+                      )?.label}
                     </Badge>
                   </div>
-                  <Button variant="primary" onClick={() => handleStartBuilding(slate.id)}>
-                    Configure Tasks &amp; Tags
-                  </Button>
+
+                  <div className="mt-auto pt-2 flex flex-wrap gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => handleStartBuilding(slate.id)}
+                    >
+                      Configure Tasks &amp; Tags
+                    </Button>
+                    {canAuthor && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<Settings size={14} />}
+                        onClick={() => openEditSettings(slate)}
+                      >
+                        Edit settings
+                      </Button>
+                    )}
+                  </div>
                 </Card>
-              ))}
-            </div>
-          )}
-        </section>
-      </main>
-
-      {/* FAB: Create Slate */}
-      <button
-        onClick={() => setShowCreateModal(true)}
-        className="fixed right-4 sm:right-8 bottom-8 z-30 flex items-center justify-center w-9 h-9 rounded-full bg-coral text-white shadow-lg shadow-coral/30 hover:-translate-y-0.5 hover:brightness-105 transition-all active:translate-y-0"
-        aria-label="Create new slate"
-      >
-        <Plus size={20} />
-      </button>
-
-      {/* Create Slate Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center px-4">
-          <div className="bg-white rounded-2xl shadow-lg max-w-sm w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display text-xl font-bold text-ink">Create New Slate</h3>
-              <button onClick={() => setShowCreateModal(false)} className="text-ink/40 hover:text-ink transition">
-                <X size={20} />
-              </button>
-            </div>
-
-            <div>
-              <label htmlFor="slate-name" className="block text-sm font-bold text-ink mb-1">
-                Slate Name *
-              </label>
-              <input
-                id="slate-name"
-                type="text"
-                value={newSlateName}
-                onChange={(e) => setNewSlateName(e.target.value)}
-                placeholder="e.g., Kitchen Cleaning"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    handleCreateSlate();
-                    setShowCreateModal(false);
-                  }
-                }}
-                className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none"
-                autoFocus
-              />
-            </div>
-
-            <ScheduleEditor
-              value={newSlateSchedule}
-              onChange={(schedule) => setNewSlateSchedule(schedule)}
-              className="pt-2"
-            />
-
-            {/* How the slate hands out its work (D19). One mode per slate. */}
-            <fieldset className="pt-2">
-              <legend className="block text-sm font-bold text-ink mb-1">Who does it?</legend>
-              <div className="space-y-2">
-                {ASSIGNMENT_MODES.map((mode) => (
-                  <label
-                    key={mode.value}
-                    className={`flex items-start gap-2 p-2.5 rounded-xl border-2 cursor-pointer transition ${
-                      newSlateMode === mode.value
-                        ? "border-grape bg-grape/5"
-                        : "border-ink/10 hover:border-grape/40"
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="slate-assignment-mode"
-                      value={mode.value}
-                      checked={newSlateMode === mode.value}
-                      onChange={() => setNewSlateMode(mode.value)}
-                      className="mt-1 accent-grape"
-                    />
-                    <span>
-                      <span className="block text-sm font-bold text-ink">{mode.label}</span>
-                      <span className="block text-xs text-ink/60">{mode.description}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-
-            <div className="flex gap-3 pt-2">
-              <Button variant="primary" onClick={() => { handleCreateSlate(); setShowCreateModal(false); }} className="flex-1 justify-center">
-                Create Slate
-              </Button>
-              <Button variant="ghost" onClick={() => setShowCreateModal(false)}>
-                Cancel
-              </Button>
-            </div>
+              );
+            })}
           </div>
-        </div>
-      )}
-          </>
         )}
+      </section>
+
+      <Modal
+        open={showCreateModal}
+        onClose={() => setShowCreateModal(false)}
+        title="Create New Slate"
+      >
+        <SlateSettingsForm
+          name={newSlateName}
+          setName={setNewSlateName}
+          schedule={newSlateSchedule}
+          onScheduleChange={handleNewScheduleChange}
+          mode={newSlateMode}
+          setMode={setNewSlateMode}
+          error={createError}
+          busy={creating}
+          submitLabel="Create Slate"
+          onSubmit={handleCreateSlate}
+          onCancel={() => setShowCreateModal(false)}
+        />
+      </Modal>
+
+      <Modal
+        open={Boolean(editingSlate)}
+        onClose={() => setEditingSlate(null)}
+        title="Edit Slate Settings"
+      >
+        <SlateSettingsForm
+          name={editName}
+          setName={setEditName}
+          schedule={editSchedule}
+          onScheduleChange={handleEditScheduleChange}
+          mode={editMode}
+          setMode={setEditMode}
+          error={settingsError}
+          busy={savingSettings}
+          submitLabel="Save Settings"
+          onSubmit={handleSaveSettings}
+          onCancel={() => setEditingSlate(null)}
+        />
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete slate?"
+        message={
+          deleteTarget
+            ? `Are you sure you want to delete "${deleteTarget.name}"? This removes associated rotations and task assignments.`
+            : ""
+        }
+        confirmLabel="Delete"
+        destructive
+        busy={deleting}
+        onConfirm={() => void handleConfirmDeleteSlate()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </PageShell>
   );
 }
 
-/** "Tuesday" from a `YYYY-MM-DD` key, without trusting the browser's timezone. */
+function SlateSettingsForm({
+  name,
+  setName,
+  schedule,
+  onScheduleChange,
+  mode,
+  setMode,
+  error: formError,
+  busy,
+  submitLabel,
+  onSubmit,
+  onCancel,
+}: {
+  name: string;
+  setName: (v: string) => void;
+  schedule: Schedule | null;
+  onScheduleChange: (s: Schedule) => void;
+  mode: AssignmentMode;
+  setMode: (m: AssignmentMode) => void;
+  error: string | null;
+  busy: boolean;
+  submitLabel: string;
+  onSubmit: () => void | Promise<void>;
+  onCancel: () => void;
+}) {
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void onSubmit();
+      }}
+      className="space-y-4"
+    >
+      <FormField label="Slate Name *" htmlFor="slate-name-input">
+        <Input
+          id="slate-name-input"
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="e.g., Kitchen Cleaning"
+          required
+        />
+      </FormField>
+
+      <ScheduleEditor value={schedule} onChange={onScheduleChange} />
+
+      <fieldset className="space-y-2">
+        <legend className="block text-sm font-bold text-ink mb-1">Who does it?</legend>
+        {ASSIGNMENT_MODES.map((opt) => (
+          <label
+            key={opt.value}
+            className={`flex items-start gap-2.5 p-2.5 rounded-xl border-2 cursor-pointer transition ${
+              mode === opt.value
+                ? "border-grape bg-grape-soft/60"
+                : "border-ink/12 hover:border-grape/40"
+            }`}
+          >
+            <input
+              type="radio"
+              name="slate-assignment-mode"
+              value={opt.value}
+              checked={mode === opt.value}
+              onChange={() => setMode(opt.value)}
+              className="mt-1 accent-grape"
+            />
+            <span>
+              <span className="block text-sm font-bold text-ink">{opt.label}</span>
+              <span className="block text-xs text-ink-muted">{opt.description}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      {formError && (
+        <p role="alert" className="text-sm font-bold text-coral-ink">
+          {formError}
+        </p>
+      )}
+
+      <div className="flex gap-2 pt-2">
+        <Button
+          type="submit"
+          variant="accent"
+          disabled={!name.trim() || busy}
+          className="flex-1"
+        >
+          {busy ? "Saving..." : submitLabel}
+        </Button>
+        <Button variant="ghost" onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function weekdayNameOf(localDate: string | null): string | null {
   if (!localDate) return null;
   const parsed = new Date(`${localDate}T12:00:00`);
@@ -611,19 +844,11 @@ function weekdayNameOf(localDate: string | null): string | null {
   return parsed.toLocaleDateString(undefined, { weekday: "long" });
 }
 
-/** Did reconcile change anything about today's list? */
 function reconciledSomething(summary: ReconcileSummary | null): boolean {
   if (!summary) return false;
   return summary.added + summary.updated + summary.removed + summary.lost > 0;
 }
 
-/**
- * "2 chores added, 1 removed": what this save did to today's list.
- *
- * A chore the leader has already touched is left where it is (a comment, a photo
- * or any status but `todo` is enough), so "retired" is always work somebody had
- * already started rather than an edit quietly deleting it.
- */
 function describeReconcile(summary: ReconcileSummary): string {
   const chore = (count: number) => `${count} chore${count === 1 ? "" : "s"}`;
   const parts: string[] = [];
@@ -634,7 +859,7 @@ function describeReconcile(summary: ReconcileSummary): string {
   return parts.join(", ");
 }
 
-function SlateBuilderPage({
+function SlateBuilderPanel({
   tasks,
   tags,
   explicitTaskIds,
@@ -644,6 +869,7 @@ function SlateBuilderPage({
   adjustments,
   adjustmentCast,
   showPoints,
+  saving,
   conflicts,
   conflictsCheckedOn,
   reconcile,
@@ -664,6 +890,7 @@ function SlateBuilderPage({
   adjustments: Record<string, number | null>;
   adjustmentCast: CastMember[];
   showPoints: boolean;
+  saving: boolean;
   conflicts: SlateTaskConflict[];
   conflictsCheckedOn: string | null;
   reconcileFailed: boolean;
@@ -675,386 +902,316 @@ function SlateBuilderPage({
   onSave: () => void;
   onCancel: () => void;
 }) {
-  const [selectedTasks, setSelectedTasks] = useState<Task[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
-
-  useEffect(() => {
-    setSelectedTasks(tasks.filter(t => explicitTaskIds.includes(t.id)));
-  }, [tasks, explicitTaskIds]);
-
-  // Filter available (unselected) tasks by search query
-  const availableTasks = tasks.filter(task => {
-    const isSelected = explicitTaskIds.includes(task.id);
-    const matchesSearch = !searchQuery || task.name.toLowerCase().includes(searchQuery.toLowerCase());
-    return !isSelected && matchesSearch;
-  });
-
-  // Filter selected tasks by search query
-  const filteredSelectedTasks = selectedTasks.filter(task => {
-    if (!searchQuery) return true;
-    return task.name.toLowerCase().includes(searchQuery.toLowerCase());
-  });
-
-  const getTagMatchedTasks = () => {
-    if (autoIncludeTagIds.length === 0) return new Set<string>();
-
-    const matchedTaskIds = new Set<string>();
-    for (const tagId of autoIncludeTagIds) {
-      const tag = tags.find(t => t.id === tagId);
-      if (tag) {
-        tasks.forEach(task => {
-          if (task.tagIds && task.tagIds.includes(tagId)) {
-            matchedTaskIds.add(task.id);
-          }
-        });
-      }
-    }
-    return matchedTaskIds;
-  };
-
-  const getEffectiveTasks = () => {
-    const allIds = new Set(explicitTaskIds);
-    for (const task of selectedTasks) {
-      allIds.add(task.id);
-    }
-
-    const tagMatched = getTagMatchedTasks();
-    for (const taskId of tagMatched) {
-      allIds.add(taskId);
-    }
-
-    return tasks.filter(t => allIds.has(t.id));
-  };
-
-  if (!tasks.length && !tags.length) {
-    return (
-      <PageShell>
-        <div className="min-h-screen bg-cream flex items-center justify-center p-8">
-          <EmptyState icon={<span className="text-2xl">📋</span>} title="No tasks or tags available" message="Create some tasks and tags first before configuring slates." />
-        </div>
-      </PageShell>
-    );
-  }
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
 
   if (!tasks.length) {
     return (
-      <PageShell>
-        <div className="min-h-screen bg-cream flex items-center justify-center p-8">
-          <EmptyState icon={<span className="text-2xl">📋</span>} title="No tasks available" message="Create some tasks first before configuring slates. Go to the Tasks page to add tasks." />
-        </div>
-      </PageShell>
+      <Card variant="command">
+        <EmptyState
+          icon={<span className="text-2xl">📋</span>}
+          title="No tasks available"
+          message="Create some tasks first before configuring slates."
+          action={
+            <Button variant="accent" href="/tasks/new">
+              Create Task
+            </Button>
+          }
+        />
+      </Card>
     );
   }
 
-  if (!tags.length) {
-    return (
-      <PageShell>
-        <div className="min-h-screen bg-cream flex items-center justify-center p-8">
-          <EmptyState icon={<span className="text-2xl">🏷</span>} title="No tags available" message="Create some tags first to auto-include tasks by tag." />
-        </div>
-      </PageShell>
-    );
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const availableTasks = tasks.filter((task) => {
+    const isSelected = explicitTaskIds.includes(task.id);
+    const matchesSearch = !normalizedQuery || task.name.toLowerCase().includes(normalizedQuery);
+    return !isSelected && matchesSearch;
+  });
+
+  const selectedTasks = tasks.filter((task) => {
+    const isSelected = explicitTaskIds.includes(task.id);
+    const matchesSearch = !normalizedQuery || task.name.toLowerCase().includes(normalizedQuery);
+    return isSelected && matchesSearch;
+  });
+
+  const tagMatchedIds = new Set<string>();
+  for (const tagId of autoIncludeTagIds) {
+    for (const task of tasks) {
+      if (task.tagIds?.includes(tagId)) tagMatchedIds.add(task.id);
+    }
   }
+  const effectiveTasks = tasks.filter(
+    (t) => explicitTaskIds.includes(t.id) || tagMatchedIds.has(t.id),
+  );
 
   const conflictDay = weekdayNameOf(conflictsCheckedOn);
   const changedToday = reconciledSomething(reconcile);
-  // Anything worth reading keeps the builder open: the duplicate warning and the
-  // "what this did to today's list" confirmation both need a moment on screen.
   const stayOpen = conflicts.length > 0 || changedToday;
 
   return (
-    <Card accent="coral" className="space-y-8 p-6">
-        {/* Today's list was reconciled in the same request (§8, D7): the edit is
-            already on the board, so say what it did instead of leaving the leader
-            to go and look. Same inline, non-blocking style as the warning below. */}
-        {changedToday && reconcile && (
-          <section
-            aria-live="polite"
-            className="rounded-xl border-2 border-teal bg-teal/15 p-4 space-y-1"
-          >
-            <h2 className="text-sm font-bold text-ink flex items-center gap-2">
-              <ListChecks size={16} aria-hidden="true" />
-              Today&apos;s list updated
-            </h2>
-            <p className="text-xs text-ink/80">{describeReconcile(reconcile)}.</p>
-            <p className="text-xs text-ink/60">
-              Saved and applied now. Chores somebody has already started were left alone.
-            </p>
-          </section>
-        )}
-
-        {/* Same-day duplicates (D24): a warning, not a block. Both slates still
-            create their own chore; this only spares the leader discovering it
-            from a helper who was handed the same job twice. */}
-        {reconcileFailed && (
-          <section aria-live="polite" className="rounded-xl border-2 border-coral/40 bg-coral/10 p-3 text-xs text-ink/80">
-            Saved, but <span className="font-bold">today&rsquo;s list could not be updated</span>.
-            Save again to retry — the next edit is what catches the day up.
-          </section>
-        )}
-
-        {conflicts.length > 0 && (
-          <section
-            aria-live="polite"
-            className="rounded-xl border-2 border-sunny bg-sunny/15 p-4 space-y-2"
-          >
-            <h2 className="text-sm font-bold text-ink flex items-center gap-2">
-              <AlertTriangle size={16} aria-hidden="true" />
-              Saved — with a heads-up
-              {conflictDay ? ` for ${conflictDay}` : ""}
-            </h2>
-            <ul className="space-y-1.5">
-              {conflicts.map((conflict) => (
-                <li key={conflict.taskId} className="text-xs text-ink/80">
-                  <span className="font-bold">{conflict.taskName}</span>
-                  {conflict.viaTag ? ` (pulled in by the ${conflict.viaTag} tag)` : ""} is also in{" "}
-                  <span className="font-bold">{conflict.slateNames.join(", ")}</span>, which also runs
-                  {conflictDay ? ` ${conflictDay}` : " that day"} — each slate will create its own chore.
-                </li>
-              ))}
-            </ul>
-            <p className="text-xs text-ink/60">
-              Nothing was removed. If you only want one copy, take the task out of one of the slates.
-            </p>
-          </section>
-        )}
-
-        {/* Search Bar */}
-        <section>
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search tasks by name..."
-            className="w-full px-4 py-2.5 rounded-xl border-2 border-ink/15 bg-white font-bold text-ink focus:border-grape focus:outline-none"
-          />
+    <div className="space-y-6 pb-20">
+      {changedToday && reconcile && (
+        <section
+          aria-live="polite"
+          className="rounded-xl border-2 border-teal bg-teal-soft p-4 space-y-1"
+        >
+          <h2 className="text-sm font-bold text-teal-ink flex items-center gap-2">
+            <ListChecks size={16} aria-hidden="true" />
+            Today&apos;s list updated
+          </h2>
+          <p className="text-xs text-ink">{describeReconcile(reconcile)}.</p>
         </section>
+      )}
 
-        {/* Section 1: Available Tasks */}
-        <section className="space-y-4">
-          <h2 className="font-display text-xl font-bold text-ink">Available Tasks</h2>
-          <p className="text-sm text-ink/60">
-            Click to add tasks to this slate. Added tasks will appear in the Explicit Tasks list below.
-          </p>
-
-          {availableTasks.length === 0 ? (
-            searchQuery ? (
-              <p className="text-sm text-ink/60">No tasks match &quot;{searchQuery}&quot;.</p>
-            ) : (
-              <p className="text-sm text-ink/60">All tasks have been added to this slate.</p>
-            )
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {availableTasks.map(task => (
-                <button
-                  key={task.id}
-                  onClick={() => onToggleTask(task.id)}
-                  className="flex items-start justify-between p-4 bg-white rounded-xl border-2 border-ink/10 hover:border-grape/30 transition-colors text-left"
-                >
-                  <div>
-                    <h3 className="font-display text-lg font-bold text-ink">{task.name}</h3>
-                    {task.description && (
-                      <p className="text-xs text-ink/60 mt-1 truncate max-w-xs">{task.description}</p>
-                    )}
-                    <TaskPoints points={task.points} showPoints={showPoints} className="mt-1" />
-                  </div>
-                  <span className="text-grape text-2xl leading-none">+</span>
-                </button>
-              ))}
-            </div>
-          )}
+      {reconcileFailed && (
+        <section
+          aria-live="polite"
+          className="rounded-xl border-2 border-coral bg-coral-soft p-3 text-xs text-coral-ink font-bold"
+        >
+          Saved, but today&apos;s list could not be updated. Save again to retry.
         </section>
+      )}
 
-        {/* Section 2: Explicit Tasks */}
-        <Card accent="teal" className="pt-6 space-y-4">
-          <h2 className="font-display text-xl font-bold text-ink">Explicit Tasks (must be completed)</h2>
-          <p className="text-sm text-ink/60">
-            These tasks are always included and must be explicitly marked as complete.
-          </p>
+      {conflicts.length > 0 && (
+        <section
+          aria-live="polite"
+          className="rounded-xl border-2 border-sunny bg-sunny-soft p-4 space-y-2"
+        >
+          <h2 className="text-sm font-bold text-sunny-ink flex items-center gap-2">
+            <AlertTriangle size={16} aria-hidden="true" />
+            Saved — with a heads-up{conflictDay ? ` for ${conflictDay}` : ""}
+          </h2>
+          <ul className="space-y-1.5">
+            {conflicts.map((conflict) => (
+              <li key={conflict.taskId} className="text-xs text-ink">
+                <span className="font-bold">{conflict.taskName}</span>
+                {conflict.viaTag ? ` (pulled in by the ${conflict.viaTag} tag)` : ""} is also in{" "}
+                <span className="font-bold">{conflict.slateNames.join(", ")}</span>.
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
-          {filteredSelectedTasks.length === 0 ? (
-            <p className="text-sm text-ink/60">No explicit tasks selected.</p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredSelectedTasks.map(task => {
-                const override = pointsOverrides[task.id] ?? null;
-                const resolved = override ?? task.points;
-                const info = slateTaskInfo[task.id];
-                return (
-                <div key={task.id} className="p-4 bg-white rounded-xl border-2 border-grape/20 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="font-display text-lg font-bold text-ink">{task.name}</h3>
-                      {task.description && (
-                        <p className="text-xs text-ink/60 mt-1 truncate max-w-xs">{task.description}</p>
-                      )}
+      <Input
+        type="search"
+        value={searchQuery}
+        onChange={(e) => setSearchQuery(e.target.value)}
+        placeholder="Search tasks by name..."
+        aria-label="Search tasks by name"
+      />
+
+      {/* Compact Explicit Task Matrix */}
+      <Card variant="command" accent="teal" className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-bold text-ink">
+            Explicit Tasks ({selectedTasks.length})
+          </h2>
+        </div>
+
+        {selectedTasks.length === 0 ? (
+          <p className="text-sm text-ink-muted">No explicit tasks selected yet.</p>
+        ) : (
+          <div className="divide-y divide-ink/10 border border-ink/10 rounded-xl overflow-hidden">
+            {selectedTasks.map((task) => {
+              const override = pointsOverrides[task.id] ?? null;
+              const resolved = override ?? task.points;
+              const info = slateTaskInfo[task.id];
+              const isExpanded = expandedTaskId === task.id;
+              return (
+                <div key={task.id} className="bg-white">
+                  <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold text-ink truncate">{task.name}</p>
                       {showPoints && (
-                        <div className="mt-1 flex items-center gap-2">
+                        <div className="flex items-center gap-2 mt-0.5">
                           <TaskPoints points={resolved} showPoints={showPoints} />
-                          <span className="text-xs text-ink/60">
-                            {override === null ? "inherits task points" : "override"}
+                          <span className="text-xs text-ink-muted">
+                            {override === null ? "inherits task" : "override"}
                           </span>
                         </div>
                       )}
                     </div>
-                    <Button variant="ghost" onClick={() => onToggleTask(task.id)}>
+
+                    {showPoints && (
+                      <div className="flex items-center gap-1.5">
+                        <label htmlFor={`override-${task.id}`} className="text-xs font-bold text-ink-muted">
+                          Pts
+                        </label>
+                        <Input
+                          id={`override-${task.id}`}
+                          type="number"
+                          min={0}
+                          step={1}
+                          value={override === null ? "" : String(override)}
+                          placeholder="Auto"
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === "") onChangePointsOverride(task.id, null);
+                            else {
+                              const value = Number(raw);
+                              if (Number.isFinite(value)) onChangePointsOverride(task.id, value);
+                            }
+                          }}
+                          className="w-20 py-1.5 text-right"
+                        />
+                      </div>
+                    )}
+
+                    {showPoints && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-expanded={isExpanded}
+                        onClick={() => setExpandedTaskId(isExpanded ? null : task.id)}
+                      >
+                        Adjustments
+                        <ChevronDown
+                          size={14}
+                          className={isExpanded ? "rotate-180 transition-transform" : "transition-transform"}
+                        />
+                      </Button>
+                    )}
+
+                    <Button variant="ghost" size="sm" onClick={() => onToggleTask(task.id)}>
                       Remove
                     </Button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 border-t border-ink/10 pt-3">
-                    <label htmlFor={`override-${task.id}`} className="text-xs font-bold text-ink/60">
-                      Points override
-                    </label>
-                    <input
-                      id={`override-${task.id}`}
-                      type="number"
-                      min={0}
-                      step={1}
-                      value={override === null ? "" : String(override)}
-                      placeholder="Use task points"
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (raw === "") {
-                          onChangePointsOverride(task.id, null);
-                        } else {
-                          const value = Number(raw);
-                          if (Number.isFinite(value)) onChangePointsOverride(task.id, value);
-                        }
-                      }}
-                      className="w-28 rounded-lg border-2 border-ink/15 bg-white px-2 py-1 font-bold text-ink focus:border-grape focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => onChangePointsOverride(task.id, null)}
-                      className="rounded-lg px-2 py-1 text-xs font-bold text-grape hover:bg-grape/10"
-                    >
-                      Use task points
-                    </button>
-                  </div>
-
-                  {info ? (
-                    <div className="border-t border-ink/10 pt-3 space-y-1.5">
-                      <p className="text-xs font-bold text-ink/60">Per-person adjustment (points)</p>
-                      {adjustmentCast.length === 0 ? (
-                        <p className="text-xs text-ink/60">
-                          No cast yet — add people to this slate in the rotation editor first.
+                  {isExpanded && (
+                    <div className="bg-alabaster px-4 py-3 border-t border-ink/10 space-y-2">
+                      {!info ? (
+                        <p className="text-xs text-ink-muted">
+                          Save the slate once to set per-person adjustments for this task.
+                        </p>
+                      ) : adjustmentCast.length === 0 ? (
+                        <p className="text-xs text-ink-muted">
+                          No cast yet — add people to this slate in Rotations first.
                         </p>
                       ) : (
-                        adjustmentCast.map((member) => {
-                          const key = `${info.slateTaskId}|${member.userId}`;
-                          const value = adjustments[key];
-                          return (
-                            <div key={member.userId} className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-ink truncate">{member.userName}</span>
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="number"
-                                  step={1}
-                                  value={value === null || value === undefined ? "" : String(value)}
-                                  placeholder="0"
-                                  aria-label={`Adjustment for ${member.userName}`}
-                                  onChange={(e) => {
-                                    const raw = e.target.value;
-                                    if (raw === "") {
-                                      onChangeAdjustment(info.slateTaskId, member.userId, null);
-                                    } else {
-                                      const value = Number(raw);
-                                      if (Number.isFinite(value)) {
-                                        onChangeAdjustment(info.slateTaskId, member.userId, value);
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {adjustmentCast.map((member) => {
+                            const key = `${info.slateTaskId}|${member.userId}`;
+                            const value = adjustments[key];
+                            return (
+                              <label key={member.userId} className="flex items-center justify-between gap-2 bg-white rounded-lg border border-ink/10 px-3 py-2">
+                                <span className="text-xs font-bold text-ink truncate">
+                                  {member.userName}
+                                </span>
+                                <span className="flex items-center gap-1 shrink-0">
+                                  <Input
+                                    type="number"
+                                    step={1}
+                                    value={value === null || value === undefined ? "" : String(value)}
+                                    placeholder="0"
+                                    aria-label={`Adjustment for ${member.userName}`}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      if (raw === "") onChangeAdjustment(info.slateTaskId, member.userId, null);
+                                      else {
+                                        const v = Number(raw);
+                                        if (Number.isFinite(v)) onChangeAdjustment(info.slateTaskId, member.userId, v);
                                       }
-                                    }
-                                  }}
-                                  className="w-20 rounded-lg border-2 border-ink/15 bg-white px-2 py-1 text-right font-bold text-ink focus:border-grape focus:outline-none"
-                                />
-                                <span className="text-xs font-bold text-ink/60">pts</span>
-                              </div>
-                            </div>
-                          );
-                        })
+                                    }}
+                                    className="w-16 py-1 px-2 text-right"
+                                  />
+                                  <span className="text-xs text-ink-muted">pts</span>
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
-                  ) : (
-                    <p className="border-t border-ink/10 pt-3 text-xs text-ink/60">
-                      Save the slate once to set per-person adjustments for this task.
-                    </p>
                   )}
                 </div>
-                );
-              })}
-            </div>
-          )}
-        </Card>
+              );
+            })}
+          </div>
+        )}
+      </Card>
 
-        {/* Section 3: Auto-Include by Tags */}
-        <Card accent="sunny" className="pt-6 space-y-4">
-          <h2 className="font-display text-xl font-bold text-ink">Auto-Include Tasks by Tag</h2>
-          <p className="text-sm text-ink/60 mb-4">
-            Select tags to automatically include all tasks with those tags.
-            Tasks can be in both explicit and auto-included lists (explicit wins).
+      {/* Available Tasks */}
+      <Card variant="command" className="space-y-3">
+        <h2 className="font-display text-lg font-bold text-ink">
+          Available Tasks ({availableTasks.length})
+        </h2>
+        {availableTasks.length === 0 ? (
+          <p className="text-sm text-ink-muted">
+            {normalizedQuery
+              ? `No tasks match "${searchQuery}".`
+              : "All tasks have been added to this slate."}
           </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {availableTasks.map((task) => (
+              <button
+                key={task.id}
+                type="button"
+                onClick={() => onToggleTask(task.id)}
+                className="flex items-center justify-between gap-2 p-3 bg-alabaster rounded-xl border border-ink/12 hover:border-grape/50 transition-colors text-left"
+              >
+                <div className="min-w-0">
+                  <p className="font-bold text-sm text-ink truncate">{task.name}</p>
+                  <TaskPoints points={task.points} showPoints={showPoints} className="mt-1" />
+                </div>
+                <span className="text-grape font-bold text-lg shrink-0" aria-hidden="true">+</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </Card>
 
-          {tags.length === 0 ? (
-            <p className="text-sm text-ink/60">No tags available.</p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {tags.map(tag => (
-                <TagPill
-                  key={tag.id}
-                  active={autoIncludeTagIds.includes(tag.id)}
-                  onClick={() => onToggleTag(tag.id)}
-                >
-                  {tag.name}
-                </TagPill>
-              ))}
-            </div>
-          )}
-
-          <p className="mt-4 text-sm text-ink/60">
-            {autoIncludeTagIds.length === 0
-              ? "No tags selected for auto-inclusion."
-              : `Tasks with these ${autoIncludeTagIds.length} tag(s) will be automatically included.`}
+      {/* Auto-Include by Tags (works gracefully with 0 tags) */}
+      <Card variant="command" accent="sunny" className="space-y-3">
+        <h2 className="font-display text-lg font-bold text-ink">Auto-Include Tasks by Tag</h2>
+        {tags.length === 0 ? (
+          <p className="text-sm text-ink-muted">
+            No tags created yet. You can still build this slate with explicit tasks above.
           </p>
-        </Card>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {tags.map((tag) => (
+              <TagPill
+                key={tag.id}
+                active={autoIncludeTagIds.includes(tag.id)}
+                onClick={() => onToggleTag(tag.id)}
+              >
+                {tag.name}
+              </TagPill>
+            ))}
+          </div>
+        )}
+      </Card>
 
-        {/* Section 4: Effective Task List */}
-        <Card accent="bubblegum" className="pt-6 space-y-4">
-          <h2 className="font-display text-xl font-bold text-ink">Effective Tasks Preview ({getEffectiveTasks().length})</h2>
-          <p className="text-sm text-ink/60 mb-4">
-            This is the union of explicit tasks and tag-matched tasks — these are the chores that will appear in the slate.
-          </p>
+      {/* Effective Preview */}
+      <Card variant="command" accent="grape" className="space-y-2">
+        <h2 className="font-display text-lg font-bold text-ink">
+          Effective Tasks Preview ({effectiveTasks.length})
+        </h2>
+        {effectiveTasks.length === 0 ? (
+          <p className="text-sm text-ink-muted">No tasks will be included yet.</p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {effectiveTasks.map((task) => (
+              <Badge key={task.id} status={explicitTaskIds.includes(task.id) ? "info" : "neutral"}>
+                {task.name}
+              </Badge>
+            ))}
+          </div>
+        )}
+      </Card>
 
-          {getEffectiveTasks().length === 0 ? (
-            <p className="text-sm text-ink/60">No tasks will be included. Add some tasks or select tags above.</p>
-          ) : (
-            <div className="space-y-2 max-h-96 overflow-y-auto pr-2">
-              {getEffectiveTasks().map(task => {
-                const isExplicit = explicitTaskIds.includes(task.id);
-                return (
-                  <div key={task.id} className="flex items-center justify-between p-3 bg-white rounded-xl">
-                    <div>
-                      <h3 className="font-display text-lg font-bold text-ink">{task.name}</h3>
-                      <TaskPoints points={task.points} showPoints={showPoints} className="mt-1" />
-                      {isExplicit && (
-                        <Badge status="info" className="ml-2 text-xs">explicit</Badge>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Card>
-
-        {/* Action Buttons */}
-        <section className="flex gap-4 pt-4 border-t border-ink/10">
-          <Button variant="primary" onClick={onSave}>
-            {stayOpen ? "Save Again" : "Save Slate Configuration"}
-          </Button>
-          <Button variant="ghost" onClick={onCancel}>
-            {stayOpen ? "Done" : "Cancel"}
-          </Button>
-        </section>
-    </Card>
+      {/* Sticky Save Bar */}
+      <div className="sticky bottom-0 z-20 flex items-center justify-end gap-3 rounded-xl border border-ink/15 bg-white/95 backdrop-blur px-4 py-3 shadow-lg">
+        <Button variant="ghost" onClick={onCancel} disabled={saving}>
+          {stayOpen ? "Done" : "Cancel"}
+        </Button>
+        <Button variant="accent" onClick={onSave} disabled={saving}>
+          {saving ? "Saving..." : stayOpen ? "Save Again" : "Save Slate Configuration"}
+        </Button>
+      </div>
+    </div>
   );
 }

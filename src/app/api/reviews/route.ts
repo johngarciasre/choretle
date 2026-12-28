@@ -68,6 +68,7 @@ async function GET(request: NextRequest) {
         `SELECT r.id,
                 r.job_id,
                 j.name AS job_name,
+                j.points AS job_points,
                 j.status AS job_status,
                 j.assigned_to AS job_assigned_to,
                 r.kind,
@@ -78,7 +79,9 @@ async function GET(request: NextRequest) {
                 r.reviewer_id,
                 decider.name AS reviewer_name,
                 r.from_assignee,
+                from_u.name AS from_assignee_name,
                 r.to_assignee,
+                to_u.name AS to_assignee_name,
                 r.decision_source,
                 r.decided_at,
                 r.created_at,
@@ -88,6 +91,8 @@ async function GET(request: NextRequest) {
            LEFT JOIN jobs j ON j.id = r.job_id
            LEFT JOIN users requester ON requester.id = r.requested_by
            LEFT JOIN users decider ON decider.id = r.reviewer_id
+           LEFT JOIN users from_u ON from_u.id = r.from_assignee
+           LEFT JOIN users to_u ON to_u.id = r.to_assignee
           WHERE ${where.join(" AND ")}
           ORDER BY r.created_at DESC`,
       )
@@ -98,6 +103,7 @@ async function GET(request: NextRequest) {
         id: row.id,
         jobId: row.job_id,
         jobName: row.job_name,
+        jobPoints: row.job_points ?? null,
         jobStatus: row.job_status,
         jobAssignedTo: row.job_assigned_to,
         kind: row.kind,
@@ -108,7 +114,9 @@ async function GET(request: NextRequest) {
         reviewerId: row.reviewer_id,
         reviewerName: row.reviewer_name,
         fromAssignee: row.from_assignee,
+        fromAssigneeName: row.from_assignee_name ?? null,
         toAssignee: row.to_assignee,
+        toAssigneeName: row.to_assignee_name ?? null,
         decisionSource: row.decision_source,
         decidedAt: row.decided_at,
         createdAt: row.created_at,

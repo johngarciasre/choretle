@@ -91,17 +91,26 @@ describe("ProfilesPage", () => {
     expect(backspace).toBeDisabled();
     expect(clear).toBeDisabled();
 
+    const slotGroup = screen.getByLabelText(/Entered picture code/i);
     fireEvent.click(within(keypad).getByRole("button", { name: "Smiling face" }));
     fireEvent.click(within(keypad).getByRole("button", { name: "Star" }));
-    expect(screen.getAllByText("😊")).toHaveLength(2);
-    expect(screen.getAllByText("⭐")).toHaveLength(2);
+    expect(slotGroup).toHaveAttribute("data-filled", "2");
+    expect(screen.getAllByText("●")).toHaveLength(2);
     expect(backspace).toBeEnabled();
     expect(clear).toBeEnabled();
 
+    fireEvent.click(screen.getByRole("button", { name: "Show pictures" }));
+    expect(within(slotGroup).getByText("😊")).toBeInTheDocument();
+    expect(within(slotGroup).getByText("⭐")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hide pictures" }));
+    expect(screen.getAllByText("●")).toHaveLength(2);
+
     fireEvent.click(backspace);
-    expect(screen.getAllByText("⭐")).toHaveLength(1); // Only the keypad key remains
+    expect(slotGroup).toHaveAttribute("data-filled", "1");
+    expect(screen.getAllByText("●")).toHaveLength(1);
 
     fireEvent.click(clear);
+    expect(slotGroup).toHaveAttribute("data-filled", "0");
     expect(backspace).toBeDisabled();
     expect(clear).toBeDisabled();
   });

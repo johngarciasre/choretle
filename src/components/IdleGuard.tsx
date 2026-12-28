@@ -100,15 +100,15 @@ export function IdleGuard() {
             <h2 id="idle-title" className="font-display text-2xl font-bold text-ink">
               Signing out…
             </h2>
-            <p className="mt-2 text-ink/70">Returning to the profile picker.</p>
+            <p className="mt-2 text-ink-muted">Returning to the profile picker.</p>
           </>
         ) : (
           <>
             <h2 id="idle-title" className="font-display text-2xl font-bold text-ink">
               Still there?
             </h2>
-            <p className="mt-2 text-ink/70">Tap anywhere to stay logged in.</p>
-            <p className="mt-4 font-display text-3xl font-bold text-coral" aria-live="polite">
+            <p className="mt-2 text-ink-muted">Tap anywhere to stay logged in.</p>
+            <p className="mt-4 font-display text-3xl font-bold text-coral-ink" aria-live="polite">
               {secondsLeft}
             </p>
             <button
@@ -117,7 +117,7 @@ export function IdleGuard() {
                 event.stopPropagation();
                 recordActivity();
               }}
-              className="mt-6 w-full rounded-2xl bg-coral px-6 py-3 font-display text-lg font-bold text-white hover:opacity-90"
+              className="mt-6 w-full min-h-12 rounded-2xl bg-accent px-6 py-3 font-display text-lg font-bold text-accent-fg ch-keycap hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape"
             >
               Stay logged in
             </button>

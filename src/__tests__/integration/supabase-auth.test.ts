@@ -95,6 +95,41 @@ describe("Production-mode Supabase auth pipeline", () => {
     expect(response.headers.get("x-middleware-request-x-user-id")).not.toBe("forged");
   });
 
+  it("lets anonymous / through in production mode while redirecting /dashboard and signed-in /", async () => {
+    const anonRoot = await proxy(
+      new NextRequest("http://localhost/", { headers: { "x-user-id": "forged" } }),
+    );
+    expect(anonRoot.status).not.toBe(307);
+    expect(anonRoot.headers.get("location")).toBeNull();
+    expect(anonRoot.headers.get("x-middleware-request-x-user-id")).not.toBe("forged");
+
+    const anonDash = await proxy(new NextRequest("http://localhost/dashboard"));
+    expect(anonDash.status).toBe(307);
+    expect(anonDash.headers.get("location")).toContain("/auth/signin");
+
+    mockState.getSession.mockResolvedValue({
+      data: {
+        session: {
+          user: { id: "supa-root-1", email: "parent@example.com", user_metadata: { role: "parent" } },
+        },
+      },
+    });
+    const authedRoot = await proxy(new NextRequest("http://localhost/"));
+    expect(authedRoot.status).toBe(307);
+    expect(authedRoot.headers.get("location")).toBeTruthy();
+  });
+
+  it("lets anonymous / through in dev mode without minting a random dev-session cookie", async () => {
+    vi.stubEnv("AUTH_MODE", "dev");
+    const anonRoot = await proxy(
+      new NextRequest("http://localhost/", { headers: { "x-user-id": "forged" } }),
+    );
+    expect(anonRoot.status).not.toBe(307);
+    expect(anonRoot.headers.get("location")).toBeNull();
+    expect(anonRoot.headers.get("set-cookie") ?? "").not.toContain("dev-session=");
+    expect(anonRoot.headers.get("x-middleware-request-x-user-id")).not.toBe("forged");
+  });
+
   it("forwards Supabase identity on /api/auth/me and /api/kiosk/wallboard when signed in, and passes through when anonymous", async () => {
     // Anonymous caller: no 307 redirect, forged identity stripped.
     for (const path of ["/api/auth/me", "/api/kiosk/wallboard"]) {

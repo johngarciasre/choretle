@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { PageShell, PageHeader, PageLoader } from "@/components/ui";
+import { useState, useEffect, useCallback } from "react";
+import { AlertCircle } from "lucide-react";
+import { PageShell, PageHeader, PageLoader, Card, EmptyState, Button } from "@/components/ui";
 import RotationBoard from "@/components/RotationBoard";
 import type { UserRotation, SlateWithRotations, RotationAssignment } from "@/components/AssignmentCard";
 import { error } from "@/lib/logger";
@@ -17,209 +18,130 @@ export default function RotationsPage() {
   const [household, setHousehold] = useState<Household | null>(null);
   const [users, setUsers] = useState<UserRotation[]>([]);
   const [slates, setSlates] = useState<SlateWithRotations[]>([]);
+  const [showPoints, setShowPoints] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  async function loadRotationData(allowMock = false) {
+  const loadRotationData = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
-      // Get household ID from auth endpoint
       const authRes = await fetch("/api/auth/me", { credentials: "include" });
       if (!authRes.ok) throw new Error("Not authenticated");
       const authData = await authRes.json();
       const householdId = authData.householdId;
+      if (!householdId) throw new Error("No household ID");
+      setShowPoints(Boolean(authData.pointsEnabled));
 
-      if (!householdId) {
-        throw new Error("No household ID");
+      const response = await fetch(`/api/rotations?householdId=${householdId}`, {
+        credentials: "include",
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || "Failed to load rotations");
       }
-
-      const response = await fetch(`/api/rotations?householdId=${householdId}`, { credentials: "include" });
-      if (response.ok) {
-        const data = await response.json();
-        setHousehold(data.household || null);
-        setUsers(data.users || []);
-        setSlates(data.slates || []);
-        setLoading(false);
-        return;
-      }
-    } catch {
-      // Fall through to mock data
-    }
-
-    if (!allowMock) {
+      const data = await response.json();
+      setHousehold(data.household || null);
+      setUsers(data.users || []);
+      setSlates(data.slates || []);
+    } catch (err) {
+      error({ err }, "Failed to load rotations");
+      setLoadError(err instanceof Error ? err.message : "Failed to load rotations");
+    } finally {
       setLoading(false);
-      return;
     }
-
-    const mockHousehold: Household = { id: "mock-household", name: "Demo Household" };
-    const mockUsers: UserRotation[] = [
-      {
-        id: "u1",
-        userId: "u1",
-        slateId: "",
-        order: 0,
-        holdsFor: 1,
-        isActive: true,
-        userName: "Alice",
-        userAvatarUrl: "",
-        userPointsTotal: 120,
-        userRole: "child",
-      },
-      {
-        id: "u2",
-        userId: "u2",
-        slateId: "",
-        order: 0,
-        holdsFor: 1,
-        isActive: true,
-        userName: "Bob",
-        userAvatarUrl: "",
-        userPointsTotal: 95,
-        userRole: "child",
-      },
-      {
-        id: "u3",
-        userId: "u3",
-        slateId: "",
-        order: 0,
-        holdsFor: 1,
-        isActive: true,
-        userName: "Charlie",
-        userAvatarUrl: "",
-        userPointsTotal: 75,
-        userRole: "child",
-      },
-    ];
-
-    const mockSlates: SlateWithRotations[] = [
-      {
-        id: "s1",
-        name: "Kitchen Cleaning",
-        description: "Deep clean the kitchen including countertops and stove",
-        roomLocation: "Kitchen",
-        frequency: "weekly",
-        interval: 7,
-        assignments: [
-          {
-            id: "r1",
-            userId: "u1",
-            slateId: "s1",
-            order: 1,
-            holdsFor: 1,
-            isActive: true,
-            userName: "Alice",
-            userAvatarUrl: "",
-            userPointsTotal: 120,
-            userRole: "child",
-          },
-          {
-            id: "r2",
-            userId: "u3",
-            slateId: "s1",
-            order: 2,
-            holdsFor: 1,
-            isActive: true,
-            userName: "Charlie",
-            userAvatarUrl: "",
-            userPointsTotal: 75,
-            userRole: "child",
-          },
-        ],
-      },
-      {
-        id: "s2",
-        name: "Bathroom Sanitation",
-        description: "Clean toilet, sink, shower/tub, and mirror",
-        roomLocation: "Bathroom",
-        frequency: "biweekly",
-        interval: 14,
-        assignments: [
-          {
-            id: "r3",
-            userId: "u2",
-            slateId: "s2",
-            order: 1,
-            holdsFor: 1,
-            isActive: true,
-            userName: "Bob",
-            userAvatarUrl: "",
-            userPointsTotal: 95,
-            userRole: "child",
-          },
-        ],
-      },
-    ];
-
-    setHousehold(mockHousehold);
-    setUsers(mockUsers);
-    setSlates(mockSlates);
-    setLoading(false);
-  }
+  }, []);
 
   useEffect(() => {
     if (!authChecked) return;
     if (typeof window !== "undefined") document.title = "Choretle - Rotations";
-    loadRotationData(true);
-  }, [authChecked]);
+    void loadRotationData();
+  }, [authChecked, loadRotationData]);
 
   const handleSave = async (assignments: RotationAssignment[], removedIds: string[]) => {
-    try {
-      // Get household ID from auth endpoint
-      const authRes = await fetch("/api/auth/me", { credentials: "include" });
-      if (!authRes.ok) throw new Error("Not authenticated");
-      const authData = await authRes.json();
-      const householdId = authData.householdId;
+    const authRes = await fetch("/api/auth/me", { credentials: "include" });
+    if (!authRes.ok) throw new Error("Not authenticated");
+    const authData = await authRes.json();
+    const householdId = authData.householdId;
 
-      for (const assignment of assignments) {
-        const res = await fetch(`/api/rotations?householdId=${householdId}`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(assignment),
-          credentials: "include",
-        });
-        if (!res.ok) throw new Error(`Saving rotation failed: ${res.status} ${await res.text()}`);
-      }
-
-      for (const id of removedIds) {
-        const res = await fetch(`/api/rotations/${id}?householdId=${householdId}`, {
-          method: "DELETE",
-          credentials: "include",
-        });
-        if (!res.ok && res.status !== 404) {
-          throw new Error(`Removing rotation failed: ${res.status} ${await res.text()}`);
-        }
-      }
-
-      // Re-read the server's state so saved rows get their real ids.
-      await loadRotationData();
-    } catch (err) {
-      error({ err: err }, "Failed to save rotation");
-      throw err;
+    for (const assignment of assignments) {
+      const res = await fetch(`/api/rotations?householdId=${householdId}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(assignment),
+      });
+      if (!res.ok) throw new Error(`Saving rotation failed: ${res.status}`);
     }
+
+    for (const id of removedIds) {
+      const res = await fetch(`/api/rotations/${id}?householdId=${householdId}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok && res.status !== 404) {
+        throw new Error(`Removing rotation failed: ${res.status}`);
+      }
+    }
+
+    await loadRotationData();
   };
 
-  if (!authChecked) return <PageShell><PageLoader label="Checking authentication..." /></PageShell>;
-  if (loading) return <PageShell><PageLoader label="Loading rotations..." /></PageShell>;
+  if (!authChecked) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Checking authentication..." />
+      </PageShell>
+    );
+  }
+  if (loading) {
+    return (
+      <PageShell mode="command">
+        <PageLoader label="Loading rotations..." />
+      </PageShell>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <PageShell mode="command">
+        <PageHeader title="Rotations" />
+        <Card variant="command">
+          <EmptyState
+            icon={<AlertCircle className="size-8" />}
+            title="Couldn't load rotations"
+            message={loadError}
+            action={
+              <Button variant="accent" onClick={() => void loadRotationData()}>
+                Try again
+              </Button>
+            }
+          />
+        </Card>
+      </PageShell>
+    );
+  }
 
   return (
-    <PageShell>
+    <PageShell mode="command">
       <PageHeader
         title="Rotations"
-        subtitle={`Household: ${household?.name || "No household"} · ${users.length + slates.reduce((acc, s) => acc + s.assignments.length, 0)} assignments`}
+        subtitle={`Household: ${household?.name || "No household"} · ${slates.reduce((acc, s) => acc + s.assignments.length, 0)} assignments`}
         actions={
-          <span className="text-sm text-ink/60">{slates.length} slates configured</span>
+          <span className="text-sm font-bold text-ink-muted">
+            {slates.length} {slates.length === 1 ? "slate" : "slates"} configured
+          </span>
         }
       />
 
-      <main className="space-y-8">
-        <RotationBoard
-          householdName={household?.name || ""}
-          users={users}
-          slates={slates}
-          onSave={handleSave}
-          onSlatesChange={setSlates}
-        />
-      </main>
+      <RotationBoard
+        householdName={household?.name || ""}
+        users={users}
+        slates={slates}
+        showPoints={showPoints}
+        onSave={handleSave}
+        onSlatesChange={setSlates}
+      />
     </PageShell>
   );
 }
