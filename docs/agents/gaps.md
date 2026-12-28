@@ -31,13 +31,15 @@ is either unproven, or a decision someone made and wrote down.
   max **76.35 ms** (under), p99 max **454.03 ms** and `max` **503.32 ms** (over). Measurement only.
 - **Pool-wait p95 was 0 everywhere, but a transient `max` of 133 appeared at 25 rps.** Measure at
   sustained higher rates before concluding the pool is not a wall.
-- **The points UI has no render tests.** The suite now has a per-file happy-dom + Testing Library
-  harness (`src/__tests__/ui/`), but the points components, dark-mode behaviour, leaderboard hiding
-  and dialog flows are still checked by reading JSX, not by rendering.
-- **The seasons pages, profile wallet and ceremony animation have no render tests.** `/seasons`,
-  `/seasons/[id]/ceremony` (podium heights, replay, canvas-confetti, mobile layout), the certificate
-  links, the `/profile` redirect and the coupon wallet buttons were checked by reading JSX and by
-  `next build`, not by rendering; the new component harness does not cover them yet. Their data paths
+- **The points UI has only partial render tests.** `src/__tests__/ui/p5-command-authoring.test.tsx`
+  covers `PointsSettingsSection` progressive disclosure/pill switches and `RotationBoard`
+  points-off hiding, but dark-mode behaviour, full leaderboard hiding, and destructive points-off
+  dialog flows are still checked by reading JSX, not by rendering.
+- **The seasons pages, profile wallet and ceremony animation have only partial render tests.**
+  `src/__tests__/ui/p3-playboard-seasons-profile.test.tsx` covers `/seasons` and
+  `/seasons/[id]/ceremony` error states and `/profile/[id]`, but podium heights, replay,
+  canvas-confetti, mobile layout, certificate links, the `/profile` redirect, and the coupon wallet
+  buttons are still checked by reading JSX and by `next build`, not by rendering. Their data paths
   are covered by
   `standings.test.ts`, `certificate.test.ts`, `coupons.test.ts` and the `TestHarness` route tests,
   which is where a regression would show. The certificate itself is server-rendered HTML and *is*
@@ -124,8 +126,6 @@ is either unproven, or a decision someone made and wrote down.
   subtly different things. Pick one and move the tests.
 - **The kiosk wallboard rolls over on the UTC day** (`created_at::date = now()::date`), so it flips at
   16:00 in New York. Pre-existing; outside the scheduling paths P2 cleaned up.
-- **`GET /api/jobs?listId=`** returns every job in the list with no `isRestrictedSession` gate, where
-  the detail route has one. Pre-existing; now inconsistent with the `'own'` promise P7 made.
 - **Tag removal from a slate is inert.** `resolveSlateTaskSet` materialises a `slate_tasks` row for
   every tag-matched task with no source marker, and the tags PUT does not delete them — so removing a
   tag leaves its tasks explicit, and the builder posts them straight back. Inherited from P1. A fix

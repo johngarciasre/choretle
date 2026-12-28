@@ -3,6 +3,16 @@
 Planning notes. `STATUS.md` says where things stand; this file says what to do next and where the
 seams already are.
 
+## Design pass (PR #21) & Kiosk PIN pad (PR #20) follow-ups
+
+Merged to `main` at `e32ab26` (PR #21 `feat/design-pass`, incorporating PR #20 `fix/kiosk-pinpad-ux`
+at `51a9c86`). None of these blocks anything.
+
+- **Clean up 31 non-blocking ESLint warnings** (mostly `react-hooks/set-state-in-effect`). Lint
+  reports `0` errors.
+- **Re-run `test:tz:utc` / `test:tz:east` on merged `main`** if desired (already green in all four
+  timezones on `025e3ca` before the polish commit `bf88b20` and PR #20 merge).
+
 ## Observability (P0–P6) follow-ups
 
 Shipped on `feat/observability`, merged to `main` at `ae7bf8e`; none of these blocks anything. The
@@ -69,19 +79,19 @@ Open after the merge; none blocks anything. The reasons are in `gaps.md`.
 Found reviewing `feat/notifications` before it merged to `main` (now `5035c0f`). None blocked it;
 the first is the one most likely to bite a user.
 
-- **The bell hides itself for up to 60s on a transient fetch error** (`NotificationsBell`). A blip
-  makes the whole bell vanish rather than showing a stale count or a quiet retry. Worth a retry and
-  a "couldn't load" affordance instead of disappearing.
-- **`/notifications` never marks an item read on click** — only the bell does. This is what the plan
-  specified, but the two surfaces behave differently and it reads as a bug.
+- ~~**The bell hides itself for up to 60s on a transient fetch error** (`NotificationsBell`).~~
+  Done on `uat/readiness`: the bell keeps its stale badge on a transient fetch failure and retries.
+- ~~**`/notifications` never marks an item read on click** — only the bell does.~~ Done on
+  `uat/readiness`: clicking an item marks it read and navigates.
 - **`notifications/inbox.ts` and `relativeTime.ts` have no direct tests.** The route is covered
   end-to-end; these two modules are not.
-- **The `/notifications` page and job-page action wiring still have no render test** (see above).
-  The `under_review` button logic was extracted to `completionReviewActions()` in
+- **The job-page `under_review` review-action wiring still has no render test.** `/notifications`
+  (`src/__tests__/ui/notifications-page.test.tsx`) and `/jobs/[jobId]`
+  (`src/__tests__/ui/p2-playboard-chores.test.tsx`, `takeover-request-button.test.tsx`) now have
+  render tests. The `under_review` button logic was extracted to `completionReviewActions()` in
   `src/lib/reviewCopy.ts` so it *is* testable, and the job page's load states live in
-  `src/lib/jobLoadState.ts` for the same reason — but the React wiring between those and the DOM is
-  still review-by-reading. A component-test harness now exists (`src/__tests__/ui/`, per-file
-  `// @vitest-environment happy-dom` + Testing Library); extend it to these surfaces.
+  `src/lib/jobLoadState.ts` for the same reason — but the React wiring between `under_review`
+  actions and the DOM is still review-by-reading.
 - **`git log` note:** the four demo-session commits were rebased after their first review, so the
   earlier `.reviews/` report for `feat/notifications` describes a superseded version of the
   review-button fix (it recommended Send Back; §6 makes Withdraw correct). Read the code, not that
@@ -96,7 +106,8 @@ this is mostly **deleting old reads**, not re-plumbing new ones.
 Deferred surface, enumerated in the plan's §2:
 
 - the check constraints on `memberships.role` and `sessions.kind`;
-- the Parent/Child toggle in `src/app/household/HouseholdPage.tsx`;
+- ~~the Parent/Child toggle in `src/app/household/HouseholdPage.tsx`;~~ replaced in P5 with a
+  3-role `Select` + `ConfirmDialog`;
 - the role redirect in `src/app/auth/signin/page.tsx`;
 - `docs/KID_AUTH_SPEC.md`.
 
@@ -114,10 +125,10 @@ independent axes (authority, credential, PII policy) and the PIN-plus-restricted
 
 ## 3b. UAT hardening follow-ups (merged at `3293ed3` → `uat/readiness` → `main`)
 
-- **Extend the component render harness** (`src/__tests__/ui/`, per-file happy-dom + Testing
-  Library) to the untested UI surfaces: points, seasons/ceremony/wallet, `/admin/requests`, the
-  bell's 60s poll, and the job-page review actions. `/notifications` (mark-read on click) and the
-  new `BoardScopeControl` / `TakeoverRequestButton` now have render tests.
+- **Extend the component render harness** (`src/__tests__/ui/`, now 15 files covering Front Door,
+  Playboard, Command Mode, kiosk PIN pad/profiles/idle guard, notifications, board scope, and
+  takeover requests) to the remaining untested surfaces: `/admin/requests`, the bell's 60s poll,
+  job-page `under_review` review actions, and deep ceremony/wallet/points-off dialog interactions.
 - **Coverage baseline is measured, not enforced.** After `uat/readiness` merged to `main`:
   `npx vitest run --coverage` reports 77.96% statements / 70.92% branches / 81.17% functions /
   81.71% lines; add an npm script and thresholds once the team agrees on the floor.
@@ -172,10 +183,10 @@ the handoff is `docs/agents/archive/seasons-awards/handoff.md`. Nothing below bl
   names standings, the ceremony and the podium, not the certificate; gating it with them is the
   narrow reading used here. Revisit only if a member should see their own certificate while
   competitive surfaces are off.
-- **The UI has no render tests yet** (see `gaps.md`); `/seasons`, the ceremony animation, the
-  wallet, the `/profile` redirect and the certificate links are JSX-reviewed, while the certificate
-  HTML and every data path are asserted by route/unit tests. The new component render harness does
-  not cover these surfaces yet.
+- **The UI has only partial render tests** (see `gaps.md`); `src/__tests__/ui/p3-playboard-seasons-profile.test.tsx`
+  covers `/seasons` and `/seasons/[id]/ceremony` error states and `/profile/[id]`, while podium
+  heights/ceremony animation, the coupon wallet, the `/profile` redirect and certificate links are
+  still JSX-reviewed. The certificate HTML and every data path are asserted by route/unit tests.
 - **The seed's `pg` branch is now exercised.** P6 ran it against `postgres:17.12-alpine` (see
   `gaps.md`); before that the demo seasons (finished S1 + open S2, frozen results, Unicorn coupon)
   were smoke-tested on PGlite only.

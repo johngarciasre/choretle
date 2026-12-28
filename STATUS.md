@@ -2,7 +2,7 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
-**UI/UX design pass (P0–P5 + polish) on `feat/design-pass` (27 Dec 2026 UTC, on top of `c0f12ed`).**
+**UI/UX design pass (P0–P5 + polish) & kiosk PIN pad UX merged to `main` (28 Dec 2026 UTC, PR #21 at `e32ab26`, incorporating PR #20 at `51a9c86`).**
 Implemented the split-personality design pass (Playboard Mode for kid/PIN surfaces, Command Mode for
 leader authoring, and Front Door public/auth flows) across six committed phases with failing-first
 tests: **P0** (`ae5864f`) AA 3-tier color tokens and `data-household-theme` engine (`globals.css`,
@@ -28,16 +28,18 @@ toast and PIN keyboard shortcuts, `MemberBoostInput` validation, and zero `alert
 `under_review`, coral `done`, gray `lost`), deduplicated `<Star />` icons inside
 `<Badge status="points">` (`/profile/[id]`, `/jobs`, `/dashboard`), and pill `<Switch>` toggles in
 `PointsSettingsSection` (`Full forgiveness` visually OFF / `aria-checked="false"`).
-Verified: **1325 tests across 131 files**, green in all four timezones on `025e3ca`
-(`America/Los_Angeles`, `Asia/Tokyo`, `UTC`, `Australia/Sydney`) and re-verified green in
-`America/Los_Angeles` and `Asia/Tokyo` on `bf88b20`; lint `0` errors (`31` warnings); `next build`
-clean (70/70 pages, 3 known Turbopack edge warnings + `ƒ Proxy (Middleware)`); live browser
-walkthrough against seeded PGlite demo data confirmed zero console/network errors across `/`,
-`/auth/signin`, Command Mode (`/dashboard`, `/household` 5 tabs, `/tasks`, `/slates`, `/rotations`,
-`/reviews`, `/reports`), and Playboard Mode (`/jobs`, `/my-jobs`, `/seasons`, `/profile/[id]`).
-Known follow-up before/after merge: `UTC`/`Australia/Sydney` can be re-run if desired on the final
-HEAD, and ESLint still has 31 pre-existing/non-blocking warnings (mostly `react-hooks/set-state-in-effect`).
-`feat/design-pass` pushed to `origin` without merging; `main` (`c0f12ed`) and `production` untouched.
+**PR #20 (`fix/kiosk-pinpad-ux`, `51a9c86` / `901e29c`)** landed alongside it and was merged in via
+`02918be`: 10-emoji phone keypad (`PinKeypad`, `pin-emoji.ts`), louder picker auth notice
+(`picker-notice.ts`), updated `IdleGuard` copy, and corresponding UI tests (`profiles-page`,
+`idle-guard`, `household-access-panel`, `uat-fixes`).
+Verified on merged `main` (`e32ab26`): **1339 tests across 134 files**, green in both
+`America/Los_Angeles` and `Asia/Tokyo` (previously all four timezones on `025e3ca`); lint `0` errors
+(`31` warnings); `next build` clean (70/70 pages, 3 known Turbopack edge warnings +
+`ƒ Proxy (Middleware)`); live browser walkthrough on `feat/design-pass` confirmed zero console/network
+errors across `/`, `/auth/signin`, Command Mode, and Playboard Mode.
+Follow-ups tracked in `docs/agents/next.md`: `UTC`/`Australia/Sydney` can be re-run on merged `main`
+if desired, and ESLint still has 31 pre-existing/non-blocking warnings (mostly
+`react-hooks/set-state-in-effect`). `production` untouched.
 
 **UAT readiness polish on `fix/uat-readiness-polish` (25 Dec 2026 UTC, on top of `bc590b5`).**
 Fixed remaining UAT defects with failing-first tests: preserved `cs-device` on sign-out unless
@@ -204,17 +206,17 @@ live documents are:
 
 ## Test suite
 
-**1267 tests across 120 files on `main` (1254/116 at `3293ed3`).** Green in
-`America/Los_Angeles`, `Asia/Tokyo`, UTC and `Australia/Sydney`. `npm run build` clean apart from
-three known Turbopack warnings (see gaps). The suite runs capped at **4 workers**
-(`vitest.config.ts`, see AGENTS.md).
+**1339 tests across 134 files on `main` at `e32ab26` (1267/120 at `uat/readiness`, 1254/116 at `3293ed3`).**
+Green in `America/Los_Angeles` and `Asia/Tokyo` on `e32ab26` (and all four timezones on `025e3ca`).
+`npm run build` clean apart from three known Turbopack warnings (see gaps). The suite runs capped at
+**4 workers** (`vitest.config.ts`, see AGENTS.md).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
 rotation, scoring, transitions, streaks, the day boundary, backlog split, season windows/standings,
 certificate rendering); component render tests live in `src/__tests__/ui/` and opt in per file with
 `// @vitest-environment happy-dom` + Testing Library (the global environment stays `node`). The
-three component tests cover the sign-in page, `HouseholdAccessPanel` (add member / set PIN) and
-`NotificationsBell`.
+**15 component render test files** cover Front Door, Playboard, Command Mode, kiosk PIN
+pad/profiles/idle guard, notifications, board scope, and takeover requests.
 
 Coverage runs via `npx vitest run --coverage` (`@vitest/coverage-v8`; text/html report in
 `coverage/`, gitignored). Latest baseline: **77.96% statements, 70.92% branches, 81.17% functions,
@@ -268,6 +270,12 @@ any slate/rotation edit (reconcile).
 
 ## Recent history worth keeping
 
+- **UI/UX design pass (PR #21, `e32ab26`) & kiosk PIN pad UX (PR #20, `51a9c86`)** merged to `main`
+  (28 Dec 2026 UTC): split Playboard/Command/Front Door design pass P0–P5 + walkthrough polish
+  (AA tokens, household themes, shared UI primitives, responsive shell, `/dashboard` D12 progress
+  bar, 5-tab `/household` hub, Command authoring, legacy route redirects, `/swap-meet` stub) plus
+  the 10-emoji phone `PinKeypad`, louder picker auth notice, and updated `IdleGuard` copy
+  (1339 tests / 134 files; see the header).
 - **UAT test hardening** merged to `main` at `3293ed3` (22 Dec 2026): websudo cookie parsing fix
   (last-dot split, payload/hash validation, awaited DB lookup), auth-profile / household-admin /
   member-PIN / websudo integration tests, the first three component render tests and the
