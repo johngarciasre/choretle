@@ -275,8 +275,12 @@ export default function HouseholdPage() {
     if (!authChecked || !activeHouseholdId) return;
     void loadHouseholdData(activeHouseholdId);
     void loadTags(activeHouseholdId);
-    void loadInvites(activeHouseholdId);
-  }, [authChecked, activeHouseholdId, loadHouseholdData, loadTags, loadInvites]);
+    if (canAuthor) {
+      void loadInvites(activeHouseholdId);
+    } else {
+      setInvites([]);
+    }
+  }, [authChecked, activeHouseholdId, canAuthor, loadHouseholdData, loadTags, loadInvites]);
 
   const handleCreateHousehold = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -17,6 +17,8 @@ interface KanbanJob {
   due_date: string | null;
   slate_name: string | null;
   verify_required?: number | null;
+  assigned_to?: string | null;
+  assignee_name?: string | null;
   /** Requester's name when a takeover is pending; `null` when none. */
   pendingTakeoverBy?: string | null;
 }
@@ -26,6 +28,9 @@ interface KanbanBoardProps {
   onStatusChange?: (jobId: string, newStatus: string) => void;
   /** Points-off dark mode (P4b-iii): hide every numeric points surface. */
   showPoints?: boolean;
+  /** When set with `isRestricted`, peer jobs render read-only. */
+  currentUserId?: string | null;
+  isRestricted?: boolean;
 }
 
 const COLUMNS: Array<{ key: "todo" | "doing" | "done"; label: string; icon: React.ReactNode }> = [
@@ -34,10 +39,22 @@ const COLUMNS: Array<{ key: "todo" | "doing" | "done"; label: string; icon: Reac
   { key: "done", label: statusStyle("done").label, icon: <CheckCircle2 size={14} aria-hidden="true" /> },
 ];
 
-export default function KanbanBoard({ jobs, onStatusChange, showPoints = true }: KanbanBoardProps) {
+export default function KanbanBoard({
+  jobs,
+  onStatusChange,
+  showPoints = true,
+  currentUserId = null,
+  isRestricted = false,
+}: KanbanBoardProps) {
   const { showToast } = useToast();
   const [draggedJobId, setDraggedJobId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<string | null>(null);
+
+  const isReadOnlyJob = useCallback(
+    (job: KanbanJob) =>
+      Boolean(isRestricted && currentUserId && job.assigned_to && job.assigned_to !== currentUserId),
+    [isRestricted, currentUserId],
+  );
 
   const grouped: Record<string, KanbanJob[]> = { todo: [], doing: [], done: [] };
   for (const job of jobs) {
@@ -103,7 +120,10 @@ export default function KanbanBoard({ jobs, onStatusChange, showPoints = true }:
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOverColumn(null);
-                if (draggedJobId) void moveJob(draggedJobId, col.key);
+                if (!draggedJobId) return;
+                const draggedJob = jobs.find((j) => j.id === draggedJobId);
+                if (draggedJob && isReadOnlyJob(draggedJob)) return;
+                void moveJob(draggedJobId, col.key);
               }}
               className={`rounded-2xl p-3.5 sm:p-4 space-y-3 transition-all border border-ink/10 ${
                 isDropTarget ? "bg-accent-soft ring-2 ring-accent/50" : "bg-white/70"
@@ -125,6 +145,7 @@ export default function KanbanBoard({ jobs, onStatusChange, showPoints = true }:
                   job={job}
                   columnKey={col.key}
                   showPoints={showPoints}
+                  readOnly={isReadOnlyJob(job)}
                   onDragStart={() => handleDragStart(job.id)}
                   onMove={(newStatus) => void moveJob(job.id, newStatus)}
                 />
@@ -148,14 +169,16 @@ interface KanbanCardProps {
   job: KanbanJob;
   columnKey: string;
   showPoints: boolean;
+  readOnly: boolean;
   onDragStart: () => void;
   onMove: (newStatus: string) => void;
 }
 
-function KanbanCard({ job, columnKey, showPoints, onDragStart, onMove }: KanbanCardProps) {
+function KanbanCard({ job, columnKey, showPoints, readOnly, onDragStart, onMove }: KanbanCardProps) {
   const isReview = job.status === "under_review";
-  const nextAction =
-    columnKey === "todo"
+  const nextAction = readOnly
+    ? null
+    : columnKey === "todo"
       ? { label: "Start", status: "doing" }
       : columnKey === "doing" && isReview
         ? null
@@ -164,14 +187,21 @@ function KanbanCard({ job, columnKey, showPoints, onDragStart, onMove }: KanbanC
           : columnKey === "doing"
             ? { label: "Done", status: "done" }
             : null;
-  const backAction =
-    columnKey === "doing" && !isReview ? { label: "Move to To do", status: "todo" } : null;
+  const backAction = readOnly
+    ? null
+    : columnKey === "doing" && !isReview
+      ? { label: "Move to To do", status: "todo" }
+      : null;
 
   return (
     <div
-      draggable
-      onDragStart={() => onDragStart()}
-      className={`rounded-2xl p-4 border-2 transition-shadow cursor-grab active:cursor-grabbing ${
+      draggable={!readOnly}
+      onDragStart={() => {
+        if (!readOnly) onDragStart();
+      }}
+      className={`rounded-2xl p-4 border-2 transition-shadow ${
+        readOnly ? "" : "cursor-grab active:cursor-grabbing "
+      }${
         isReview
           ? "bg-amber-50 border-amber-300"
           : columnKey === "done"
@@ -203,6 +233,10 @@ function KanbanCard({ job, columnKey, showPoints, onDragStart, onMove }: KanbanC
 
       {job.slate_name && columnKey !== "done" && (
         <span className="text-xs text-ink-muted block mt-1.5 truncate">{job.slate_name}</span>
+      )}
+
+      {readOnly && job.assignee_name && (
+        <span className="text-xs text-ink-muted block mt-1 truncate">{job.assignee_name}</span>
       )}
 
       {job.pendingTakeoverBy && columnKey !== "done" && (

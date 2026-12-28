@@ -294,4 +294,28 @@ describe("Profile photo API", () => {
     const res = await mine.invokeHandler("/api/profile/[id]", "PUT", { avatarUrl: "/api/avatars/u-mike.jpg" }, { id: otherIdentity.userId });
     expect(res.status).toBe(404);
   });
+
+  it("nets verification and assignment fee reversals out of helperEarnings", async () => {
+    const parent = new TestHarness();
+    const { householdId, userId: parentId } = await signInAndGetHousehold(parent);
+    const db = getDb()!;
+    const now = new Date().toISOString();
+
+    const insert = (id: string, kind: string, points: number) =>
+      db
+        .prepare(
+          `INSERT INTO points_ledger (id, household_id, user_id, kind, points, cycle, created_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?)`,
+        )
+        .run(id, householdId, parentId, kind, points, now);
+
+    await insert("pl-ver", "verification", 3);
+    await insert("pl-ver-rev", "verification_reversal", -3);
+    await insert("pl-asgn", "assignment", 4);
+    await insert("pl-asgn-rev", "assignment_reversal", -1);
+
+    const res = await parent.invokeHandler("/api/profile/[id]", "GET", undefined, { id: parentId });
+    expect(res.status).toBe(200);
+    expect(res.body.helperEarnings).toBe(3);
+  });
 });

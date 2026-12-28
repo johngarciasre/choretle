@@ -658,22 +658,24 @@ export default function SlatesPage() {
                   </div>
 
                   <div className="mt-auto pt-2 flex flex-wrap gap-2">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => handleStartBuilding(slate.id)}
-                    >
-                      Configure Tasks &amp; Tags
-                    </Button>
                     {canAuthor && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon={<Settings size={14} />}
-                        onClick={() => openEditSettings(slate)}
-                      >
-                        Edit settings
-                      </Button>
+                      <>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => handleStartBuilding(slate.id)}
+                        >
+                          Configure Tasks &amp; Tags
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={<Settings size={14} />}
+                          onClick={() => openEditSettings(slate)}
+                        >
+                          Edit settings
+                        </Button>
+                      </>
                     )}
                   </div>
                 </Card>

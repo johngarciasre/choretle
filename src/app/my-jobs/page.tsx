@@ -20,6 +20,8 @@ interface KanbanJob {
   due_date: string | null;
   slate_name: string | null;
   verify_required?: number | null;
+  assigned_to?: string | null;
+  assignee_name?: string | null;
   /** Requester's name when a takeover is pending; `null` when none. */
   pendingTakeoverBy?: string | null;
 }
@@ -76,6 +78,8 @@ export default function MyJobsPage() {
   });
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [isRestricted, setIsRestricted] = useState(false);
 
   useEffect(() => {
     if (typeof window !== "undefined") document.title = "Household Board - Choretle";
@@ -86,6 +90,8 @@ export default function MyJobsPage() {
       const authRes = await fetch("/api/auth/me", { credentials: "include" });
       if (!authRes.ok) throw new Error("Not authenticated");
       const authData = await authRes.json();
+      setCurrentUserId(authData.user?.id ?? null);
+      setIsRestricted(authData.kind === "kid" || authData.kind === "tablet_adult");
       const householdId = authData.householdId;
       if (!householdId) throw new Error("No household ID");
       setVisibility(
@@ -272,7 +278,13 @@ export default function MyJobsPage() {
             )}
           </h2>
 
-          <KanbanBoard jobs={data.jobs} onStatusChange={handleStatusChange} showPoints={showPoints} />
+          <KanbanBoard
+            jobs={data.jobs}
+            onStatusChange={handleStatusChange}
+            showPoints={showPoints}
+            currentUserId={currentUserId}
+            isRestricted={isRestricted}
+          />
         </section>
 
         {/* Older open work */}

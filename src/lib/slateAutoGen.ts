@@ -58,6 +58,7 @@ export interface PlannedJob {
   /** Immutable generator stamp: a user id, or 'pool' for an unassigned job. */
   slot: string;
   assignedTo: string | null;
+  verifyRequired: boolean;
 }
 
 
@@ -167,6 +168,7 @@ export function planSlateJobs(
         pointsBonusPct,
         slot: userId ?? "pool",
         assignedTo: userId,
+        verifyRequired: Boolean(st.verifyRequired),
       };
     };
 
@@ -298,8 +300,8 @@ export async function generateForSlateDay(
       const inserted = await db.prepare(
         `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points,
                            points_base, points_adjustment, points_bonus_pct,
-                           status, due_date, generation_slot, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
+                           verify_required, status, due_date, generation_slot, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
          ON CONFLICT (list_id, slate_task_id, generation_slot) WHERE slate_task_id IS NOT NULL DO NOTHING
          RETURNING *`,
       ).all(
@@ -312,6 +314,7 @@ export async function generateForSlateDay(
         plan.pointsBase,
         plan.pointsAdjustment,
         plan.pointsBonusPct,
+        plan.verifyRequired ? 1 : 0,
         targetDate.toISOString(),
         plan.slot,
         now,

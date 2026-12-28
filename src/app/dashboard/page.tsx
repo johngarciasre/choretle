@@ -11,6 +11,7 @@ import {
   PageHeader,
   Input,
   Select,
+  Switch,
   FormField,
   useToast,
 } from "@/components/ui";
@@ -109,9 +110,13 @@ interface HouseholdMember {
   role: string;
 }
 
-function formatDate(iso: string): string {
+export function formatDate(iso: string): string {
   try {
-    return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    return new Date(iso).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    });
   } catch {
     return iso;
   }
@@ -136,6 +141,7 @@ function OneOffChoreForm({ onCreated }: { onCreated: () => Promise<void> }) {
   const [points, setPoints] = useState<number | null>(null);
   const [assignedTo, setAssignedTo] = useState("");
   const [dueDate, setDueDate] = useState("");
+  const [verifyRequired, setVerifyRequired] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -169,6 +175,7 @@ function OneOffChoreForm({ onCreated }: { onCreated: () => Promise<void> }) {
         body: JSON.stringify({
           name: name.trim(),
           points: points ?? 0,
+          verifyRequired,
           assignedTo: assignedTo || undefined,
           dueDate: dueDate || undefined,
         }),
@@ -181,6 +188,7 @@ function OneOffChoreForm({ onCreated }: { onCreated: () => Promise<void> }) {
       setPoints(null);
       setAssignedTo("");
       setDueDate("");
+      setVerifyRequired(false);
       setOpen(false);
       await onCreated();
       showToast("One-off chore created.", "success");
@@ -228,6 +236,7 @@ function OneOffChoreForm({ onCreated }: { onCreated: () => Promise<void> }) {
                 id="one-off-points"
                 type="number"
                 min={0}
+                step={1}
                 value={points ?? ""}
                 onChange={(e) => {
                   const raw = e.target.value;
@@ -265,6 +274,22 @@ function OneOffChoreForm({ onCreated }: { onCreated: () => Promise<void> }) {
                 onChange={(e) => setDueDate(e.target.value)}
               />
             </FormField>
+
+            <div className="sm:col-span-2 flex items-start justify-between gap-4 rounded-xl border border-ink/10 bg-ink/[0.02] p-3">
+              <div>
+                <span className="block text-sm font-bold text-ink">
+                  Require verification on completion
+                </span>
+                <p className="text-xs text-ink-muted mt-0.5">
+                  Require a leader or helper to approve this chore before it counts as done.
+                </p>
+              </div>
+              <Switch
+                aria-label="Require verification on completion"
+                checked={verifyRequired}
+                onCheckedChange={setVerifyRequired}
+              />
+            </div>
           </div>
 
           {formError && (

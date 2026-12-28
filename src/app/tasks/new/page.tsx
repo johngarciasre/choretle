@@ -13,6 +13,7 @@ import {
   Input,
   Textarea,
   FormField,
+  Switch,
   EmptyState,
   useToast,
 } from "@/components/ui";
@@ -41,12 +42,14 @@ export default function NewTaskPage() {
     name: string;
     description: string;
     points: number | null;
+    verifyRequired: boolean;
     tagIds: string[];
     schedule: Schedule | null;
   }>({
     name: "",
     description: "",
     points: null,
+    verifyRequired: false,
     tagIds: [],
     schedule: null,
   });
@@ -99,6 +102,7 @@ export default function NewTaskPage() {
           name: formData.name.trim(),
           description: formData.description,
           points: formData.points,
+          verifyRequired: formData.verifyRequired,
           tagIds: formData.tagIds,
           schedule: formData.schedule,
         }),
@@ -197,6 +201,7 @@ export default function NewTaskPage() {
               id="task-points"
               type="number"
               min={0}
+              step={1}
               value={formData.points ?? ""}
               onChange={(e) => {
                 const raw = e.target.value;
@@ -210,6 +215,24 @@ export default function NewTaskPage() {
               placeholder="No points"
             />
           </FormField>
+
+          <div className="flex items-start justify-between gap-4 rounded-xl border border-ink/10 bg-ink/[0.02] p-3">
+            <div>
+              <span className="block text-sm font-bold text-ink">
+                Require verification on completion
+              </span>
+              <p className="text-xs text-ink-muted mt-0.5">
+                When enabled, a leader or helper must approve this chore before it counts as done.
+              </p>
+            </div>
+            <Switch
+              aria-label="Require verification on completion"
+              checked={formData.verifyRequired}
+              onCheckedChange={(checked) =>
+                setFormData((prev) => ({ ...prev, verifyRequired: checked }))
+              }
+            />
+          </div>
 
           <div className="space-y-1.5">
             <span className="block text-sm font-bold text-ink">Tags</span>
