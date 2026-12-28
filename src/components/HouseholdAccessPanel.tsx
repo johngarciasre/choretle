@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import qrcode from "qrcode-generator";
 import { Check, KeyRound, Link2, Plus, Smartphone, Trash2 } from "lucide-react";
 import { Button, Card, EmptyState, useToast } from "@/components/ui";
+import { PinKeypad } from "@/components/PinKeypad";
 import { PIN_EMOJI, PIN_LENGTH } from "@/lib/pin-emoji";
 
 interface Member {
@@ -184,8 +185,10 @@ export function HouseholdAccessPanel({ householdId, members, canAuthor = true, o
   };
 
   const tapPin = (emojiId: string) => {
+    if (busy) return;
     setPin((current) => {
-      const next = [...current, emojiId].slice(0, PIN_LENGTH);
+      if (current.length >= PIN_LENGTH) return current;
+      const next = [...current, emojiId];
       if (next.length === PIN_LENGTH) void savePin(next);
       return next;
     });
@@ -486,18 +489,15 @@ export function HouseholdAccessPanel({ householdId, members, canAuthor = true, o
                 );
               })}
             </div>
-            <div className="mt-4 grid grid-cols-6 gap-1.5">
-              {PIN_EMOJI.map((entry) => (
-                <button
-                  key={entry.id}
-                  type="button"
-                  onClick={() => tapPin(entry.id)}
-                  aria-label={entry.label}
-                  className="flex aspect-square items-center justify-center rounded-lg border border-ink/10 bg-white text-xl shadow-sm hover:bg-grape-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape"
-                >
-                  {entry.glyph}
-                </button>
-              ))}
+            <div className="mt-4">
+              <PinKeypad
+                value={pin}
+                onSelect={tapPin}
+                onBackspace={() => setPin((current) => current.slice(0, -1))}
+                onClear={() => setPin([])}
+                disabled={busy}
+                compact
+              />
             </div>
             <div className="mt-5 flex justify-end gap-2">
               <Button
@@ -510,12 +510,6 @@ export function HouseholdAccessPanel({ householdId, members, canAuthor = true, o
                 }}
               >
                 Cancel
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => setPin((current) => current.slice(0, -1))} disabled={pin.length === 0}>
-                Backspace
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => setPin([])}>
-                Clear
               </Button>
             </div>
           </div>

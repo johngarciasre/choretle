@@ -6,6 +6,7 @@ import { Star, LogOut, Menu, X, User, Settings } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { error } from "@/lib/logger";
+import { setPickerNotice } from "@/lib/picker-notice";
 import { NotificationsBell } from "./NotificationsBell";
 import { useAuthSession } from "@/components/AuthSessionProvider";
 
@@ -36,6 +37,7 @@ export function NavBar() {
   const { session, loading } = useAuthSession();
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const isAuthPage = pathname === "/auth/signin";
@@ -98,9 +100,14 @@ export function NavBar() {
   const isPinSession = kind === "kid" || kind === "tablet_adult";
 
   const handleSignOut = async () => {
+    if (signingOut) return;
     setMenuOpen(false);
     setMobileOpen(false);
+    setSigningOut(true);
     const target = isPinSession ? "/profiles" : "/auth/signin";
+    if (isPinSession) {
+      setPickerNotice({ kind: "signed_out", name: user?.name ?? null });
+    }
     try {
       await fetch("/api/auth/signout", {
         method: "POST",
@@ -145,7 +152,8 @@ export function NavBar() {
     );
 
   return (
-    <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-ink/10">
+    <>
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-ink/10">
       <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
         {/* Left: Logo */}
         <Link
@@ -323,31 +331,46 @@ export function NavBar() {
           )}
         </div>
       </div>
-
-      {/* Adult mobile/tablet navigation drawer (conditionally mounted so links are never duplicated in initial DOM) */}
-      {mobileOpen && user && !isPinSession && (
-        <div className="lg:hidden border-t border-ink/10 bg-white px-4 py-3 shadow-lg">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-            {navLinks.map(({ href, label }) => (
-              <Link
-                key={href}
-                href={href}
-                aria-current={isActive(href) ? "page" : undefined}
-                onClick={() => setMobileOpen(false)}
-                className={cn(
-                  "rounded-xl px-3 py-2.5 text-sm font-bold transition min-h-11 flex items-center",
-                  isActive(href)
-                    ? "bg-accent-soft text-accent-ink"
-                    : "text-ink hover:bg-ink/5",
-                )}
-              >
-                {label}
-              </Link>
-            ))}
+        {/* Adult mobile/tablet navigation drawer (conditionally mounted so links are never duplicated in initial DOM) */}
+        {mobileOpen && user && !isPinSession && (
+          <div className="lg:hidden border-t border-ink/10 bg-white px-4 py-3 shadow-lg">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {navLinks.map(({ href, label }) => (
+                <Link
+                  key={href}
+                  href={href}
+                  aria-current={isActive(href) ? "page" : undefined}
+                  onClick={() => setMobileOpen(false)}
+                  className={cn(
+                    "rounded-xl px-3 py-2.5 text-sm font-bold transition min-h-11 flex items-center",
+                    isActive(href)
+                      ? "bg-accent-soft text-accent-ink"
+                      : "text-ink hover:bg-ink/5",
+                  )}
+                >
+                  {label}
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+      </header>
+      {signingOut ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/70 p-6 backdrop-blur-sm"
+          role="status"
+          aria-live="assertive"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-cream p-8 text-center shadow-xl">
+            <LogOut className="mx-auto size-10 text-coral-ink" aria-hidden="true" />
+            <h2 className="mt-3 font-display text-2xl font-bold text-ink">Signing out…</h2>
+            <p className="mt-2 text-ink-muted">
+              {isPinSession ? "Returning to the profile picker." : "See you next time."}
+            </p>
           </div>
         </div>
-      )}
-    </header>
+      ) : null}
+    </>
   );
 }
 

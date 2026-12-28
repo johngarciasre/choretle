@@ -8,9 +8,13 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { CheckCircle2, Clock, LogOut, X } from "lucide-react";
+import { PinKeypad } from "@/components/PinKeypad";
+import { consumePickerNotice, type PickerNotice } from "@/lib/picker-notice";
 import { PIN_EMOJI, PIN_LENGTH } from "@/lib/pin-emoji";
 import { Avatar, Button, Card, PageLoader } from "@/components/ui";
 import { normaliseHouseholdTheme } from "@/components/AuthSessionProvider";
+import { cn } from "@/lib/utils";
 
 interface Profile {
   id: string;
@@ -24,6 +28,8 @@ interface Leaderboard {
   members: { user: { id: string; name: string; avatarUrl: string | null }; points: number; streakDays: number }[];
 }
 
+type PinPhase = "idle" | "checking" | "accepted";
+
 export default function ProfilesPage() {
   const [profiles, setProfiles] = useState<Profile[] | null>(null);
   const [householdName, setHouseholdName] = useState<string>("");
@@ -33,10 +39,16 @@ export default function ProfilesPage() {
   const [pin, setPin] = useState<string[]>([]);
   const [maskPin, setMaskPin] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<PinPhase>("idle");
   const [enrolled, setEnrolled] = useState<boolean | null>(null);
+  const [notice, setNotice] = useState<PickerNotice | null>(null);
+  const [activeSession, setActiveSession] = useState<{ id: string; name: string } | null>(null);
+  const [signingOutActive, setSigningOutActive] = useState(false);
 
   useEffect(() => {
+    const consumed = consumePickerNotice();
+    if (consumed) setNotice(consumed);
+
     fetch("/api/auth/profiles", { credentials: "include" })
       .then(async (res) => {
         if (res.status === 401) {
@@ -54,6 +66,19 @@ export default function ProfilesPage() {
       })
       .catch(() => setEnrolled(false));
 
+    fetch("/api/auth/me", { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (
+          data?.authenticated &&
+          (data.kind === "kid" || data.kind === "tablet_adult") &&
+          data.user?.id
+        ) {
+          setActiveSession({ id: data.user.id, name: data.user.name || "" });
+        }
+      })
+      .catch(() => {});
+
     fetch("/api/kiosk/leaderboard", { credentials: "include" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => setBoard(data))
@@ -61,7 +86,7 @@ export default function ProfilesPage() {
   }, []);
 
   const tapEmoji = (id: string) => {
-    if (busy) return;
+    if (phase !== "idle") return;
     setError(null);
     setPin((current) => {
       if (current.length >= PIN_LENGTH) return current;
@@ -72,14 +97,20 @@ export default function ProfilesPage() {
   };
 
   const backspace = () => {
-    if (busy) return;
+    if (phase !== "idle") return;
     setError(null);
     setPin((current) => current.slice(0, -1));
   };
 
+  const clearPin = () => {
+    if (phase !== "idle") return;
+    setError(null);
+    setPin([]);
+  };
+
   const submit = async (value: string[]) => {
     if (!selected) return;
-    setBusy(true);
+    setPhase("checking");
     try {
       const res = await fetch("/api/auth/kid", {
         method: "POST",
@@ -91,11 +122,36 @@ export default function ProfilesPage() {
         const data = await res.json().catch(() => ({}));
         setError(data.error || "That did not work. Try again.");
         setPin([]);
+        setPhase("idle");
         return;
       }
+      // Stay in "accepted" so the keypad remains blurred while navigating.
+      setPhase("accepted");
       window.location.href = "/jobs";
+    } catch {
+      setError("Could not check that picture code. Try again.");
+      setPin([]);
+      setPhase("idle");
+    }
+  };
+
+  const signOutActive = async () => {
+    if (!activeSession || signingOutActive) return;
+    setSigningOutActive(true);
+    const name = activeSession.name;
+    try {
+      await fetch("/api/auth/signout", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "local" }),
+      });
+    } catch {
+      // Fall through so the shared tablet visibly returns to the picker.
     } finally {
-      setBusy(false);
+      setActiveSession(null);
+      setNotice({ kind: "signed_out", name });
+      setSigningOutActive(false);
     }
   };
 
@@ -147,16 +203,79 @@ export default function ProfilesPage() {
             <Button
               variant="ghost"
               size="sm"
+              disabled={phase !== "idle"}
               onClick={() => {
                 setSelected(null);
                 setPin([]);
                 setError(null);
+                setPhase("idle");
               }}
             >
               Back
             </Button>
           )}
         </header>
+
+        {!selected && notice ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-between gap-4 rounded-3xl border-2 border-coral/30 bg-coral-soft px-6 py-4 text-ink shadow-sm"
+          >
+            <div className="flex items-center gap-4">
+              <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-accent text-accent-fg">
+                {notice.kind === "timeout" ? (
+                  <Clock className="size-6" aria-hidden="true" />
+                ) : (
+                  <LogOut className="size-6" aria-hidden="true" />
+                )}
+              </span>
+              <div>
+                <p className="font-display text-xl font-bold text-ink">
+                  {notice.kind === "timeout"
+                    ? "Signed out after inactivity"
+                    : notice.name
+                      ? `${notice.name} signed out`
+                      : "Signed out"}
+                </p>
+                <p className="text-sm text-ink-muted">Tap a profile below to sign in.</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Dismiss notice"
+              className="rounded-xl p-2 text-ink-muted hover:bg-white/60 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape"
+            >
+              <X className="size-5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
+        {!selected && activeSession ? (
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border-2 border-teal/30 bg-white px-6 py-4 shadow-sm">
+            <p className="font-display text-lg font-bold text-ink">
+              Signed in as {activeSession.name || "someone"}
+            </p>
+            <div className="flex items-center gap-3">
+              <Link
+                href="/jobs"
+                className="rounded-2xl px-4 py-2.5 text-sm font-bold text-ink-muted hover:bg-ink/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape"
+              >
+                Back to chores
+              </Link>
+              <button
+                type="button"
+                onClick={() => void signOutActive()}
+                disabled={signingOutActive}
+                className="flex items-center gap-2 rounded-2xl bg-accent px-5 py-2.5 font-display text-base font-bold text-accent-fg shadow-sm ch-keycap hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape disabled:opacity-60"
+              >
+                <LogOut className="size-4" aria-hidden="true" />
+                {signingOutActive ? "Signing out…" : "Sign out"}
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {!selected ? (
           <>
@@ -169,6 +288,8 @@ export default function ProfilesPage() {
                     setSelected(profile);
                     setPin([]);
                     setError(null);
+                    setPhase("idle");
+                    setNotice(null);
                   }}
                   className="ch-play-card rounded-3xl p-5 flex flex-col items-center gap-3 cursor-pointer hover:-translate-y-0.5 transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-accent/40 min-h-[144px]"
                 >
@@ -225,16 +346,20 @@ export default function ProfilesPage() {
                   <button
                     key={profile.id}
                     type="button"
+                    disabled={phase !== "idle"}
                     onClick={() => {
                       setSelected(profile);
                       setPin([]);
                       setError(null);
+                      setPhase("idle");
+                      setNotice(null);
                     }}
-                    className={`flex items-center gap-3 rounded-2xl p-3 text-left transition cursor-pointer min-h-14 border-2 ${
+                    className={cn(
+                      "flex items-center gap-3 rounded-2xl p-3 text-left transition cursor-pointer min-h-14 border-2 disabled:opacity-50",
                       active
                         ? "bg-white border-accent shadow-[0_3px_0_var(--theme-accent-lip)]"
-                        : "bg-white/70 border-ink/10 hover:bg-white"
-                    }`}
+                        : "bg-white/70 border-ink/10 hover:bg-white",
+                    )}
                   >
                     <Avatar name={profile.name} userId={profile.id} avatarUrl={profile.avatarUrl} size="md" />
                     <span className="font-display text-lg font-bold text-ink truncate">
@@ -245,8 +370,8 @@ export default function ProfilesPage() {
               })}
             </div>
 
-            {/* Single-screen 6x6 tactile emoji PIN pad */}
-            <Card variant="playboard" className="lg:col-span-8 p-4 sm:p-5 space-y-3">
+            {/* Single-screen 10-emoji phone keypad */}
+            <Card variant="playboard" className="lg:col-span-8 p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-bold text-ink-muted">
                   Tap your {PIN_LENGTH} pictures
@@ -271,11 +396,14 @@ export default function ProfilesPage() {
                   return (
                     <span
                       key={index}
-                      className={`flex size-12 sm:size-14 items-center justify-center rounded-2xl border-2 text-2xl font-bold ${
-                        chosen
-                          ? "border-accent bg-accent-soft text-accent-ink"
-                          : "border-ink/15 bg-cream"
-                      }`}
+                      className={cn(
+                        "flex size-12 sm:size-14 items-center justify-center rounded-2xl border-2 text-2xl font-bold transition",
+                        phase === "accepted"
+                          ? "border-teal bg-teal-soft text-teal-ink ring-2 ring-teal"
+                          : chosen
+                            ? "border-accent bg-accent-soft text-accent-ink"
+                            : "border-ink/15 bg-cream",
+                      )}
                     >
                       {chosen ? (maskPin ? "●" : chosen.glyph) : ""}
                     </span>
@@ -283,49 +411,44 @@ export default function ProfilesPage() {
                 })}
               </div>
 
-              <div className="grid grid-cols-6 gap-1.5 sm:gap-2">
-                {PIN_EMOJI.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    onClick={() => tapEmoji(entry.id)}
-                    disabled={busy}
-                    aria-label={entry.label}
-                    className="flex h-11 sm:h-12 items-center justify-center rounded-xl border-2 border-ink/12 border-b-4 border-b-ink/20 bg-white text-xl sm:text-2xl shadow-xs transition hover:border-accent active:translate-y-0.5 active:border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape disabled:opacity-50"
+              <div className="relative mx-auto max-w-xs">
+                <PinKeypad
+                  value={pin}
+                  onSelect={tapEmoji}
+                  onBackspace={backspace}
+                  onClear={clearPin}
+                  disabled={phase !== "idle"}
+                  blurred={phase === "accepted"}
+                />
+
+                {phase === "accepted" ? (
+                  <div
+                    role="status"
+                    aria-live="assertive"
+                    className="absolute inset-0 flex items-center justify-center p-4"
                   >
-                    <span aria-hidden="true">{entry.glyph}</span>
-                  </button>
-                ))}
+                    <div className="w-full rounded-3xl border-2 border-teal/40 bg-cream/95 p-6 text-center shadow-xl">
+                      <CheckCircle2 className="mx-auto size-10 text-teal-ink" aria-hidden="true" />
+                      <p className="mt-2 font-display text-2xl font-bold text-ink">
+                        Welcome, {selected.name}!
+                      </p>
+                      <p className="mt-1 text-sm text-ink-muted">Opening your chores…</p>
+                    </div>
+                  </div>
+                ) : null}
               </div>
+
+              {phase === "checking" ? (
+                <p className="text-center text-sm font-bold text-ink-muted" role="status">
+                  Checking picture code…
+                </p>
+              ) : null}
 
               {error ? (
                 <p className="text-center text-sm font-bold text-coral-ink bg-coral-soft rounded-xl py-2 px-3" role="alert">
                   {error}
                 </p>
               ) : null}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <Button variant="ghost" size="sm" onClick={backspace} disabled={busy || pin.length === 0} className="min-h-11">
-                  Backspace
-                </Button>
-                <div className="flex gap-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setSelected(null);
-                      setPin([]);
-                      setError(null);
-                    }}
-                    className="min-h-11"
-                  >
-                    Switch person
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => setPin([])} disabled={busy || pin.length === 0} className="min-h-11">
-                    Clear
-                  </Button>
-                </div>
-              </div>
             </Card>
           </div>
         )}
