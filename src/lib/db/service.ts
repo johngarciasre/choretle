@@ -422,7 +422,7 @@ export async function resolveSlateTaskSet(slateId: string) {
   // Fetch explicit slate tasks (join to get task name and schedule).
   // slateTaskId is the slate_tasks row id — that is what jobs.slate_task_id stores.
   const explicitTasksResult = await rawDb.prepare(
-    `SELECT st.id as slate_task_id, st.task_id, st.points_override, st."order", t.name as task_name, t.schedule as task_schedule FROM slate_tasks st LEFT JOIN tasks t ON st.task_id = t.id WHERE st.slate_id = ?`
+    `SELECT st.id as slate_task_id, st.task_id, st.points_override, st."order", t.name as task_name, t.schedule as task_schedule, t.verify_required FROM slate_tasks st LEFT JOIN tasks t ON st.task_id = t.id WHERE st.slate_id = ?`
   ).all(slateId) as any[];
 
   // Fetch slate's tags
@@ -435,11 +435,11 @@ export async function resolveSlateTaskSet(slateId: string) {
   // Fetch tag-matched tasks. The rows are snake_case, so normalise them here —
   // reading `task_id` as `taskId` further down inserted a null `task_id` and
   // broke every slate that used tag auto-include.
-  const tagMatchedTasks: Array<{ taskId: string; taskName: string; points: number; taskSchedule: string | null }> = [];
+  const tagMatchedTasks: Array<{ taskId: string; taskName: string; points: number; taskSchedule: string | null; verifyRequired: boolean }> = [];
   if (tagIdList.length > 0) {
     const placeholders = tagIdList.map(() => "?").join(",");
     const matched = await rawDb.prepare(
-      `SELECT DISTINCT t.id as task_id, t.name as task_name, t.points, t.schedule as task_schedule FROM tasks t INNER JOIN task_tags tt ON t.id = tt.task_id WHERE tt.tag_id IN (${placeholders})`
+      `SELECT DISTINCT t.id as task_id, t.name as task_name, t.points, t.schedule as task_schedule, t.verify_required FROM tasks t INNER JOIN task_tags tt ON t.id = tt.task_id WHERE tt.tag_id IN (${placeholders})`
     ).all(...tagIdList) as any[];
     for (const row of matched || []) {
       if (!row?.task_id) continue;
@@ -448,6 +448,7 @@ export async function resolveSlateTaskSet(slateId: string) {
         taskName: row.task_name,
         points: row.points ?? 0,
         taskSchedule: row.task_schedule ?? null,
+        verifyRequired: Boolean(row.verify_required),
       });
     }
   }
@@ -469,6 +470,7 @@ export async function resolveSlateTaskSet(slateId: string) {
       order: task.order,
       isExplicit: true,
       taskSchedule: task.task_schedule,
+      verifyRequired: Boolean(task.verify_required),
     });
   }
   for (const task of tagMatchedTasks) {
@@ -488,6 +490,7 @@ export async function resolveSlateTaskSet(slateId: string) {
       order: 0,
       isExplicit: false,
       taskSchedule: task.taskSchedule,
+      verifyRequired: task.verifyRequired,
     });
   }
 

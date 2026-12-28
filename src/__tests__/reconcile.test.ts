@@ -915,4 +915,51 @@ describe("pricing snapshots on reconcile", () => {
       });
     }
   });
+
+  it("propagates verify_required on initial generation and reconcile update", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+    const { slateId, taskIds } = await slateWithTasks(harness, { taskNames: ["Mow the lawn"] });
+
+    // Mark task verify_required = 1 before first generation.
+    await getDb()!.prepare(`UPDATE tasks SET verify_required = 1 WHERE id = ?`).run(taskIds[0]);
+    await saveTasks(harness, slateId, taskIds);
+
+    let jobs = await todayJobs(slateId);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].verify_required).toBe(1);
+
+    // Turning verify_required back off updates an untouched todo row on reconcile.
+    await getDb()!.prepare(`UPDATE tasks SET verify_required = 0 WHERE id = ?`).run(taskIds[0]);
+    await saveTasks(harness, slateId, taskIds);
+    jobs = await todayJobs(slateId);
+    expect(jobs[0].verify_required).toBe(0);
+
+    // Adding a second verify_required task on an existing list creates its job with verify_required = 1.
+    const second = await harness.invokeHandler("/api/tasks", "POST", {
+      name: "Deep clean kitchen",
+      points: 5,
+      verifyRequired: true,
+    });
+    expect(second.status).toBe(200);
+    await saveTasks(harness, slateId, [...taskIds, second.body.id]);
+    jobs = await todayJobs(slateId);
+    const addedJob = jobs.find((j) => j.name === "Deep clean kitchen");
+    expect(addedJob?.verify_required).toBe(1);
+  });
+
+  it("propagates verifyRequired on POST /api/jobs for one-off chores", async () => {
+    const harness = new TestHarness();
+    const { householdId } = await signInAndGetHousehold(harness);
+    await useUtcHousehold(householdId);
+
+    const res = await harness.invokeHandler("/api/jobs", "POST", {
+      name: "One-off review chore",
+      points: 5,
+      verifyRequired: true,
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.verify_required).toBe(1);
+  });
 });

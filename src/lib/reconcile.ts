@@ -128,6 +128,7 @@ interface ExistingJob {
   pointsBase: number;
   pointsAdjustment: number;
   pointsBonusPct: number;
+  verifyRequired: boolean;
   status: string;
   /** Anything a person did to this row (see `UNTOUCHED`). */
   touched: boolean;
@@ -152,7 +153,8 @@ function matches(job: ExistingJob, target: PlannedJob): boolean {
     (job.points ?? 0) === (target.points ?? 0) &&
     (job.pointsBase ?? 0) === (target.pointsBase ?? 0) &&
     (job.pointsAdjustment ?? 0) === (target.pointsAdjustment ?? 0) &&
-    (job.pointsBonusPct ?? 0) === (target.pointsBonusPct ?? 0)
+    (job.pointsBonusPct ?? 0) === (target.pointsBonusPct ?? 0) &&
+    job.verifyRequired === target.verifyRequired
   );
 }
 
@@ -266,7 +268,7 @@ export async function reconcileSlateToday(
       .prepare(
         `SELECT jobs.id, jobs.slate_task_id, jobs.generation_slot, jobs.assigned_to,
                 jobs.name, jobs.points, jobs.points_base, jobs.points_adjustment,
-                jobs.points_bonus_pct, jobs.status,
+                jobs.points_bonus_pct, jobs.verify_required, jobs.status,
                 (NOT (${UNTOUCHED})) AS touched
            FROM jobs
           WHERE jobs.list_id = ?`,
@@ -285,6 +287,7 @@ export async function reconcileSlateToday(
         pointsBase: row.points_base ?? 0,
         pointsAdjustment: row.points_adjustment ?? 0,
         pointsBonusPct: row.points_bonus_pct ?? 0,
+        verifyRequired: Boolean(row.verify_required),
         status: row.status,
         touched: Boolean(row.touched),
       };
@@ -391,7 +394,7 @@ export async function reconcileSlateToday(
           `UPDATE jobs
               SET assigned_to = ?, name = ?, points = ?,
                   points_base = ?, points_adjustment = ?, points_bonus_pct = ?,
-                  generation_slot = ?, updated_at = ?
+                  verify_required = ?, generation_slot = ?, updated_at = ?
             WHERE jobs.id = ?
               AND ${UNTOUCHED}
               AND jobs.generation_slot IS NOT DISTINCT FROM ?`,
@@ -403,6 +406,7 @@ export async function reconcileSlateToday(
           change.target.pointsBase,
           change.target.pointsAdjustment,
           change.target.pointsBonusPct,
+          change.target.verifyRequired ? 1 : 0,
           change.target.slot,
           nowISO,
           change.job.id,
@@ -419,8 +423,8 @@ export async function reconcileSlateToday(
         .prepare(
           `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, name, points,
                              points_base, points_adjustment, points_bonus_pct,
-                             status, due_date, generation_slot, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
+                             verify_required, status, due_date, generation_slot, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?)
            ON CONFLICT (list_id, slate_task_id, generation_slot) WHERE slate_task_id IS NOT NULL DO NOTHING
            RETURNING id`,
         )
@@ -434,6 +438,7 @@ export async function reconcileSlateToday(
           target.pointsBase,
           target.pointsAdjustment,
           target.pointsBonusPct,
+          target.verifyRequired ? 1 : 0,
           dueDate,
           target.slot,
           nowISO,

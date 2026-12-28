@@ -151,9 +151,11 @@ async function POST(request: NextRequest) {
     // one-off; the check above already refused anyone who cannot author.
     // A job may point at a slate task, and that task must belong to this household.
     let slateTaskPoints: number | null = null;
+    let slateTaskVerifyRequired = false;
     if (body.slateTaskId) {
       const slateTask = await rawDb.prepare(
-        `SELECT COALESCE(st.points_override, t.points, 0) AS points
+        `SELECT COALESCE(st.points_override, t.points, 0) AS points,
+                t.verify_required
            FROM slate_tasks st
            JOIN tasks t ON t.id = st.task_id
            JOIN slates s ON s.id = st.slate_id
@@ -163,6 +165,7 @@ async function POST(request: NextRequest) {
         return NextResponse.json({ error: "slateTaskId must belong to your household" }, { status: 400 });
       }
       slateTaskPoints = Number(slateTask.points) || 0;
+      slateTaskVerifyRequired = Boolean(slateTask.verify_required);
     }
 
     const now = new Date().toISOString();
@@ -177,6 +180,9 @@ async function POST(request: NextRequest) {
     const pointsBase = forList && slateTaskId
       ? slateTaskPoints ?? 0
       : Number.isFinite(Number(body.points)) ? Math.trunc(Number(body.points)) : 0;
+    const verifyRequired = body.verifyRequired !== undefined
+      ? Boolean(body.verifyRequired)
+      : slateTaskVerifyRequired;
 
     // The manual path snapshots its pricing like generation does. A pool job has
     // no assignee, so no adjustment or boost can apply to it.
@@ -191,8 +197,8 @@ async function POST(request: NextRequest) {
     await rawDb.prepare(
       `INSERT INTO jobs (id, list_id, slate_task_id, assigned_to, assigned_by, name, description,
                          points, points_base, points_adjustment, points_bonus_pct,
-                         status, due_date, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`
+                         verify_required, status, due_date, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`
     ).run(
       jobId,
       listId,
@@ -205,6 +211,7 @@ async function POST(request: NextRequest) {
       pointsBase,
       price.adjustment,
       price.boostPct,
+      verifyRequired ? 1 : 0,
       body.dueDate ? new Date(body.dueDate).toISOString() : null,
       now,
       now,

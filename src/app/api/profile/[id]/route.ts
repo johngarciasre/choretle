@@ -86,7 +86,7 @@ async function GET(request: NextRequest, { params }: { params: Promise<{ id: str
     const pointsAgg = (await rawDb
       .prepare(
         `SELECT
-           coalesce(sum(CASE WHEN kind IN ('assignment', 'verification') THEN points ELSE 0 END), 0)::int AS helper_earnings,
+           coalesce(sum(CASE WHEN kind IN ('assignment', 'verification', 'assignment_reversal', 'verification_reversal') THEN points ELSE 0 END), 0)::int AS helper_earnings,
            coalesce(sum(CASE WHEN kind = 'amnesty' THEN points ELSE 0 END), 0)::int AS amnesty_total,
            coalesce(sum(CASE WHEN kind = 'forgiveness' THEN points ELSE 0 END), 0)::int AS forgiveness_total
          FROM points_ledger
