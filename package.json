@@ -9,6 +9,7 @@
     "lint": "eslint",
     "test": "vitest",
     "test:run": "vitest run",
+    "test:fast": "vitest run src/lib src/app src/__tests__/ui",
     "db:migrate": "node scripts/migrate.mjs",
     "seed": "node scripts/seed.mjs",
     "test:tz:utc": "TZ=UTC vitest run",
