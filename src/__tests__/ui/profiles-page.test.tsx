@@ -221,4 +221,18 @@ describe("ProfilesPage", () => {
       }),
     );
   });
+
+  it("renders enlarged emoji PIN keys for the shared-tablet picker", async () => {
+    stubBaseFetch();
+    render(<ProfilesPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Bobby/ }));
+
+    const keypad = screen.getByTestId("pin-keypad");
+    for (const entry of PIN_EMOJI) {
+      const button = within(keypad).getByRole("button", { name: entry.label });
+      expect(button).toHaveClass("text-4xl", "leading-none", "sm:text-5xl");
+      expect(button).not.toHaveClass("text-3xl");
+    }
+  });
 });
