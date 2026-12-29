@@ -492,8 +492,8 @@ export default function ReportsPage() {
                     </Card>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      {[...wallboard]
-                        .sort((a, b) => b.total - a.total)
+                      {wallboard
+                        .toSorted((a, b) => b.total - a.total)
                         .map((entry) => (
                           <Card key={entry.name} variant="command" accent="teal" className="text-center">
                             <p className="font-display text-xl font-bold text-ink">{entry.name}</p>

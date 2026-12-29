@@ -136,24 +136,23 @@ type JobFetchResult =
 const LOAD_TIMEOUT_MS = 15_000;
 
 async function fetchJob(id: string, householdId?: string): Promise<JobFetchResult> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(LOAD_TIMEOUT_MS);
   try {
     const hid = householdId ?? (await fetchSession()).householdId;
     const res = await fetch(`/api/jobs/${id}?householdId=${hid}`, {
       credentials: "include",
-      signal: controller.signal,
+      signal,
     });
     if (!res.ok) return { ok: false, failure: { status: res.status } };
     return { ok: true, data: await res.json() };
   } catch (err) {
     error({ err }, "Fetch job failed");
-    if (controller.signal.aborted) return { ok: false, failure: { timedOut: true } };
+    if (signal.aborted || (err instanceof DOMException && err.name === "TimeoutError")) {
+      return { ok: false, failure: { timedOut: true } };
+    }
     const status = (err as { status?: unknown } | null)?.status;
     if (typeof status === "number") return { ok: false, failure: { status } };
     return { ok: false, failure: { network: true } };
-  } finally {
-    clearTimeout(timer);
   }
 }
 

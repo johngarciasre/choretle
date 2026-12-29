@@ -80,7 +80,10 @@ export function MemberBoostInput({ userId, boostPct, onSaved }: Props) {
             }}
             onBlur={commit}
             onKeyDown={(e) => {
-              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              if (e.key === "Enter") {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                (e.target as HTMLInputElement).blur();
+              }
             }}
             className={`w-16 rounded-lg border bg-white px-2 py-1 text-right text-sm font-bold text-ink tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-grape/30 ${
               invalid ? "border-coral" : "border-ink/15 focus:border-grape"
