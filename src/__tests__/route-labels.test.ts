@@ -145,8 +145,8 @@ describe("route labels (withRoute sweep)", () => {
     expect(broken).toEqual([]);
   });
 
-  it("matches the frozen 125-entry label table", () => {
-    expect(frozen).toHaveLength(125);
+  it("matches the frozen 127-entry label table", () => {
+    expect(frozen).toHaveLength(127);
     expect(new Set(labels).size).toBe(labels.length);
     expect(new Set(labels)).toEqual(new Set(frozen));
   });

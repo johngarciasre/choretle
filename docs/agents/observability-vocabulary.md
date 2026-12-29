@@ -50,6 +50,8 @@ Next's behaviour, cited:
 | `GET /api/admin/requests` |
 | `POST /api/auth/enroll` |
 | `POST /api/auth/enroll/consume` |
+| `POST /api/auth/enroll/pair` |
+| `POST /api/auth/enroll/pair/approve` |
 | `DELETE /api/auth/household` |
 | `POST /api/auth/household` |
 | `POST /api/auth/kid` |

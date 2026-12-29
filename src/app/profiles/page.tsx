@@ -2,7 +2,7 @@
 
 /**
  * Shared-tablet profile picker, designed to fit on a single 1024x768 landscape
- * tablet screen without scrolling. A parent enrols the tablet once from the
+ * tablet screen without scrolling. A parent enrolls the tablet once from the
  * household page; after that this screen needs no adult.
  */
 

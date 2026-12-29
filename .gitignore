@@ -73,3 +73,6 @@ data/*.db-shm
 
 # Pressure-rig manifest: plaintext PINs and picker tokens by design
 deploy/loadtest/users.json
+
+# generated print output (docs/seed-users.html is the source; re-export the PDF)
+docs/*.pdf
