@@ -827,7 +827,7 @@ async function seedFinishedSeason(householdId, config, people) {
   });
 
   // S3 order: net descending, then tasks, then display name ascending.
-  const ranked = [...results].sort(
+  const ranked = results.toSorted(
     (a, b) =>
       b.netPoints - a.netPoints || b.tasksCompleted - a.tasksCompleted || byName(a, b),
   );

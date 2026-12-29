@@ -20,7 +20,7 @@ function getRankStyle(index: number, isCurrent: boolean): string {
 }
 
 export default function Leaderboard({ entries, currentUserId }: LeaderboardProps) {
-  const sorted = [...entries].sort((a, b) => b.totalPoints - a.totalPoints);
+  const sorted = entries.toSorted((a, b) => b.totalPoints - a.totalPoints);
 
   return (
     <div className="w-full">

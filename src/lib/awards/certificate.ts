@@ -57,7 +57,7 @@ function asText(value: unknown): string {
 
 function orderedAwards(awards: string[]): string[] {
   const unique = Array.from(new Set(awards));
-  return [...unique].sort((a, b) => {
+  return unique.toSorted((a, b) => {
     const ai = AWARD_ORDER.indexOf(a);
     const bi = AWARD_ORDER.indexOf(b);
     return (ai === -1 ? AWARD_ORDER.length : ai) - (bi === -1 ? AWARD_ORDER.length : bi);

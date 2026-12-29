@@ -266,7 +266,7 @@ export async function closeSeason(
       managementPoints: Number(row.management_points),
     }));
 
-    const ranked = [...snapshot].sort(
+    const ranked = snapshot.toSorted(
       (a, b) =>
         b.netPoints - a.netPoints || b.tasksCompleted - a.tasksCompleted || byName(a, b),
     );
@@ -280,7 +280,7 @@ export async function closeSeason(
       const rankIndex = new Map(ranked.map((member, index) => [member.userId, index]));
       const parents = ranked.filter((member) => member.role === "parent");
       if (parents.length > 0) {
-        unicorn = [...parents].sort(
+        unicorn = parents.toSorted(
           (a, b) =>
             b.managementPoints - a.managementPoints ||
             (rankIndex.get(a.userId) ?? 0) - (rankIndex.get(b.userId) ?? 0),

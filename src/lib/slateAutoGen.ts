@@ -111,7 +111,7 @@ export function normalizeRotations(rows: any[], slateId: string) {
 function castOf(rotations: ReturnType<typeof normalizeRotations>): string[] {
   const seen = new Set<string>();
   const cast: string[] = [];
-  for (const rotation of [...rotations].sort((a, b) => a.order - b.order)) {
+  for (const rotation of rotations.toSorted((a, b) => a.order - b.order)) {
     if (!rotation.isActive || !rotation.userId) continue;
     if (seen.has(rotation.userId)) continue;
     seen.add(rotation.userId);
