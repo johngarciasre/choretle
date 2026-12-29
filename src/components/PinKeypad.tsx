@@ -29,7 +29,7 @@ export function PinKeypad({
 
   const keyClass = cn(
     "flex aspect-square items-center justify-center rounded-2xl border-2 border-ink/12 border-b-4 border-b-ink/20 bg-white shadow-xs transition hover:border-accent active:translate-y-0.5 active:border-b-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-grape disabled:opacity-50",
-    compact ? "text-2xl" : "text-3xl",
+    compact ? "text-2xl" : "text-4xl leading-none sm:text-5xl",
   );
 
   const actionClass = cn(
