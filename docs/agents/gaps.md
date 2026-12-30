@@ -54,10 +54,6 @@ is either unproven, or a decision someone made and wrote down.
   dangling `covered_by` rows.
 - **Per-review verification fees are uncapped.** A reject/resubmit loop pays the verifier every
   time. The deferred weekly report is the monitoring surface; there is no cap in code yet.
-- **`next build` emits three Turbopack warnings.** `src/instrumentation.ts` is compiled into both the
-  node and edge graphs, and the edge graph can statically reach `@/db` → `node:fs`. `register()`
-  returns before evaluating the import, so it is noise. Attempts to hide the specifier risk the tick
-  silently never loading — leave it.
 - **Migration 005's partial unique index can fail on a long-lived database.** The legacy
   `POST /api/reviews` allowed stacked pending rows for one job; `create unique index` aborts the
   migration transaction on such a database. Pre-flight duplicates before applying to any dev/demo DB.

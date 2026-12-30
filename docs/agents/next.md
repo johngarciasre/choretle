@@ -3,15 +3,17 @@
 Planning notes. `STATUS.md` says where things stand; this file says what to do next and where the
 seams already are.
 
-## Design pass (PR #21) & Kiosk PIN pad (PR #20) follow-ups
+## Design pass (PR #21), Kiosk PIN pad (PR #20) & PR #22–#26 follow-ups
 
-Merged to `main` at `e32ab26` (PR #21 `feat/design-pass`, incorporating PR #20 `fix/kiosk-pinpad-ux`
-at `51a9c86`). None of these blocks anything.
+Merged to `main` through `32ec1c0` (PR #22 `593af2c` docs/`test:fast`, PR #23 `e76653d` UAT
+walkthrough defect fixes & `instrumentation.node.ts` split eliminating the 3 Turbopack edge
+warnings, PR #24 `d4f1962` QR tablet pairing & board transition guards, PR #25 `9ecc7a8` modern web
+guidance cleanup, PR #26 `32ec1c0` larger emoji PIN keys). None of these blocks anything.
 
-- **Clean up 31 non-blocking ESLint warnings** (mostly `react-hooks/set-state-in-effect`). Lint
-  reports `0` errors.
+- **Clean up 32 non-blocking ESLint warnings** (mostly `react-hooks/set-state-in-effect`). Lint
+  reports `0` errors; `next build` now emits `0` warnings.
 - **Re-run `test:tz:utc` / `test:tz:east` on merged `main`** if desired (already green in all four
-  timezones on `025e3ca` before the polish commit `bf88b20` and PR #20 merge).
+  timezones on `025e3ca` before the polish commit `bf88b20` and PR #20–#26 merges).
 
 ## Observability (P0–P6) follow-ups
 
@@ -125,9 +127,9 @@ independent axes (authority, credential, PII policy) and the PIN-plus-restricted
 
 ## 3b. UAT hardening follow-ups (merged at `3293ed3` → `uat/readiness` → `main`)
 
-- **Extend the component render harness** (`src/__tests__/ui/`, now 15 files covering Front Door,
-  Playboard, Command Mode, kiosk PIN pad/profiles/idle guard, notifications, board scope, and
-  takeover requests) to the remaining untested surfaces: `/admin/requests`, the bell's 60s poll,
+- **Extend the component render harness** (`src/__tests__/ui/`, now 17 files covering Front Door,
+  Playboard, Command Mode, kiosk PIN pad/profiles/idle guard, notifications, board scope, takeover
+  requests, UAT walkthrough defects, and IME-safe `MemberBoostInput`) to the remaining untested surfaces: `/admin/requests`, the bell's 60s poll,
   job-page `under_review` review actions, and deep ceremony/wallet/points-off dialog interactions.
 - **Coverage baseline is measured, not enforced.** After `uat/readiness` merged to `main`:
   `npx vitest run --coverage` reports 77.96% statements / 70.92% branches / 81.17% functions /
