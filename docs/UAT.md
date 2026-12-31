@@ -276,7 +276,7 @@ TZ=Asia/Tokyo npm run test:run
 npm run test:tz:utc
 npm run test:tz:east
 npx vitest run --coverage      # no regression vs 77.85% statements / 70.70% branches
-npm run build                  # only the three known Turbopack warnings
+npm run build                  # clean (0 warnings)
 npm run lint
 ```
 

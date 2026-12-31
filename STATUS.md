@@ -2,6 +2,36 @@
 
 The live work state. `AGENTS.md` holds what stays true; this file changes every session.
 
+**PR #22–#26 merged to `main` (28–29 Dec 2026 UTC, `593af2c` → `32ec1c0`).**
+- **PR #22** (`593af2c`, `docs/post-design-pass-status`): updated `STATUS.md`, `gaps.md`, and
+  `next.md` after PR #20/#21 and added the `npm run test:fast` commit-time script (documented in
+  `AGENTS.md`).
+- **PR #23** (`e76653d`, `fix/uat-walkthrough-defects`): resolved live 10-script UAT walkthrough
+  defects (`verify_required` propagation through `resolveSlateTaskSet`, `generateForSlateDay`,
+  `reconcileSlateToday`, and `POST /api/jobs`; `Require verification on completion` switch and
+  `step={1}` on `/tasks/new` and `OneOffChoreForm`; non-leader `GET /api/household/join` and
+  `Configure Tasks & Tags` guards on `HouseholdPage` and `SlatesPage`; read-only peer Kanban cards
+  for restricted sessions; `assignment_reversal`/`verification_reversal` netted in `helperEarnings`
+  on `/api/profile/[id]`; UTC-midnight date formatting on `/dashboard`), and split Node-only
+  instrumentation into `src/instrumentation.node.ts` to eliminate all 3 Turbopack edge warnings in
+  `next build` (`0` warnings).
+- **PR #24** (`d4f1962`, `feat/tablet-pairing-rebased`): added QR tablet pairing
+  (`db/migrations/016_device_pairing.sql`, `POST /api/auth/enroll/pair`,
+  `POST /api/auth/enroll/pair/approve`, `reason` payloads on `POST /api/auth/enroll/consume`,
+  `/enroll/device`, `/enroll/approve`, shared `src/components/QrCode.tsx`, `/auth/signin` link,
+  route-label table `125` → `127`), `KanbanBoard` transition guards (non-draggable `done` cards and
+  no-op same-column drops), plain-HTTP LAN `copyText()` fallback in `HouseholdAccessPanel`, and
+  multi-cookie forwarding in `TestHarness`.
+- **PR #25** (`9ecc7a8`, `chore/modern-web-guidance-cleanup`): applied modern web guidance cleanups
+  (IME-safe `Enter` handling in `MemberBoostInput`, `AbortSignal.timeout` on `/jobs/[jobId]`, and
+  immutable `.toSorted()` across 7 array sites).
+- **PR #26** (`32ec1c0`, `feat/larger-emoji-pin-keys`): enlarged non-compact picker emoji PIN keys
+  in `src/components/PinKeypad.tsx` from `text-3xl` to `text-4xl leading-none sm:text-5xl` (keeping
+  `compact` modal keys at `text-2xl`).
+Verified on `main` (`32ec1c0`): **1361 tests across 139 files** (`America/Los_Angeles`, 70.34s);
+lint `0` errors (`32` warnings); `next build` clean (`0` warnings, 74/74 pages,
+`ƒ Proxy (Middleware)`). `production` untouched.
+
 **UI/UX design pass (P0–P5 + polish) & kiosk PIN pad UX merged to `main` (28 Dec 2026 UTC, PR #21 at `e32ab26`, incorporating PR #20 at `51a9c86`).**
 Implemented the split-personality design pass (Playboard Mode for kid/PIN surfaces, Command Mode for
 leader authoring, and Front Door public/auth flows) across six committed phases with failing-first
@@ -206,17 +236,20 @@ live documents are:
 
 ## Test suite
 
-**1339 tests across 134 files on `main` at `e32ab26` (1267/120 at `uat/readiness`, 1254/116 at `3293ed3`).**
-Green in `America/Los_Angeles` and `Asia/Tokyo` on `e32ab26` (and all four timezones on `025e3ca`).
-`npm run build` clean apart from three known Turbopack warnings (see gaps). The suite runs capped at
-**4 workers** (`vitest.config.ts`, see AGENTS.md).
+**1361 tests across 139 files on `main` at `32ec1c0` (1339/134 at `e32ab26`, 1267/120 at `uat/readiness`, 1254/116 at `3293ed3`).**
+Green in `America/Los_Angeles` on `32ec1c0` (and in both `America/Los_Angeles` and `Asia/Tokyo` on
+`e32ab26` / PR #23 `e76653d`; `Asia/Tokyo` on PR #24 `d4f1962`). `npm run build` is clean with `0`
+warnings (PR #23 split Node-only instrumentation into `src/instrumentation.node.ts`, eliminating the
+three Turbopack edge warnings). The suite runs capped at **4 workers** (`vitest.config.ts`, see
+AGENTS.md).
 
 Integration tests invoke the real route handlers; unit tests cover the pure logic (schedule,
 rotation, scoring, transitions, streaks, the day boundary, backlog split, season windows/standings,
 certificate rendering); component render tests live in `src/__tests__/ui/` and opt in per file with
 `// @vitest-environment happy-dom` + Testing Library (the global environment stays `node`). The
-**15 component render test files** cover Front Door, Playboard, Command Mode, kiosk PIN
-pad/profiles/idle guard, notifications, board scope, and takeover requests.
+**17 component render test files** cover Front Door, Playboard, Command Mode, kiosk PIN
+pad/profiles/idle guard, notifications, board scope, takeover requests, UAT walkthrough defects,
+and IME-safe `MemberBoostInput`.
 
 Coverage runs via `npx vitest run --coverage` (`@vitest/coverage-v8`; text/html report in
 `coverage/`, gitignored). Latest baseline: **77.96% statements, 70.92% branches, 81.17% functions,
@@ -270,6 +303,11 @@ any slate/rotation edit (reconcile).
 
 ## Recent history worth keeping
 
+- **PR #22–#26 (`593af2c` → `32ec1c0`)** merged to `main` (28–29 Dec 2026 UTC): docs/`test:fast`
+  script (PR #22), live UAT walkthrough defect fixes + `instrumentation.node.ts` split eliminating
+  all 3 Turbopack edge warnings (PR #23), QR tablet pairing + `KanbanBoard` transition guards + HTTP
+  LAN copy fallback (PR #24), modern web guidance cleanup for IME/timeout/immutable sorts (PR #25),
+  and enlarged picker emoji PIN keys (PR #26). Suite at **1361 tests / 139 files**; see the header.
 - **UI/UX design pass (PR #21, `e32ab26`) & kiosk PIN pad UX (PR #20, `51a9c86`)** merged to `main`
   (28 Dec 2026 UTC): split Playboard/Command/Front Door design pass P0–P5 + walkthrough polish
   (AA tokens, household themes, shared UI primitives, responsive shell, `/dashboard` D12 progress
@@ -310,6 +348,6 @@ any slate/rotation edit (reconcile).
 
 ## `production`
 
-Local and `origin/production` are both at `de86dba`, far behind `main` and
-`feat/points-economy` (it predates all of the chore-generation and points work). It is a read-only
-mirror: **never write to it**, local or remote. Promotion is a human action on GitHub.
+`origin/production` is at `813cde1` (`Merge pull request #12 from johngarciasre/main`, right after
+UAT readiness / RLS hardening `6ba2823`; no local `production` branch). It is a read-only mirror:
+**never write to it**, local or remote. Promotion is a human action on GitHub.
